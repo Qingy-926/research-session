@@ -19,6 +19,8 @@ published yet; the entries below describe the source tree only.
   instructions. No new unattended entry, time-budget input or plan artifact is
   introduced. Review contracts, receipts, send locks, ledger semantics, request
   metering, scientific gates and approval scopes are unchanged.
+- Clarify in the task-approval section that `mode: unattended` is only for
+  existing, verified, still-valid legacy approvals; new tasks use `autonomous`.
 
 ## [6.5.1] - 2026-11-23
 
