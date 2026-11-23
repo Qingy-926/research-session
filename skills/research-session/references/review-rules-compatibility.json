@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "10a19385ffb384c902d68cb757edb3325ce1a766528fcb85386ac6e21ec9abf2",
+  "current_rules_sha256": "7ef26f3ff8ef043856dad5901647fdc1417b9115c44d3d5b176c33b4082df085",
   "compatible_previous": {
+    "10a19385ffb384c902d68cb757edb3325ce1a766528fcb85386ac6e21ec9abf2": "6.5.0 accepts new approvals without request count fields and keeps legacy allocations and continuation bindings intact. The in-session guard continues independent actions after a branch fails. Revalidate original evidence, prior decisions and approval scope before continuation. Scientific gates and unknown-send protections still apply.",
     "ece27c4f5df21f10e2cd986954f35f7dcc616eff1c56948faa0df45dedfc26f6": "6.4.4 switches GitHub Actions to Node.js 24. The rules digest changes only because of the SKILL.md version line. Existing receipts, send locks, scientific gates and budgets retain their meaning. Revalidate original evidence before bounded continuation.",
     "217c82ec0306049f139ddbc86c37092808eabcb3ee1020c42c149ca6ae2b10b4": "6.4.3 compares input modification times at the verification record's microsecond precision. Existing receipts, send locks, scientific gates and budgets retain their meaning. Revalidate original evidence before bounded continuation.",
     "bc8113e83bbb0e423124ad947ad0aed30692c633e89f765f3a143c91d0a553d7": "6.4.2 supersedes the local-only 6.4.1 candidate. The digest changes only with the version line and the 6.4.1 fixes (centralized rule binding, canonical path/line-ending digest, Python 3.10 runtime compatibility). Review contracts, original receipts, verdicts and blockers, model/effort, scientific gates, send locks, round limits and cumulative task budgets are unchanged. Revalidate original evidence before bounded continuation.",

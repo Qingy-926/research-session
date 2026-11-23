@@ -1,10 +1,10 @@
 # research-session
 
-research-session 是一个面向科研全流程的双端插件（Trae / Codex）：把项目接续、论文精读、研究判断、预注册、复现审计、独立复核与写作定稿串成可核验的工作流。当前 **6.4.4 本地候选**支持三档偏好、计划预算、任务内连续整改、会话内无人值守守卫，以及发布前产物绑定校验。用户再次批准时可接续原任务及累计请求额度；真实后台控制器仍待宿主验收，仅在离线夹具中开放。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.0 本地候选**支持自主推进和无人值守的新任务按获批预算连续复核，无复核轮数或 HTTP 次数上限。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
 
 ## What this project is
 
-research-session packages a research workflow as skills plus small standard-library CLIs. Three scientific review points, evidence binding, a cross-project ledger and send locks apply to every mode. Controlled reviews retain a two-round ceiling; autonomous and unattended session work can continue incremental reviews within one approved task, with verified changes and a shared request/time allocation.
+research-session packages a research workflow as skills plus small standard-library CLIs. Three scientific review points, evidence binding, a cross-project ledger and send locks apply to every mode. Controlled reviews retain a two-round ceiling. New autonomous and unattended tasks continue incremental reviews after verified progress within the approved budget, without review-round or HTTP request caps.
 
 What it deliberately does **not** do:
 
@@ -15,7 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **6.4.4** is a local release candidate. Its GitHub Actions result and publication are pending.
+- Version **6.5.0** is an unpublished source candidate.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation, real host loading, and real provider calls are **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
@@ -32,7 +32,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.4.4`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.

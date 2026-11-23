@@ -90,14 +90,19 @@ def approval_record(path, files, expected=None):
         raise ValueError("task approval source must be a separate user decision record")
     if not review_evidence.bound_file(source["path"], files, source["sha256"]).strip():
         raise ValueError("task approval source is empty")
-    for key in ("max_requests", "reserved_requests", "closeout_seconds"):
+    legacy_counts = {"max_requests", "reserved_requests"} & data.keys()
+    if legacy_counts and legacy_counts != {"max_requests", "reserved_requests"}:
+        raise ValueError("legacy request budget requires both count fields")
+    for key in ("closeout_seconds", *sorted(legacy_counts)):
         if type(data.get(key)) is not int or data[key] < 0:
             raise ValueError("task budget requires nonnegative integers")
     start, deadline = timestamp(data["started_at"]), timestamp(data["deadline"])
     link = data.get("continuation")
     effective = timestamp(link["effective_at"]) if "continuation" in data else start
-    if not start <= effective < deadline or data["max_requests"] <= data["reserved_requests"]:
-        raise ValueError("task time/request budget is invalid")
+    if not start <= effective < deadline:
+        raise ValueError("task time budget is invalid")
+    if legacy_counts and data["max_requests"] <= data["reserved_requests"]:
+        raise ValueError("legacy task request budget is invalid")
     return data, review_evidence.sha(raw), effective, deadline
 
 
@@ -161,14 +166,14 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
     now = dt.datetime.now(dt.timezone.utc)
     if (not effective <= now < deadline or
             (for_send and (timeout <= 0 or (deadline - now).total_seconds() < timeout + data["closeout_seconds"]))):
-        raise ValueError("task time/request budget exhausted or insufficient closeout time")
+        raise ValueError("task time budget exhausted or insufficient closeout time")
     if entries is not None:
-        # Count all project sends since task start, including legacy sends and failed
-        # requests. Other channels consume the explicitly reserved allocation.
         start = timestamp(data["started_at"])
-        used = request_count(entries, scope, start)
-        if used + data["reserved_requests"] >= data["max_requests"]:
-            raise ValueError("task request budget exhausted")
+        if "max_requests" in data:
+            # Preserve the approved allocation for legacy tasks.
+            used = request_count(entries, scope, start)
+            if used + data["reserved_requests"] >= data["max_requests"]:
+                raise ValueError("task request budget exhausted")
         import review_ledger
 
         for review_id in data["review_ids"]:

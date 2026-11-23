@@ -124,8 +124,12 @@ def sha_field(value, label):
 
 
 def validate_plan(plan):
-    fields(plan, ("schema", "task_id", "project_id", "plan_sha256", "actions", "deadline",
-                  "max_requests", "reserved_requests", "closeout_seconds"), "plan")
+    names = ("schema", "task_id", "project_id", "plan_sha256", "actions", "deadline",
+             "closeout_seconds")
+    legacy_counts = ("max_requests", "reserved_requests")
+    if isinstance(plan, dict) and any(key in plan for key in legacy_counts):
+        names += legacy_counts
+    fields(plan, names, "plan")
     if plan["schema"] != PLAN_SCHEMA:
         raise GuardError("unknown plan schema")
     text(plan["task_id"], "plan task_id")
@@ -135,11 +139,12 @@ def validate_plan(plan):
     if plan["plan_sha256"] != computed:
         raise GuardError("plan hash drift: plan_sha256 does not match the plan body")
     deadline = timestamp(plan["deadline"], "plan deadline")
-    max_requests = integer(plan["max_requests"], "max_requests")
-    reserved = integer(plan["reserved_requests"], "reserved_requests")
     closeout = integer(plan["closeout_seconds"], "closeout_seconds")
-    if max_requests <= reserved:
-        raise GuardError("max_requests must exceed reserved_requests")
+    if "max_requests" in plan:
+        max_requests = integer(plan["max_requests"], "max_requests")
+        reserved = integer(plan["reserved_requests"], "reserved_requests")
+        if max_requests <= reserved:
+            raise GuardError("max_requests must exceed reserved_requests")
     actions = plan["actions"]
     if not isinstance(actions, list) or not actions:
         raise GuardError("plan actions must be a nonempty list")
@@ -292,16 +297,15 @@ def remaining_required(state, skip=None):
         action["seconds"]
         for action in state["actions"].values()
         if action["phase"] == "required"
-        and action["status"] != "completed"
+        and action["status"] in ("pending", "in_flight")
         and action["id"] != skip
     )
 
 
-def ensure_time(state, action):
+def fits_time(state, action):
     budget = (timestamp(state["deadline"], "deadline") - now()).total_seconds()
     needed = action["seconds"] + remaining_required(state, action["id"]) + state["closeout_seconds"]
-    if budget < needed:
-        raise GuardError("insufficient time budget for action: " + action["id"])
+    return budget >= needed
 
 
 def ready_action(state, action_id):
@@ -318,14 +322,19 @@ def ready_action(state, action_id):
 
 
 def next_action(state):
+    over_budget = None
     for action_id in state["order"]:
         action = state["actions"][action_id]
         if action["status"] != "pending":
             continue
         if all(state["actions"][dependency]["status"] == "completed"
                for dependency in action["requires"]):
-            ensure_time(state, action)
-            return action
+            if fits_time(state, action):
+                return action
+            if over_budget is None:
+                over_budget = action_id
+    if over_budget is not None:
+        raise GuardError("insufficient time budget for action: " + over_budget)
     return None
 
 
@@ -364,8 +373,7 @@ def start(args):
         "updated_at": now_text(),
         "deadline": plan["deadline"],
         "approval_expires_at": approval["expires_at"],
-        "max_requests": plan["max_requests"],
-        "reserved_requests": plan["reserved_requests"],
+        **{key: plan[key] for key in ("max_requests", "reserved_requests") if key in plan},
         "closeout_seconds": plan["closeout_seconds"],
         "order": [action["id"] for action in plan["actions"]],
         "actions": {action["id"]: dict(action, status="pending", attempts=0,
@@ -388,9 +396,14 @@ def cmd_next(args):
     require_running(state)
     action = next_action(state)
     if action is None:
-        pending = [item for item in state["order"] if state["actions"][item]["status"] != "completed"]
-        if pending:
-            return emit({"status": "stop", "reason": "no_ready_action", "pending": pending})
+        actions = state["actions"]
+        unfinished = [item for item in state["order"] if actions[item]["status"] != "completed"]
+        if unfinished:
+            return emit({"status": "stop", "reason": "no_ready_action",
+                         "pending": [item for item in unfinished
+                                     if actions[item]["status"] in ("pending", "in_flight")],
+                         "blocked": [item for item in unfinished if actions[item]["status"] == "blocked"],
+                         "failed": [item for item in unfinished if actions[item]["status"] == "failed"]})
         return emit({"status": "stop", "reason": "all_actions_complete"})
     budget = int((timestamp(state["deadline"], "deadline") - now()).total_seconds())
     return emit({"status": "ready", "action": public_action(action),
@@ -403,7 +416,8 @@ def cmd_claim(args):
     verify_bindings(state)
     require_running(state)
     action = ready_action(state, args.action)
-    ensure_time(state, action)
+    if not fits_time(state, action):
+        raise GuardError("insufficient time budget for action: " + action["id"])
     action["status"] = "in_flight"
     action["attempts"] += 1
     action["claimed_at"] = now_text()
@@ -436,17 +450,25 @@ def cmd_complete(args):
 
 def cmd_fail(args):
     state = load_state(args.state)
+    require_active(state)
     action = action_of(state, args.action)
     if action["status"] != "in_flight":
         raise GuardError("only a claimed action can fail: " + args.action)
     reason = text(args.reason, "reason")
     action["status"] = "failed"
     action["reason"] = reason
-    state["status"] = "stopped"
-    state["stop_reason"] = "action_failed: %s: %s" % (args.action, reason)
     touch(state, "failed", args.action, reason)
+    blocked = []
+    # Plan validation orders dependencies before their consumers.
+    for action_id in state["order"]:
+        dependent = state["actions"][action_id]
+        if dependent["status"] == "pending" and any(
+                state["actions"][item]["status"] in ("failed", "blocked")
+                for item in dependent["requires"]):
+            dependent["status"] = "blocked"
+            blocked.append(action_id)
     write_state(args.state, state)
-    return emit({"status": "stop", "reason": state["stop_reason"],
+    return emit({"status": "failed", "reason": reason, "blocked": blocked,
                  "action": public_action(action), "execution_enabled": False})
 
 
@@ -465,7 +487,7 @@ def cmd_pause(args):
 def cmd_status(args):
     state = load_state(args.state)
     moment = now()
-    counts = {key: 0 for key in ("pending", "in_flight", "completed", "failed")}
+    counts = {key: 0 for key in ("pending", "in_flight", "completed", "failed", "blocked")}
     for action in state["actions"].values():
         counts[action["status"]] = counts.get(action["status"], 0) + 1
     deadline = timestamp(state["deadline"], "deadline")

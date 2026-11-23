@@ -11,6 +11,15 @@ published yet; the entries below describe the source tree only.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.5.0] - 2026-11-23
+
+### Changed
+
+- New autonomous and in-session unattended tasks omit HTTP request caps.
+  Existing approvals retain their original allocations.
+- The in-session guard blocks failed actions and their dependents while
+  continuing independent actions that fit the approved budget.
+
 ## [6.4.4] - 2026-11-23
 
 ### Fixed

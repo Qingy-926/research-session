@@ -150,28 +150,37 @@ class TaskReviewTest(unittest.TestCase):
                     self.doCleanups()
                     self.setUp()
                 approval = self.approval(mode)
+                task = json.loads(approval.read_text(encoding="utf-8"))
+                task.pop("max_requests")
+                task.pop("reserved_requests")
+                approval.write_text(json.dumps(task), encoding="utf-8")
                 self.update_manifest(extra=self.approval_files)
                 options = ("--task-approval", str(approval), "--timeout", "5")
                 self.adverse()
                 run, first = self.invoke(self.pack(), extra=options)
                 self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
                 self.assertEqual(first["disposition"], "task_revise")
-                self.progress(1)
-                self.adverse(previous=True)
-                run, second = self.invoke(self.pack("second.md"), first["receipt"], extra=options)
-                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-                self.assertEqual(second["round"], 2)
-                self.progress(2)
+                previous = first["receipt"]
+                for round_number in range(2, 7):
+                    self.progress(round_number)
+                    self.adverse(previous=True)
+                    run, result = self.invoke(self.pack(f"round-{round_number}.md"),
+                                              previous, extra=options)
+                    self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                    self.assertEqual(result["round"], round_number)
+                    self.assertEqual(result["disposition"], "task_revise")
+                    previous = result["receipt"]
+                self.progress(7)
                 closure.Proxy.response = closure.report()
                 closure.Proxy.response["closed_findings"] = [
                     {"id": "B1", "status": "已解决", "evidence": "The current threshold and independent checks are explicit."}
                 ]
-                run, third = self.invoke(self.pack("third.md"), second["receipt"], extra=options)
+                run, final = self.invoke(self.pack("round-7.md"), previous, extra=options)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(third["round"], 3)
-                self.assertEqual(third["binding"]["review_id"], self.review_id)
-                self.assertEqual(third["cycle"], 1)
-                self.assertEqual(len(closure.Proxy.requests), 3)
+                self.assertEqual(final["round"], 7)
+                self.assertEqual(final["binding"]["review_id"], self.review_id)
+                self.assertEqual(final["cycle"], 1)
+                self.assertEqual(len(closure.Proxy.requests), 7)
 
     def test_task_rejects_no_progress_and_expired_or_wrong_project_approval(self):
         approval = self.approval()
@@ -228,6 +237,15 @@ class TaskReviewTest(unittest.TestCase):
         self.approval_files.extend([renewed, decision])
         self.progress(3)
         options = ("--task-approval", str(renewed), "--timeout", "5")
+        uncapped = {key: value for key, value in new.items()
+                    if key not in ("max_requests", "reserved_requests")}
+        renewed.write_text(json.dumps(uncapped), encoding="utf-8")
+        self.progress(3)
+        run, blocked = self.invoke(self.pack("reject-dropped-budget.md"),
+                                   str(original_receipt), extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("continuation must preserve task scope, start and budget", blocked["error"])
+        self.assertEqual(len(closure.Proxy.requests), 3)
         for key, change in (
             ("started_at", now.isoformat()),
             ("max_requests", 5),
@@ -387,6 +405,9 @@ class TaskReviewTest(unittest.TestCase):
 
     def test_task_unknown_send_never_retries_on_another_package(self):
         approval = self.approval()
+        task = json.loads(approval.read_text(encoding="utf-8"))
+        del task["max_requests"], task["reserved_requests"]
+        approval.write_text(json.dumps(task), encoding="utf-8")
         self.update_manifest(extra=self.approval_files)
         options = ("--task-approval", str(approval), "--timeout", "5")
         closure.Proxy.response_status = "incomplete"
