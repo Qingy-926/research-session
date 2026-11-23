@@ -139,7 +139,7 @@ def validate_plan(plan):
     if plan["plan_sha256"] != computed:
         raise GuardError("plan hash drift: plan_sha256 does not match the plan body")
     deadline = timestamp(plan["deadline"], "plan deadline")
-    closeout = integer(plan["closeout_seconds"], "closeout_seconds")
+    integer(plan["closeout_seconds"], "closeout_seconds")
     if "max_requests" in plan:
         max_requests = integer(plan["max_requests"], "max_requests")
         reserved = integer(plan["reserved_requests"], "reserved_requests")
@@ -292,20 +292,25 @@ def action_of(state, action_id):
     return action
 
 
-def remaining_required(state, skip=None):
+def remaining_required(state):
     return sum(
         action["seconds"]
         for action in state["actions"].values()
         if action["phase"] == "required"
         and action["status"] in ("pending", "in_flight")
-        and action["id"] != skip
     )
 
 
+def remaining_seconds(state):
+    return (min(timestamp(state["deadline"], "deadline"),
+                timestamp(state["approval_expires_at"], "approval expires_at")) - now()).total_seconds()
+
+
 def fits_time(state, action):
-    budget = (timestamp(state["deadline"], "deadline") - now()).total_seconds()
-    needed = action["seconds"] + remaining_required(state, action["id"]) + state["closeout_seconds"]
-    return budget >= needed
+    needed = action["seconds"] + state["closeout_seconds"]
+    if action["phase"] == "extension":
+        needed += remaining_required(state)
+    return remaining_seconds(state) >= needed
 
 
 def ready_action(state, action_id):
@@ -323,7 +328,7 @@ def ready_action(state, action_id):
 
 def next_action(state):
     over_budget = None
-    for action_id in state["order"]:
+    for action_id in sorted(state["order"], key=lambda key: state["actions"][key]["phase"] != "required"):
         action = state["actions"][action_id]
         if action["status"] != "pending":
             continue
@@ -352,7 +357,7 @@ def start(args):
         raise GuardError("plan deadline has already passed")
     if now() >= expires:
         raise GuardError("approval expired")
-    if required_seconds + plan["closeout_seconds"] > (deadline - now()).total_seconds():
+    if required_seconds + plan["closeout_seconds"] > (min(deadline, expires) - now()).total_seconds():
         raise GuardError("insufficient time budget for required actions and closeout")
     state_path = Path(args.state)
     if state_path.exists():
@@ -405,7 +410,7 @@ def cmd_next(args):
                          "blocked": [item for item in unfinished if actions[item]["status"] == "blocked"],
                          "failed": [item for item in unfinished if actions[item]["status"] == "failed"]})
         return emit({"status": "stop", "reason": "all_actions_complete"})
-    budget = int((timestamp(state["deadline"], "deadline") - now()).total_seconds())
+    budget = int(remaining_seconds(state))
     return emit({"status": "ready", "action": public_action(action),
                  "remaining_seconds": budget, "execution_enabled": False})
 
@@ -486,19 +491,25 @@ def cmd_pause(args):
 
 def cmd_status(args):
     state = load_state(args.state)
-    moment = now()
     counts = {key: 0 for key in ("pending", "in_flight", "completed", "failed", "blocked")}
     for action in state["actions"].values():
         counts[action["status"]] = counts.get(action["status"], 0) + 1
-    deadline = timestamp(state["deadline"], "deadline")
+    # Keep progress readable after revocation or if the binding files are unavailable.
+    binding_error = None
+    try:
+        verify_bindings(state)
+    except (GuardError, OSError) as exc:
+        binding_error = str(exc)
+    remaining = remaining_seconds(state)
     return emit({
         "state": state["status"],
         "task_id": state["task_id"],
         "project_id": state["project_id"],
         "plan_sha256": state["plan_sha256"],
         "deadline": state["deadline"],
-        "remaining_seconds": int((deadline - moment).total_seconds()),
-        "expired": moment >= deadline,
+        "remaining_seconds": int(remaining),
+        "expired": remaining <= 0,
+        "binding_error": binding_error,
         "counts": counts,
         "actions": [{"id": action_id, "phase": state["actions"][action_id]["phase"],
                      "status": state["actions"][action_id]["status"]}

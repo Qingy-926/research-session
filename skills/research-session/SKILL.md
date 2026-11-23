@@ -5,7 +5,7 @@ description: Use when continuing a research project, designing or preregistering
 
 # 科研任务入口
 
-版本 v6.5.0（2026-11-23）：两种自主模式取消新任务的请求计数额度，受阻时继续可独立执行的步骤。
+版本 v6.5.1（2026-11-23）：计划与待办独立使用，旧会话守卫按实际批准时限调度。
 
 ## §0 职责
 
@@ -37,9 +37,8 @@ description: Use when continuing a research project, designing or preregistering
 | 独立复核或整改 | [独立复核](references/independent-review.md)与其合同/证据参考；先本地预检，已授权修复直接落实 |
 | 隔离首审候选验证 | [候选首审合同](references/codex-review-pack.md#候选首审合同)；固定项和关键主张逐项查完，从结论反查原件、同根因横查影响；不替代正式科研门 |
 | 自主推进持续整改 | [独立复核](references/independent-review.md)按任务模式分流；绑定既有任务批准、进展和预算继续，不派生新周期 |
-| 无人值守持续整改 | 同左；另需宿主原生 Plan 与时间预算，`session_guard.py` 只在本会话内，不后台、不跨会话 |
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
-| 说“启动无人值守”、离开一段时间或不清楚任务边界 | [会话启动](references/autonomous-start.md)：先自查、推荐成果与预算；已有有效批准不重问，批准后按既有能力执行任务内步骤及持续整改；专用后台控制器仅供离线夹具验证 |
+| 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
 | 论文润色、内容修订、科研汇报定稿 | [写作](references/manuscript-writing.md)；局部编辑不送整篇复核，正式定稿仍走点3 |
 | 落笔前核对引用与数字绑定、审稿回复防编造 | `claim_citation_guard.py` 离线守卫：`--sources` 核 `[[cite:ID]]`、`--evidence` 核 `[[result:ID]]`、`--require-search-note` 核无检索降级；exit 0 通过、2 拒绝，只做机械核对 |
@@ -48,17 +47,16 @@ description: Use when continuing a research project, designing or preregistering
 
 只读触发的参考；同时涉及多种产物再组合。模式名称不创造批准门。目标、科学口径或重大取舍未定时按宿主允许的提问渠道裁决，回答后续做。
 
-### 三种模式（只在这里定义）
+### 两种推进方式
 
 | 模式 | 入口标记 | 前置 | 无人干预可做什么 | 停止 |
 |---|---|---|---|---|
 | 开发者受控 | `[Research Session: 开发者受控]` | 无 | 无；每个决定由用户裁决 | 主审 + 一次整改，两轮后交用户 |
 | 自主推进 | `[Research Session: 自主推进]` | 有效任务批准（`mode: autonomous`） | 自行补证、整改、验证和增量复核 | 按共同规则 |
-| 无人值守 | `[Research Session: 无人值守计划]` | 宿主批准原生 Plan 和时间预算（`mode: unattended`） | 在当前会话先做必做项，条件满足后做扩展 | 按共同规则，到收尾时间即收尾 |
 
-**共同规则**。两种自主模式均不设复核轮数上限，新任务不设 HTTP 请求次数额度。按已批准的时间、费用和资源边界执行。既有批准保留原有约束。有可验证的实质进展且授权、预算仍有效时，沿同一 `review_id` 累计复核，无需逐轮确认。发送状态不明、科研硬门未过，或同一问题连续两次失败且无新证据时，暂停受阻步骤及其依赖项。其余不受影响且仍在授权和预算内的步骤应继续执行。
+**共同规则**。自主推进不设复核轮数上限，新任务不设 HTTP 请求次数额度。按当前有效批准里的时间、费用和资源边界执行。有可验证的实质进展且授权、预算仍有效时，沿同一 `review_id` 累计复核，无需逐轮确认。发送状态不明、科研硬门未过，或同一问题连续两次失败且无新证据时，暂停受阻步骤及其依赖项。其余不受影响且仍在授权和预算内的步骤应继续执行。
 
-仅当前用户请求中的模式标记生效。无有效标记时默认自主推进。助手从有效批准整理绑定材料，模式标记和预算文字不单独授予实施权限。`session_guard.py` 只用于本会话内的无人值守，专用后台控制器限离线夹具。
+仅当前用户请求中的推进标记生效。无有效标记时默认自主推进。计划和待办记录当前任务，不产生时限或实施权限。旧对话中的预算提示仅为历史；旧批准中明确绑定当前动作且仍有效的限制继续执行。
 
 ## §6 三个独立复核点
 

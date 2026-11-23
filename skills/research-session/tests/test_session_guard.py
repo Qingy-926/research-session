@@ -362,6 +362,37 @@ def test_next_can_skip_an_independent_extension_that_cannot_fit(tmp_path):
     assert invoke("claim", "--state", record["state"], "--action", "short")[0] == 0
 
 
+def test_next_and_claim_can_use_time_left_for_an_independent_required_action(tmp_path):
+    actions = [
+        {"id": key, "kind": "inspect", "description": key, "seconds": seconds,
+         "requires": [], "phase": "required"}
+        for key, seconds in (("long", 120), ("short", 10))
+    ]
+    record = build(tmp_path, actions)
+    assert start(record)[0] == 0
+    state = json.loads(record["state"].read_text(encoding="utf-8"))
+    state["deadline"] = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=100)).isoformat()
+    record["state"].write_text(json.dumps(state), encoding="utf-8")
+
+    code, step = invoke("next", "--state", record["state"])
+    assert code == 0, step
+    assert step["action"]["id"] == "short"
+    assert invoke("claim", "--state", record["state"], "--action", "long")[0] == 2
+    assert invoke("claim", "--state", record["state"], "--action", "short")[0] == 0
+
+
+@pytest.mark.parametrize("command,arguments", [("next", ()), ("claim", ("--action", "inspect"))])
+def test_actions_must_fit_before_approval_expiry(tmp_path, command, arguments):
+    record = build(tmp_path)
+    assert start(record)[0] == 0
+    expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=45)).isoformat()
+    rewrite(record, mutate_approval=lambda approval: approval.update(expires_at=expires))
+
+    code, result = invoke(command, "--state", record["state"], *arguments)
+    assert code == 2, result
+    assert "insufficient time budget" in result["error"]
+
+
 def test_pause_and_status_work_without_any_background_runtime(tmp_path):
     source = SCRIPT.read_text(encoding="utf-8")
     for forbidden in ("subprocess", "Popen", "multiprocessing", "threading", "daemon"):

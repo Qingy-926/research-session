@@ -1,21 +1,21 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.0 本地候选**支持自主推进和无人值守的新任务按获批预算连续复核，无复核轮数或 HTTP 次数上限。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.1 本地候选**支持独立使用计划和待办。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
 
 ## What this project is
 
-research-session packages a research workflow as skills plus small standard-library CLIs. Three scientific review points, evidence binding, a cross-project ledger and send locks apply to every mode. Controlled reviews retain a two-round ceiling. New autonomous and unattended tasks continue incremental reviews after verified progress within the approved budget, without review-round or HTTP request caps.
+research-session packages a research workflow as skills plus small standard-library CLIs. Three scientific review points, evidence binding, a cross-project ledger and send locks apply to every mode. Controlled reviews retain a two-round ceiling. New autonomous tasks continue incremental reviews after verified progress within the approved scope, without review-round or HTTP request caps.
 
 What it deliberately does **not** do:
 
 - It does not ghostwrite papers or fabricate evidence. Drafting without sources is capped and must be marked as unverified.
 - It does not invent citations, metrics, reviewer comments, or "novelty" verdicts. Unknown sources stay unknown; unmeasured numbers stay unmeasured.
 - It does not grant experiment, budget, data, or publishing permission. Passing a gate is not new authorization.
-- It does not run unattended research in the background or across sessions. The background controller accepts only a synthetic fixture project; the in-session guard can work on a real project only inside the current approved session.
+- Background controller runs are limited to synthetic fixtures. The legacy in-session guard checks previously bound plans and approvals.
 
 ## Status
 
-- Version **6.5.0** is an unpublished source candidate.
+- Version **6.5.1** is an unpublished source candidate.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation, real host loading, and real provider calls are **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
@@ -32,14 +32,14 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.1`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.
 
 ### Codex++ Research Session
 
-配套拓展在输入框上方显示 **Research Session**。调用研究技能时默认自主推进；各聊天保留自己的设置。开启 Codex 原生 Plan，再点无人值守，填写分钟数及选填金额。用户批准具体计划后，任务内整改、验证及分配预算内复核一次覆盖，不另问新周期；AI整理`--task-approval`绑定，沿同一ID累计。三个科研门仍须通过；新协议、范围和预算变化另行裁决。
+配套拓展位于输入框上方的 **Research Session**。用 Codex 原生 Plan 制定计划，展开 Research Session 查看该会话的计划与待办进度。推进方式按会话设置。已有批准的动作继续按原范围执行，正式复核使用 `--task-approval` 沿同一 ID 累计。
 
 ## Run it offline (no provider)
 

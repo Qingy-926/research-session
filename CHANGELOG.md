@@ -11,6 +11,18 @@ published yet; the entries below describe the source tree only.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.5.1] - 2026-11-23
+
+### Changed
+
+- Use plans and to-do items without an unattended workflow or a time budget.
+  Explicit limits in previously approved work still apply.
+
+### Fixed
+
+- Keep independent required actions eligible when another action cannot fit.
+- Use the earlier of plan deadline and approval expiry for the legacy guard.
+
 ## [6.5.0] - 2026-11-23
 
 ### Changed
