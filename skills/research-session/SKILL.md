@@ -5,7 +5,7 @@ description: Use when continuing a research project, designing or preregistering
 
 # 科研任务入口
 
-版本 v6.5.1（2026-11-23）：计划与待办独立使用，旧会话守卫按实际批准时限调度。
+版本 v6.5.2（2026-11-23）：现行复核说明将旧无人值守批准限定为兼容路径。
 
 ## §0 职责
 

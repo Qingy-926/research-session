@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.1 本地候选**支持独立使用计划和待办。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.2 本地候选**支持独立使用计划和待办。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
 
 ## What this project is
 
@@ -15,7 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **6.5.1** is an unpublished source candidate.
+- Version **6.5.2** is an unpublished source candidate.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation, real host loading, and real provider calls are **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
@@ -32,7 +32,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.1`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.2`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.

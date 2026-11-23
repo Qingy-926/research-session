@@ -11,6 +11,15 @@ published yet; the entries below describe the source tree only.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.5.2] - 2026-11-23
+
+### Changed
+
+- Mark the retired unattended entry as legacy-compatible only in current review
+  instructions. No new unattended entry, time-budget input or plan artifact is
+  introduced. Review contracts, receipts, send locks, ledger semantics, request
+  metering, scientific gates and approval scopes are unchanged.
+
 ## [6.5.1] - 2026-11-23
 
 ### Changed
