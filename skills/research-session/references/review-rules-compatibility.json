@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "909b9fad03fc395d9926421b91b57a32b81465bc9bb0d0339baa15032f56883f",
+  "current_rules_sha256": "1511296b6c6f2d106960b2cef0012b3892c6876a5821f6bca8f5cf8fd49c09e5",
   "compatible_previous": {
+    "ad1f501178ca27033cedb87aaf422e490b0e0caa06efb389f4a999c080c07f82": "6.8.0 mechanically extracts the existing native contract, parser and receipt loader into a shared standard-library module, retaining public dispatcher wrappers. The added read-only inspection API validates frozen raw/parsed consistency and never grants execution permission. Existing response contracts, original decisions, evidence, send locks, approval windows and budgets are unchanged. Revalidate original evidence and project-owned claim coverage; compatibility does not inherit a pass or authorize sending.",
     "5ac1649754d3ea23188edfe5a21313b3f61c5180235127013fe26f6ba813cfd7": "6.5.2 marks the retired unattended entry as legacy-compatible only in current review instructions and limits mode: unattended to existing, verified, still-valid legacy approvals. No new unattended entry, time-budget input or plan artifact is introduced. Review contracts, receipts, send locks, ledger semantics, request metering, scientific gates and approval scopes are unchanged. Revalidate original evidence before bounded continuation.",
     "7ef26f3ff8ef043856dad5901647fdc1417b9115c44d3d5b176c33b4082df085": "6.5.1 separates plans and to-do lists from the retired unattended entry. Prior approvals retain their original scope, expiry, and explicit request allocations. Reports, scientific gates and unknown-send protections are unchanged. Revalidate original evidence before continuation.",
     "10a19385ffb384c902d68cb757edb3325ce1a766528fcb85386ac6e21ec9abf2": "6.5.0 accepts new approvals without request count fields and keeps legacy allocations and continuation bindings intact. The in-session guard continues independent actions after a branch fails. Revalidate original evidence, prior decisions and approval scope before continuation. Scientific gates and unknown-send protections still apply.",
@@ -50,6 +51,22 @@
     "f9c2866ffcfa4fe01d0da2ce67499e80708ed84d6d84b1a260349c193c865560": "v4.0.1 复核等待期规则：送审后请求方保持静默，不重复催问/送审/空转；可推进不依赖该门的工作，不把未复核写成通过。复核合同、模型/effort、三个科研门、原判词/阻断和轮次上限不变。",
     "f503fafd9a8a6da2543201e347ec1073528c3a6a19737000772c89651d790768": "5.3.0 adds an explicit separately authorized format-only correction sidecar, preserving all adverse decisions, findings and evidence with type-sensitive comparison. Original round0 receipts remain immutable; correction only supplies an effective round1 baseline for the ordinary bounded round2. Exact provider/model/credential route, xhigh, scientific gates, authorization and budget are unchanged. Shared atomic request claims prohibit duplicate copies, concurrency and automatic retries. No inherited pass or new cycle.",
     "d2033a26e563685d060b699c254ae94e5a13f6e03a49e73ee925f3332064f2a0": "6.0.1 adds explicit independently reviewed native-fixture provenance, append-only correction and revocation. Producer/runtime/original/preserved hashes and send history are rechecked under existing ledger semantics. Review contracts, original verdicts, scientific gates, desktop modes, model/xhigh and ordinary two-round limit are unchanged. 5.3.0 format correction remains single-use and restores only effective round1 for round2. No inherited pass, reset, new send budget or experimental authorization.",
-    "c72880b11aa80879d6061298bd51de15aec19263e7cfda104e7c550b1c577374": "6.1.0 adds optional task-bound continuation with unchanged object ID, point, cycle and cumulative rounds. Controlled reviews retain two rounds. Original reports, recovered-format provenance, scientific gates, explicit provider/xhigh and unknown-send locks remain required. Each continued send needs the existing user task approval, changed evidence, fresh verification and remaining time/request allocation. Compatibility preserves history and does not expand an old approval, inherit a pass or authorize research execution."
+    "c72880b11aa80879d6061298bd51de15aec19263e7cfda104e7c550b1c577374": "6.1.0 adds optional task-bound continuation with unchanged object ID, point, cycle and cumulative rounds. Controlled reviews retain two rounds. Original reports, recovered-format provenance, scientific gates, explicit provider/xhigh and unknown-send locks remain required. Each continued send needs the existing user task approval, changed evidence, fresh verification and remaining time/request allocation. Compatibility preserves history and does not expand an old approval, inherit a pass or authorize research execution.",
+    "909b9fad03fc395d9926421b91b57a32b81465bc9bb0d0339baa15032f56883f": "6.6.0 allows a continuation to omit max_requests and reserved_requests, continuing without a request cap; existing explicit counts cannot be changed. Ledger scans skip .pytest_tmp, pytest-regression and .rs-* test artifact directories. Task scope, windows, closeout, receipts, verdicts, send locks and scientific gates are unchanged. Revalidate original evidence before continuation.",
+    "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": "6.7.0 candidate preserves immutable v1 receipts and strict binding validation; new offline continuity diagnosis preserves all file changes and authorization gaps. Only verified action pairs may continue; no inherited pass or execution permission."
+  },
+  "verified_actions": {
+    "ad1f501178ca27033cedb87aaf422e490b0e0caa06efb389f4a999c080c07f82": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ]
   }
 }

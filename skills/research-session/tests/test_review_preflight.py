@@ -13,6 +13,9 @@ from test_review_closure import report
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import review_preflight
+
 SCRIPT = ROOT / "scripts" / "audit_dispatch.py"
 SPEC = importlib.util.spec_from_file_location("dispatch_preflight", SCRIPT)
 DISPATCH = importlib.util.module_from_spec(SPEC)
@@ -20,6 +23,131 @@ SPEC.loader.exec_module(DISPATCH)
 
 
 class PreflightTest(unittest.TestCase):
+    def test_file_diagnosis_keeps_all_changes_when_hashes_are_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            changed = root / "changed.py"
+            changed.write_bytes(b"new bytes\n")
+            omitted = root / "omitted.md"
+            omitted.write_bytes(b"still present\n")
+            (root / "added.md").write_bytes(b"added\n")
+            removed = root / "removed.json"
+            removed_hash = "a" * 64
+            current = [
+                {"path": str(changed), "sha256": "b" * 64},
+                {"path": str(root / "missing.txt"), "sha256": "c" * 64},
+                {"path": str(root / "added.md"), "sha256": "d" * 64},
+            ]
+            previous = [
+                {"path": str(changed), "sha256": "b" * 64},
+                {"path": str(omitted), "sha256": "e" * 64},
+                {"path": str(removed), "sha256": removed_hash},
+                {"path": str(root / "missing.txt"), "sha256": "c" * 64},
+            ]
+
+            result = review_preflight.compare_file_bindings(current, previous)
+
+            self.assertEqual(result["state"], "changed")
+            statuses = {(row["path"], row["status"]) for row in result["items"]}
+            self.assertIn((str(changed.resolve()), "modified"), statuses)
+            self.assertIn((str(root.joinpath("missing.txt").resolve()), "missing"), statuses)
+            self.assertIn((str(root.joinpath("added.md").resolve()), "added"), statuses)
+            self.assertIn((str(omitted.resolve()), "omitted"), statuses)
+            self.assertIn((str(removed.resolve()), "deleted"), statuses)
+            changed_row = next(row for row in result["items"] if row["path"] == str(changed.resolve()))
+            self.assertFalse(changed_row["declared_hash_matches"])
+            self.assertEqual(changed_row["actual_sha256"],
+                             __import__("hashlib").sha256(b"new bytes\n").hexdigest())
+
+    def test_file_diagnosis_requires_explicit_rename_mapping(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            old = root / "old-name.txt"
+            old.write_bytes(b"same\n")
+            new = root / "new-name.txt"
+            new.write_bytes(b"same\n")
+            digest = __import__("hashlib").sha256(b"same\n").hexdigest()
+
+            result = review_preflight.compare_file_bindings(
+                [{"path": str(new), "sha256": digest}],
+                [{"path": str(old), "sha256": digest}],
+                renames=[{"from": str(old), "to": str(new)}],
+            )
+
+            self.assertEqual(result["state"], "changed")
+            self.assertTrue(any(row["status"] == "renamed" for row in result["items"]))
+            new.unlink()
+            missing = review_preflight.compare_file_bindings(
+                [{"path": str(new), "sha256": digest}],
+                [{"path": str(old), "sha256": digest}],
+                renames=[{"from": str(old), "to": str(new)}],
+            )
+            self.assertEqual(missing["items"][0]["status"], "missing")
+            self.assertEqual(missing["missing_inputs"], [str(new.resolve())])
+
+    def test_next_action_preserves_changed_files_when_rules_are_unknown(self):
+        result = review_preflight.derive_next_action(
+            rules={"state": "unknown", "reason": "no exact compatibility record"},
+            files={"state": "changed", "items": [{"path": "src/model.py", "status": "modified"}]},
+            receipt={"state": "valid", "decision": "通过", "round": 1},
+            authorization={"state": "missing"},
+            consumer={"state": "not_checked"},
+        )
+
+        self.assertEqual(result["next_action"], "establish_rules_compatibility")
+        self.assertEqual(result["files"]["items"][0]["path"], "src/model.py")
+        self.assertIn("rules_sha256", result["blocked_steps"])
+        self.assertIn("version_authorization", result["blocked_steps"])
+
+    def test_passed_changed_version_can_be_prepared_but_not_sent_without_auth_or_consumer(self):
+        result = review_preflight.derive_next_action(
+            rules={"state": "compatible", "reason": "reviewed exact rule transition"},
+            files={"state": "changed", "items": [{"path": "src/model.py", "status": "modified"}]},
+            receipt={"state": "valid", "decision": "通过", "round": 1},
+            authorization={"state": "version_approval_missing"},
+            consumer={"state": "incompatible", "reason": "consumer accepts only v1 round <= 2"},
+        )
+
+        self.assertEqual(result["next_action"], "prepare_version_review")
+        self.assertEqual(result["receipt"]["decision"], "通过")
+        self.assertIn("version_authorization", result["blocked_steps"])
+        self.assertIn("consumer_compatibility", result["blocked_steps"])
+        self.assertFalse(result["ready"])
+        self.assertFalse(result["review_completed"])
+        self.assertFalse(result["gate_passed"])
+
+    def test_initial_and_remediation_routes_are_distinct(self):
+        initial = review_preflight.derive_next_action(
+            rules={"state": "current"},
+            files={"state": "unchanged", "items": []},
+            receipt={"state": "absent"},
+            authorization={"state": "not_required_for_controlled"},
+            consumer={"state": "not_applicable"},
+        )
+        remediation = review_preflight.derive_next_action(
+            rules={"state": "current"},
+            files={"state": "changed", "items": [{"path": "src/model.py", "status": "modified"}]},
+            receipt={"state": "valid", "decision": "待整改", "round": 1},
+            authorization={"state": "valid"},
+            consumer={"state": "compatible"},
+        )
+
+        self.assertEqual(initial["next_action"], "prepare_initial_review")
+        self.assertEqual(remediation["next_action"], "prepare_remediation")
+
+    def test_compatible_unchanged_receipt_follows_previous_verdict(self):
+        result = review_preflight.derive_next_action(
+            rules={"state": "compatible", "reason": "exact transition"},
+            files={"state": "unchanged", "items": []},
+            receipt={"state": "valid", "decision": "通过", "round": 1},
+            authorization={"state": "not_checked"},
+            consumer={"state": "not_checked"},
+        )
+
+        self.assertEqual(result["next_action"], "follow_previous_verdict")
+        self.assertIn("authorization", result["unverified"])
+        self.assertIn("consumer", result["unverified"])
+
     def test_structured_evidence_preserves_counterexample_without_rejection(self):
         value = report("待整改", blocker=True)
         value["findings"][0]["evidence"] = {

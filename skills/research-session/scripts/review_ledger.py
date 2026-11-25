@@ -27,10 +27,24 @@ PRUNE_DIRS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache",
     ".idea", ".mypy_cache", ".ruff_cache",
 }
+TEST_PRUNE_DIRS = {".pytest_tmp", "pytest-regression"}
+
+
+def test_artifact_dir(name: str) -> bool:
+    folded = name.casefold()
+    return folded in TEST_PRUNE_DIRS or folded.startswith(".rs-")
+
+
+def pruned_dir(name: str) -> bool:
+    return name.casefold() in PRUNE_DIRS or test_artifact_dir(name)
 KINDS = {"send_intent", "receipt", "attempt", "lock", "coverage", "unreadable", "resolution"}
 OWN_SEND_GUARDS: dict[str, str] = {}
 OWN_SEND_FILES: dict[str, tuple[str, int]] = {}
 LEDGER_LEASES: dict[str, Any] = {}
+
+
+class HistoryReconciliationError(ValueError):
+    """A changed project identity, root or authority needs explicit migration."""
 
 
 def utc_now() -> str:
@@ -125,7 +139,32 @@ def project_identity(root: str) -> str:
 
 
 def canonical_reviews(root: str) -> str:
-    return norm_path(os.path.join(root, "01-资料", "reviews"))
+    marker = os.path.join(root, ".review-project.json")
+    relative = os.path.join("01-资料", "reviews")
+    if os.path.isfile(marker):
+        data = _read_json(marker)
+        relative = data.get("reviews_dir", relative)
+    if (not isinstance(relative, str) or not relative.strip() or os.path.isabs(relative)
+            or re.match(r"^[A-Za-z]:", relative)
+            or any(part == ".." or pruned_dir(part) or part.casefold() == "project-999-fixture"
+                   for part in re.split(r"[/\\]", relative))):
+        raise ValueError("reviews_dir must be a project-relative, scanned authoritative directory")
+    absolute = os.path.abspath(os.path.join(root, relative))
+    current = absolute
+    root_norm = norm_path(root)
+    while norm_path(current) != root_norm:
+        if os.path.lexists(current):
+            info = os.lstat(current)
+            if os.path.islink(current) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("reviews_dir cannot contain a symlink or directory junction")
+        parent = os.path.dirname(current)
+        if parent == current:
+            raise ValueError("reviews_dir escaped project root")
+        current = parent
+    resolved = norm_path(absolute)
+    if resolved == root_norm or os.path.commonpath([root_norm, resolved]) != root_norm:
+        raise ValueError("reviews_dir must be below the project root")
+    return resolved
 
 
 def _same_project_file(row: object, root: str) -> bool:
@@ -197,6 +236,7 @@ def read_entries(home: str | None = None) -> list[dict[str, Any]]:
 def _fingerprint(value: dict[str, Any]) -> str:
     keys = (
         "kind", "project_id", "project_root", "review_id", "point", "pack", "pack_sha256",
+        "revision", "version_parent_sha256", "canonical",
         "receipt", "receipt_sha256", "round", "cycle", "decision",
         "intent_id", "attempt", "failure_kind", "lock", "complete", "review_complete",
         "failed_paths", "skipped_paths", "unreadable_paths", "link_exclusions", "resolves", "note", "path", "error", "scan_id", "occurrence_id", "scan_version", "resolution_type", "evidence_source", "evidence_sha256", "attestation", "attestation_sha256",
@@ -349,14 +389,17 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                previous_path: str | None = None,
                recovered_previous: bool = False, *, unattended_round: int | None = None,
                task_approval: str | None = None, task_timeout: int = 1200,
-               task_round: int | None = None) -> dict[str, Any]:
+               task_round: int | None = None, version_review: bool = False) -> dict[str, Any]:
     """Atomically check history and claim the object before any model request."""
     verify_ledger_scope(home, scope["project_root"])
     path = ledger_path(home)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lock = _acquire(path)
     try:
-        _refresh_known_roots_locked(home, path, scope)
+        try:
+            _refresh_known_roots_locked(home, path, scope)
+        except HistoryReconciliationError as exc:
+            return {"claimed": False, "reason": ("review_history", str(exc), {}), "summary": {}}
         entries = read_entries(home)
         summary = summarize(entries, scope["project_id"], binding["review_id"],
                             binding["point"], scope["canonical"])
@@ -376,10 +419,61 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                     # The dispatcher validates the effective format-recovered view.
                     # It is still round0 in the immutable original receipt.
                     previous_data = None
-                if previous_data is not None:
+                if previous_data is not None and not version_review:
                     review_task.validate_progress(binding, previous_data, [
                         _read_json(row["receipt"]) for row in summary["canonical_receipts"]
-                        if row.get("receipt") and row.get("cycle", 1) == cycle])
+                        if row.get("receipt") and row.get("cycle", 1) == cycle
+                        and row.get("revision", 1) == previous_data.get("revision", 1)])
+        revision_value = 1
+        if previous_path:
+            import review_version
+            previous_data = _read_json(previous_path)
+            revision_value = review_version.revision(previous_data)
+        if "version" in binding:
+            consumer = binding.get("consumer_check", {})
+            target = {"receipt_schema": review_version.V2_SCHEMA,
+                      "revision": revision_value + int(version_review),
+                      "round": 1 if version_review else previous_data["round"] + 1}
+            if review_version.validate_consumer(consumer.get("path"), binding, target) != consumer:
+                raise ValueError("consumer evidence changed before atomic claim")
+        if version_review:
+            import audit_dispatch
+            current_rules = audit_dispatch.rules_binding(audit_dispatch.REFERENCE_MD)
+            if any(binding.get(key) != value for key, value in current_rules.items()):
+                raise ValueError("review rules changed before atomic version claim")
+            files = review_version.file_map(binding)
+            for row in files.values():
+                review_evidence_raw = _file_sha256(row["path"])
+                if review_evidence_raw != row["sha256"]:
+                    raise ValueError("version input changed before atomic claim")
+            parent = binding["version"]["parent"]
+            records = [r for r in summary["canonical_receipts"] if r.get("cycle", 1) == cycle]
+            if not records:
+                raise ValueError("previous passed receipt is not registered for this cycle")
+            latest = max(records, key=lambda r: (r.get("revision", 1), r.get("round", -1)))
+            if (_file_sha256(previous_path) != parent["sha256"]
+                    or latest.get("receipt_sha256") != parent["sha256"]
+                    or latest.get("decision") != "通过"
+                    or latest.get("revision", 1) != revision_value):
+                raise ValueError("version review requires the latest passed predecessor, never an earlier pass")
+            _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
+            checked_previous = audit_dispatch.load_receipt(previous_path, len(checks))
+            permission = binding["version"]["authorization"]
+            scope_now = validate_scope(pack, binding)
+            if scope_now != scope:
+                raise ValueError("project configuration changed before atomic version claim")
+            if binding.get("project_config") and _file_sha256(binding["project_config"]["path"]) != binding["project_config"]["sha256"]:
+                raise ValueError("project marker bytes changed before atomic version claim")
+            prepared = review_version.prepare(previous_path, checked_previous, binding, scope,
+                permission.get("path"), task_timeout)
+            if prepared != binding["version"]:
+                raise ValueError("version content or authorization changed before atomic claim")
+            revision_value += 1
+            entry = send_intent(scope, binding, pack, cycle, revision=revision_value)
+            added = _append_locked(home, path, [entry])
+            if not added:
+                raise ValueError("version send intent was not recorded")
+            return {"claimed": True, "entry": added[0], "summary": summary}
         if not allow_existing_receipt and summary["canonical_receipts"]:
             return {
                 "claimed": False,
@@ -394,7 +488,10 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             return {"claimed": False, "reason": ("review_limit", "invalid unattended round transition", {}), "summary": summary}
         if allow_existing_receipt:
             receipts = [row for row in summary["group"] if row.get("kind") == "receipt"
-                        and row.get("cycle", 1) == cycle]
+                        and row.get("cycle", 1) == cycle and row.get("revision", 1) == revision_value]
+            if any(row.get("revision", 1) > revision_value for row in summary["canonical_receipts"]
+                   if row.get("cycle", 1) == cycle):
+                raise ValueError("a newer material revision exists; previous receipt is stale")
             if previous_path is None:
                 return {"claimed": False, "reason": ("review_history", "previous receipt required", {}), "summary": summary}
             with open(previous_path, "rb") as previous_file:
@@ -414,7 +511,8 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                         recovered_previous and row.get("receipt_sha256") == previous_sha
                         or recovered_source and row.get("receipt_sha256") == recovered_source)):
                     return {"claimed": False, "reason": ("review_history", "unfinished receipt requires investigation", {}), "summary": summary}
-        entry = send_intent(scope, binding, pack, cycle)
+        entry = send_intent(scope, binding, pack, cycle,
+                            revision=revision_value if "version" in binding else None)
         added = _append_locked(home, path, [entry])
         if not added:
             raise ValueError("发送意图未写入台账；不发送")
@@ -439,9 +537,12 @@ def _base(kind: str, scope: dict[str, str], review_id: str | None = None,
     return value
 
 
-def send_intent(scope: dict[str, str], binding: dict[str, Any], pack: str, cycle: int) -> dict[str, Any]:
+def send_intent(scope: dict[str, str], binding: dict[str, Any], pack: str, cycle: int, *,
+                revision: int | None = None) -> dict[str, Any]:
     return _base("send_intent", scope, binding["review_id"], binding["point"], pack=os.path.abspath(pack),
-                 pack_sha256=binding["pack_sha256"], cycle=cycle, intent_id=uuid.uuid4().hex)
+                 pack_sha256=binding["pack_sha256"], cycle=cycle, intent_id=uuid.uuid4().hex,
+                 revision=revision,
+                 version_parent_sha256=(binding.get("version") or {}).get("parent", {}).get("sha256"))
 
 
 def receipt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
@@ -455,7 +556,10 @@ def receipt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
                  round=receipt.get("round"), cycle=cycle,
                  decision=(receipt.get("report") or {}).get("decision", "未完成"),
                  model=binding.get("model"), intent_id=receipt.get("intent_id"),
-                 guard_id=receipt.get("guard_id"), classification="canonical_receipt")
+                 guard_id=receipt.get("guard_id"), classification="canonical_receipt",
+                 **({"revision": receipt["revision"],
+                     "version_parent_sha256": receipt["version_parent"]["sha256"]}
+                    if receipt.get("schema") == "research-session/review/v2" else {}))
 
 
 def attempt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
@@ -464,7 +568,8 @@ def attempt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
     return _base("attempt", scope, binding["review_id"], binding["point"], pack_sha256=binding["pack_sha256"],
                  attempt=os.path.abspath(_strip_long_prefix(path)), attempt_sha256=_file_sha256(path),
                  intent_id=data.get("intent_id"), guard_id=data.get("guard_id"),
-                 failure_kind=failure_kind, cycle=cycle)
+                 failure_kind=failure_kind, cycle=cycle, revision=data.get("revision"),
+                 version_parent_sha256=(binding.get("version") or {}).get("parent", {}).get("sha256"))
 
 
 def coverage_entry(scope: dict[str, str], failed_paths: list[dict[str, str]],
@@ -475,7 +580,8 @@ def coverage_entry(scope: dict[str, str], failed_paths: list[dict[str, str]],
     unreadable = unreadable_paths or []
     links = link_exclusions or []
     review_complete = not failed_paths and not skipped and not unreadable
-    return _base("coverage", scope, scan_version=2, complete=review_complete and not skipped,
+    return _base("coverage", scope, canonical=scope.get("canonical") or canonical_reviews(scope["project_root"]),
+                 scan_version=2, complete=review_complete and not skipped,
                  review_complete=review_complete, failed_paths=failed_paths,
                  skipped_paths=skipped, unreadable_paths=unreadable,
                  link_exclusions=links)
@@ -529,6 +635,7 @@ def _receipt_key(entry: dict[str, Any]) -> tuple[Any, ...]:
     return (
         entry.get("review_id"), entry.get("point"), entry.get("pack_sha256"),
         entry.get("model"), entry.get("round"), entry.get("cycle", 1), entry.get("decision"),
+        entry.get("revision", 1),
     )
 
 
@@ -620,14 +727,15 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
         if any(_lock_receipt_matches(lock, receipt) for receipt in receipts):
             continue
         unknown_locks.append(lock)
-    coverage = latest_coverage(entries, project_id, os.path.dirname(os.path.dirname(canonical_real)))
+    scope_root = project_root_for_path(canonical_real) or os.path.dirname(os.path.dirname(canonical_real))
+    coverage = latest_coverage(entries, project_id, scope_root)
     review_complete = False
     if coverage is not None:
         value = coverage.get("review_complete")
         review_complete = coverage.get("scan_version") == 2 and coverage.get("complete") is True and (value is True or value is None)
     roots = {norm_path(entry["project_root"]) for entry in entries
              if entry.get("project_id") == project_id and isinstance(entry.get("project_root"), str)}
-    roots.add(norm_path(os.path.dirname(os.path.dirname(canonical_real))))
+    roots.add(norm_path(scope_root))
     incomplete_roots = [root for root in sorted(roots)
                         if (latest_coverage(entries, project_id, root) is None
                             or latest_coverage(entries, project_id, root).get("complete") is not True
@@ -721,6 +829,9 @@ def _receipt_record(path: str, project_id: str, project_root: str) -> dict[str, 
         "round": data.get("round"), "cycle": data.get("cycle", 1), "decision": decision,
         "model": binding.get("model"), "intent_id": data.get("intent_id"),
         "guard_id": data.get("guard_id"),
+        **({"revision": data["revision"],
+            "version_parent_sha256": data.get("version_parent", {}).get("sha256")}
+           if data.get("schema") == "research-session/review/v2" else {}),
     }
 
 
@@ -740,6 +851,9 @@ def _attempt_record(path: str, project_id: str, project_root: str) -> dict[str, 
         "attempt_sha256": _file_sha256(path),
         **{key: data[key] for key in ("intent_id", "guard_id") if data.get(key) is not None},
         "cycle": data.get("cycle", 1),
+        **({"revision": data["revision"],
+            "version_parent_sha256": binding.get("version", {}).get("parent", {}).get("sha256")}
+           if data.get("revision") is not None else {}),
     }
 
 
@@ -824,6 +938,8 @@ def scan_project(project_root: str, project_id: str, canonical: str,
     for dirpath, dirnames, filenames in os.walk(_long_path(project_root), onerror=onerror):
         descend = []
         for name in sorted(dirnames):
+            if test_artifact_dir(name):
+                continue
             if name.casefold() == "project-999-fixture":
                 continue
             child = os.path.join(dirpath, name)
@@ -879,7 +995,7 @@ def scan_project(project_root: str, project_id: str, canonical: str,
                     "path": item["path"], "error": message,
                 })
     _classify(records, canonical)
-    scope = {"project_id": project_id, "project_root": project_root}
+    scope = {"project_id": project_id, "project_root": project_root, "canonical": canonical}
     coverage = coverage_entry(scope, failed, skipped, unreadable, link_exclusions)
     return records, coverage
 
@@ -973,8 +1089,23 @@ def preflight(home: str | None, scope: dict[str, str], review_id: str, point: in
 
 def _refresh_known_roots_locked(home: str | None, path: str, scope: dict[str, str]) -> None:
     roots: dict[str, str] = {}
+    for row in read_entries(home):
+        if (row.get("project_id") == scope["project_id"]
+                and norm_path(row["project_root"]) == norm_path(scope["project_root"])
+                and row.get("kind") == "coverage"
+                and norm_path(row.get("canonical") or os.path.join(
+                    row["project_root"], "01-资料", "reviews")) != norm_path(scope["canonical"])):
+            raise HistoryReconciliationError("authority directory changed after ledger history; explicit migration is required")
+    prior_roots = {norm_path(row["project_root"]) for row in read_entries(home)
+                   if row.get("project_id") == scope["project_id"]
+                   and row.get("kind") in {"receipt", "send_intent", "attempt"}}
+    if prior_roots and norm_path(scope["project_root"]) not in prior_roots:
+        raise HistoryReconciliationError("project copy or root migration requires explicit reconciliation with existing identity history")
     if not is_offline_fixture_path(scope["project_root"]):
         for row in read_entries(home):
+            if (norm_path(row["project_root"]) == norm_path(scope["project_root"])
+                    and row.get("project_id") != scope["project_id"]):
+                raise HistoryReconciliationError("project identity changed after ledger history; explicit migration is required")
             if row.get("project_id") == scope["project_id"] and not is_offline_fixture_path(row["project_root"]):
                 roots.setdefault(norm_path(row["project_root"]), row["project_root"])
     roots.setdefault(norm_path(scope["project_root"]), scope["project_root"])
@@ -991,7 +1122,7 @@ def find_project_roots(root: str) -> list[str]:
         return [root]
     found: list[str] = []
     for dirpath, dirnames, _ in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in PRUNE_DIRS
+        dirnames[:] = sorted(name for name in dirnames if not pruned_dir(name)
                              and not is_offline_fixture_path(os.path.join(dirpath, name)))
         if is_project_dir(dirpath):
             found.append(dirpath)

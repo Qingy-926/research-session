@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import subprocess
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -29,6 +30,105 @@ def entry(kind, root, review_id="fixture-review", point=1, **extra):
 
 
 class ProjectIdentityTest(unittest.TestCase):
+    def test_changed_marker_identity_cannot_start_a_fresh_ledger_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            project = root / "project-991"
+            (project / "01-资料/reviews").mkdir(parents=True)
+            source = project / "source.txt"
+            source.write_text("fixture")
+            before = ledger.validate_scope(project / "01-资料/reviews/first.md",
+                                           {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            home = str(root / "ledger")
+            ledger.preflight(home, before, "object", 1)
+            (project / ".review-project.json").write_text(json.dumps({"project_id": "new/identity"}))
+            after = ledger.validate_scope(project / "01-资料/reviews/next.md",
+                                          {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            with self.assertRaisesRegex(ValueError, "migration"):
+                ledger.preflight(home, after, "object", 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction behavior")
+    def test_reviews_directory_cannot_escape_through_windows_junction(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            project = root / "project-991"
+            project.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            linked = project / "linked"
+            command = subprocess.run(["cmd", "/c", "mklink", "/J", str(linked), str(outside)],
+                                     capture_output=True, text=True)
+            self.assertEqual(command.returncode, 0, command.stdout + command.stderr)
+            (project / ".review-project.json").write_text(
+                json.dumps({"project_id": "study", "reviews_dir": "linked/reviews"}))
+            with self.assertRaises(ValueError):
+                ledger.canonical_reviews(str(project))
+
+    def test_custom_reviews_directory_keeps_marker_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            (project / ".review-project.json").write_text(
+                json.dumps({"project_id": "TEAM/STUDY", "reviews_dir": "evidence/review"}),
+                encoding="utf-8")
+            canonical = project / "evidence" / "review"
+            canonical.mkdir(parents=True)
+            source = project / "source.py"
+            source.write_text("value = 1\n", encoding="utf-8")
+
+            scope = ledger.validate_scope(canonical / "pack.md",
+                                          {"files": [{"path": str(source), "sha256": "a" * 64}]})
+
+            self.assertEqual(scope["project_id"], "team/study")
+            self.assertEqual(scope["canonical"], ledger.norm_path(canonical))
+
+    def test_custom_reviews_directory_at_arbitrary_depth_has_complete_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            (project / ".review-project.json").write_text(json.dumps(
+                {"project_id": "team/study", "reviews_dir": "evidence/archive/current/reviews"}))
+            canonical = project / "evidence/archive/current/reviews"
+            canonical.mkdir(parents=True)
+            source = project / "source.py"
+            source.write_text("value = 1\n")
+            scope = ledger.validate_scope(canonical / "pack.md",
+                {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            summary = ledger.preflight(str(pathlib.Path(td) / "ledger"), scope, "object", 1)
+            self.assertIsNone(ledger.blocking_reason(summary))
+            self.assertTrue(summary["coverage_review_complete"])
+
+    def test_changing_authority_directory_requires_explicit_migration(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            marker = project / ".review-project.json"
+            marker.write_text(json.dumps({"project_id": "team/study"}))
+            source = project / "source.py"
+            source.write_text("value = 1\n")
+            binding = {"files": [{"path": str(source), "sha256": "a" * 64}]}
+            home = str(pathlib.Path(td) / "ledger")
+            before = ledger.validate_scope(project / "01-资料/reviews/first.md", binding)
+            ledger.preflight(home, before, "object", 1)
+            marker.write_text(json.dumps({"project_id": "team/study", "reviews_dir": "evidence/reviews"}))
+            after = ledger.validate_scope(project / "evidence/reviews/next.md", binding)
+            with self.assertRaisesRegex(ValueError, "migration"):
+                ledger.preflight(home, after, "object", 1)
+
+    def test_custom_reviews_directory_rejects_escaping_or_ignored_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "project-991"
+            project.mkdir()
+            marker = project / ".review-project.json"
+            for relative in ("../outside", ".pytest_tmp/reviews", ".rs-private/reviews",
+                             "pytest-regression/reviews", ".git/reviews",
+                             "node_modules/reviews", "__pycache__/reviews", ".venv/reviews"):
+                with self.subTest(relative=relative):
+                    marker.write_text(json.dumps({"project_id": "test/study",
+                                                   "reviews_dir": relative}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        ledger.canonical_reviews(str(project))
+
     def test_number_is_stable_across_copy_suffix(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td) / "科研"
@@ -213,6 +313,17 @@ class LedgerHistoryTest(unittest.TestCase):
                                           str(self.canonical))
         self.assertFalse(coverage["complete"])
         self.assertFalse(coverage["review_complete"])
+
+    def test_test_artifact_directories_are_excluded_from_scan(self):
+        for name in (".pytest_tmp", "pytest-regression", ".rs-fixture"):
+            folder = self.project / name / "01-资料" / "reviews"
+            folder.mkdir(parents=True)
+            (folder / "fixture.review.json").write_text("{}", encoding="utf-8")
+        records, coverage = ledger.scan_project(
+            str(self.project), ledger.project_identity(self.project), str(self.canonical))
+        self.assertEqual([row for row in records if row.get("kind") == "receipt"], [])
+        self.assertTrue(coverage["complete"])
+        self.assertTrue(coverage["review_complete"])
 
     def test_non_review_scan_failure_is_recorded_and_blocked(self):
         blocked = self.project / "04-验证" / "artifact"

@@ -49,6 +49,8 @@ review_evidence = importlib.import_module("review_evidence")
 review_ledger = importlib.import_module("review_ledger")
 rule_sources = importlib.import_module("rule_sources")
 run_manifest = importlib.import_module("run_manifest")
+review_version = importlib.import_module("review_version")
+review_receipt = importlib.import_module("review_receipt")
 
 DEFAULT_PORT = None
 DEFAULT_TIMEOUT = 1200
@@ -80,68 +82,11 @@ CLOSURE_STATES = ("已解决", "未解决")
 
 
 def review_contract(checklist_count, previous=None, disputes=None, *, first_review=None) -> dict[str, Any]:
-    """生产提示与离线预检共用；模板仅是格式样例，不是审查结论。"""
-    if previous is not None and not isinstance(previous.get("report"), dict):
-        raise ValueError("上一轮 report=null，不能作为实质复核基线；先 --validate-report 离线回放原意见")
-    active = sorted(f["id"] for f in (previous or {}).get("report", {}).get("findings", [])
-                    if f.get("kind") == "blocking")
-    contract = {
-        "version": "research-session/response-contract/v1.2",
-        "required": ["decision", "summary", "checklist", "findings", "closed_findings"] + (["dispute_resolutions"] if disputes else []),
-        "decision_enum": list(DECISIONS),
-        "checklist": {"count": checklist_count, "item": "1..count, exact ordered integers",
-                      "status": ["通过", "不适用", "存疑"], "reason": "nonempty unless status=通过"},
-        "findings": {"required": list(FINDING_FIELDS), "kind_enum": list(FINDING_KINDS),
-                     "evidence": "nonempty string OR object with nonempty actual_evidence; all other fields nonempty strings",
-                     "optional": ["domain", "test_case", "patch", "repair", "verification_status", "quantitative_claim"],
-                     "domain_enum": ["implementation", "scientific", "evidence", "wording"]},
-        "repair": {"required_for": "blocking implementation findings", "required": ["status", "reason"],
-                   "status_enum": ["patch_proposed", "needs_context", "needs_decision", "not_safely_patchable"],
-                   "patch_proposed_requires": ["patch", "test_case", "targets[{path,sha256}]"],
-                   "patch": "nonempty string containing an applicable patch; do not return a JSON object",
-                   "test_case": "nonempty string OR nonempty JSON object, losslessly serialized",
-                   "rule": "minimal implementation/test patch in the same response; patch authoring is not independent approval"},
-        "closed_findings": {"required": ["id", "status", "evidence"], "status_enum": list(CLOSURE_STATES),
-                            "evidence": "nonempty string OR object with nonempty actual_evidence, losslessly serialized",
-                            "verification_status": list(review_evidence.STATUSES),
-                            "rule": "cover every active_blocker_id exactly once; omitted verification_status is unverified, not verified"},
-        "verification_status_enum": list(review_evidence.STATUSES),
-        "quantitative_claim": {"required": ["artifact", "observed", "expected"],
-                               "reproduction": "command argv OR json_pointer; a locator only, never executed by harness"},
-        "disputes": disputes or [],
-        "dispute_resolutions": {"ids": [d["id"] for d in disputes or []],
-                                "required": ["id", "status", "evidence", "verification_status", "reproduction"],
-                                "status_enum": ["accepted", "rejected", "unresolved"]},
-        "active_blocker_ids": active,
-        "response_template": {
-            "decision": "通过", "summary": "格式示例，实际裁决须由证据支持。",
-            "checklist": [{"item": i, "status": "通过", "reason": ""} for i in range(1, checklist_count + 1)],
-            "findings": [],
-            "closed_findings": [{"id": item, "status": "已解决", "evidence": "替换为本轮真实验证证据",
-                                 "verification_status": "unverified"} for item in active],
-            "dispute_resolutions": [{"id": d["id"], "status": "accepted", "evidence": "替换为对异议的实际核对证据",
-                                     "verification_status": "unverified", "reproduction": d["reproduction"]} for d in disputes or []],
-        },
-    }
-    if first_review is not None:
-        contract["version"] = "research-session/response-contract/v1.3-candidate"
-        contract["required"].append("claim_checks")
-        contract["checklist"]["reason"] = "nonempty evidence locator or reason for every status"
-        contract["checklist"]["finding_ids"] = "explicit array; each cited finding must exist"
-        contract["checklist"]["missing_evidence"] = "optional nonempty string or list of nonempty strings; only for unresolved required evidence"
-        contract["claim_checks"] = dict(contract["checklist"], count=len(first_review["claims"]))
-        contract["findings"]["blocking_closure"] = {
-            "local": {"mode": "local", "edits": [{"path": "exact allowlisted path", "before": "unique original text",
-                                                 "after": "exact replacement text"}]},
-            "recheck": {"mode": "recheck", "reason": "specific judgment still required"},
-        }
-        for row in contract["response_template"]["checklist"]:
-            row.update(reason="替换为实际核对依据", finding_ids=[])
-        contract["response_template"]["claim_checks"] = [
-            {"item": i, "status": "通过", "reason": "替换为实际原件位置与对账结果", "finding_ids": []}
-            for i in range(1, len(first_review["claims"]) + 1)
-        ]
-    return contract
+    return review_receipt.review_contract(checklist_count, previous, disputes, first_review=first_review)
+
+
+def receipt_context(receipt):
+    return review_receipt.receipt_context(receipt)
 
 
 def log(msg):
@@ -676,193 +621,15 @@ def parse_verdict(text):
 
 
 def parse_review(text, checklist_count, previous=None, disputes=None, *, first_review=None):
-    contract = review_contract(checklist_count, previous, disputes, first_review=first_review)
-    text = text.strip()
-    if text.startswith("```json\n") and text.endswith("\n```"):
-        text = text[8:-4].strip()
-    data = json.loads(text)
-    if not isinstance(data, dict) or data.get("decision") not in contract["decision_enum"]:
-        raise ValueError("裁决必须是结构化的 通过/待整改/不通过/未完成")
-    if not isinstance(data.get("summary"), str) or not data["summary"].strip():
-        raise ValueError("缺少 summary")
-    checks = data.get("checklist")
-    if not isinstance(checks, list) or len(checks) != checklist_count:
-        raise ValueError("必查项缺失或数量不符")
-    for index, check in enumerate(checks, 1):
-        if not isinstance(check, dict) or type(check.get("item")) is not int or check["item"] != index:
-            raise ValueError("必查项编号不完整")
-        if check.get("status") not in ("通过", "不适用", "存疑"):
-            raise ValueError("必查项状态无效")
-        if check["status"] != "通过" and not str(check.get("reason") or "").strip():
-            raise ValueError("不适用/存疑必须给出理由")
-    findings = data.get("findings")
-    if not isinstance(findings, list):
-        raise ValueError("缺少 findings 数组")
-    ids, blockers = set(), set()
-    for index, finding in enumerate(findings):
-        if not isinstance(finding, dict):
-            raise ValueError("问题必须是对象")
-        evidence = finding.get("evidence")
-        if isinstance(evidence, dict) and isinstance(evidence.get("actual_evidence"), str) and evidence["actual_evidence"].strip():
-            # 无损归一，不从 change/impact 臆造 evidence，也不改变模型裁决。
-            finding["evidence"] = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
-        for key in contract["findings"]["required"]:
-            if not isinstance(finding.get(key), str) or not finding[key].strip():
-                raise ValueError("findings[%d].%s: 缺少非空字段或有效 evidence 对象" % (index, key))
-        if finding["id"] in ids or finding["kind"] not in contract["findings"]["kind_enum"]:
-            raise ValueError("问题编号重复或分类无效")
-        ids.add(finding["id"])
-        finding.setdefault("verification_status", "unverified")
-        review_evidence.check_status(finding)
-        if "domain" in finding and finding["domain"] not in contract["findings"]["domain_enum"]:
-            raise ValueError("finding.domain无效")
-        repair = finding.get("repair")
-        if repair is not None or (finding.get("domain") == "implementation" and finding["kind"] == "blocking"):
-            if not isinstance(repair, dict) or repair.get("status") not in contract["repair"]["status_enum"] or not isinstance(repair.get("reason"), str) or not repair["reason"].strip():
-                raise ValueError("实现阻断须同次给repair补丁或不能安全修改的具体原因")
-            if repair["status"] == "patch_proposed":
-                if isinstance(repair.get("test_case"), dict) and repair["test_case"]:
-                    repair["test_case"] = json.dumps(repair["test_case"], ensure_ascii=False, sort_keys=True)
-                if any(not isinstance(repair.get(k), str) or not repair[k].strip() for k in ("patch", "test_case")):
-                    raise ValueError("repair.patch须为非空字符串，test_case须为非空字符串或对象")
-                if not isinstance(repair.get("targets"), list) or not repair["targets"]:
-                    raise ValueError("repair补丁须绑定targets路径及SHA256")
-                for target in repair["targets"]:
-                    if not isinstance(target, dict) or not isinstance(target.get("path"), str) or not target["path"] or not isinstance(target.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", target["sha256"]):
-                        raise ValueError("repair.targets路径或SHA256无效")
-        if "quantitative_claim" in finding:
-            review_evidence.check_reproduction(finding["quantitative_claim"])
-        if finding["kind"] == "blocking":
-            blockers.add(finding["id"])
-    decision = data["decision"]
-    if decision == "通过" and (blockers or any(c["status"] == "存疑" for c in checks)):
-        raise ValueError("通过与未关闭阻断/必查项存疑矛盾")
-    if decision in ("待整改", "不通过") and not blockers:
-        raise ValueError("整改/否决须列具体阻断项")
-    closed = data.get("closed_findings")
-    if not isinstance(closed, list):
-        raise ValueError("缺少 closed_findings 数组")
-    for item in closed:
-        if not isinstance(item, dict):
-            raise ValueError("销项必须是对象")
-        evidence = item.get("evidence")
-        if isinstance(evidence, dict) and isinstance(evidence.get("actual_evidence"), str) and evidence["actual_evidence"].strip():
-            item["evidence"] = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
-        item.setdefault("verification_status", "unverified")
-        review_evidence.check_status(item)
-    if previous:
-        old = set(contract["active_blocker_ids"])
-        seen, active_closed, historical = set(), [], []
-        for item in closed:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip() or item["id"] in seen:
-                raise ValueError("旧问题销项编号无效或重复；当前必销项: %s" % sorted(old))
-            if item.get("status") not in CLOSURE_STATES or not isinstance(item.get("evidence"), str) or not item["evidence"].strip():
-                raise ValueError("旧问题销项缺少状态/验证证据")
-            seen.add(item["id"])
-            if item["id"] not in old:
-                if item["status"] != "已解决" or item["id"] in blockers:
-                    raise ValueError("非当前销项只能保留为已解决的历史注记；当前必销项: %s" % sorted(old))
-                historical.append(dict(item, verified_in_current_round=False))
-                continue
-            active_closed.append(item)
-            if item["status"] == "未解决" and item["id"] not in blockers:
-                raise ValueError("未解决的旧问题仍须列为阻断")
-            if item["status"] == "已解决" and item["id"] in blockers:
-                raise ValueError("旧问题销项与阻断清单矛盾")
-        if not old.issubset(seen):
-            raise ValueError("未逐项回应旧阻断项，缺少: %s；不允许模糊映射 ID" % sorted(old - seen))
-        data["closed_findings"] = active_closed
-        if historical:
-            data["historical_closed_findings"] = historical
-    if disputes:
-        responses = data.get("dispute_resolutions")
-        if not isinstance(responses, list):
-            raise ValueError("缺少 dispute_resolutions")
-        seen = set()
-        expected = {d["id"] for d in disputes}
-        for row in responses:
-            if not isinstance(row, dict) or row.get("id") not in expected or row["id"] in seen:
-                raise ValueError("异议回应ID缺失/重复/无效")
-            seen.add(row["id"])
-            if row.get("status") not in ("accepted", "rejected", "unresolved") or not isinstance(row.get("evidence"), str) or not row["evidence"].strip():
-                raise ValueError("异议回应缺少有效状态/证据")
-            review_evidence.check_status(row)
-            review_evidence.check_reproduction(row.get("reproduction"))
-            if row["status"] == "unresolved" and decision == "通过":
-                raise ValueError("异议未决不能自动通过")
-        if seen != expected:
-            raise ValueError("未逐项回应全部disputes")
-    if first_review is not None:
-        validate_first_review(data, first_review, ids, blockers)
-    return data
+    return review_receipt.parse_review(text, checklist_count, previous, disputes, first_review=first_review)
 
 
 def validate_first_review(report, scope, ids, blockers):
-    def nonempty(value):
-        return isinstance(value, str) and bool(value.strip())
-
-    claims = report.get("claim_checks")
-    if not isinstance(claims, list) or len(claims) != len(scope["claims"]):
-        raise ValueError("首审关键主张核对项不全")
-    linked = set()
-    for rows in (report["checklist"], claims):
-        for index, row in enumerate(rows, 1):
-            if (not isinstance(row, dict) or type(row.get("item")) is not int or row["item"] != index
-                    or row.get("status") not in ("通过", "不适用", "存疑") or not nonempty(row.get("reason"))):
-                raise ValueError("首审每条覆盖记录须有正确编号、状态、原件定位/理由")
-            refs = row.get("finding_ids")
-            if (not isinstance(refs, list) or any(not isinstance(key, str) or key not in ids for key in refs)
-                    or len(set(refs)) != len(refs)):
-                raise ValueError("覆盖记录 finding_ids 缺失、重复或未定义")
-            gap = "missing_evidence" in row
-            has_blocker = bool(blockers.intersection(refs))
-            if gap:
-                missing = row["missing_evidence"]
-                if (report["decision"] != "未完成"
-                        or not (nonempty(missing) or isinstance(missing, list) and missing and all(map(nonempty, missing)))):
-                    raise ValueError("必要缺证须说明具体原件/字段且保持未完成")
-            if (row["status"] == "存疑") != (gap or has_blocker):
-                raise ValueError("存疑与缺证/阻断引用不一致")
-            linked.update(refs)
-    if not blockers.issubset(linked) or report["closed_findings"]:
-        raise ValueError("首审阻断必须可回溯到覆盖项，不能提前销项")
-    if report["decision"] == "未完成" and not any(
-            "missing_evidence" in row for row in report["checklist"] + claims):
-        raise ValueError("有效首审报告的未完成须定位必要缺证；传输及格式错误另行记录")
-    for finding in report["findings"]:
-        if finding["id"] not in blockers:
-            continue
-        closure = finding.get("closure")
-        if not isinstance(closure, dict):
-            raise ValueError("首审阻断必须明确 closure")
-        if closure.get("mode") == "recheck" and set(closure) == {"mode", "reason"} and nonempty(closure["reason"]):
-            continue
-        edits = closure.get("edits")
-        if (closure.get("mode") != "local" or set(closure) != {"mode", "edits"}
-                or finding.get("domain") != "wording" or "repair" in finding
-                or not isinstance(edits, list) or not edits):
-            raise ValueError("本地销项只支持明确的展示层逐字更正")
-        for edit in edits:
-            if (not isinstance(edit, dict) or set(edit) != {"path", "before", "after"}
-                    or edit["path"] not in scope["editable_reports"]
-                    or not all(nonempty(edit[k]) for k in edit)
-                    or edit["before"] == edit["after"]):
-                raise ValueError("本地更正必须有允许的报告路径和精确、非空的替换文本")
+    return review_receipt.validate_first_review(report, scope, ids, blockers)
 
 
 def validate_first_review_scope(scope, files):
-    if not isinstance(scope, dict) or set(scope) != {"claims", "editable_reports"}:
-        raise ValueError("first_review 须包含 claims 和 editable_reports")
-    claims, reports = scope["claims"], scope["editable_reports"]
-    bound = {row["path"] for row in files}
-    if (not isinstance(claims, list) or not claims
-            or any(not isinstance(claim, str) or not claim.strip() for claim in claims)
-            or len(set(claim.strip() for claim in claims)) != len(claims)
-            or not isinstance(reports, list)
-            or any(not isinstance(path, str) or path not in bound
-                   or Path(path).suffix.lower() not in (".md", ".txt") for path in reports)
-            or len(set(reports)) != len(reports)):
-        raise ValueError("first_review 要求非空、无重复的关键主张以及已绑定的绝对报告路径（.md/.txt）")
+    return review_receipt.validate_first_review_scope(scope, files)
 
 
 def load_inputs(path):
@@ -895,7 +662,8 @@ def load_inputs(path):
     if "first_review" in data:
         validate_first_review_scope(data["first_review"], files)
         result["first_review"] = data["first_review"]
-    for key in ("timeline", "closures", "disputes", "verifications", "remediation_progress"):
+    for key in ("timeline", "closures", "disputes", "verifications", "remediation_progress",
+                "version_changes", "renames"):
         if key in data:
             result[key] = data[key]
     if "verifications" in result:
@@ -930,6 +698,11 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
         raise ValueError("输入清单不得包含将被追加意见的复核包自身")
     result = dict(inputs, point=point, model=model, reasoning_effort_requested=REVIEW_REASONING_EFFORT,
                   pack_sha256=body_sha, **rules_binding(reference))
+    project_root = review_ledger.project_root_for_path(pack_path)
+    if project_root:
+        marker = os.path.join(project_root, ".review-project.json")
+        if os.path.isfile(marker) and "reviews_dir" in json.loads(open_bytes(marker)):
+            result["project_config"] = {"path": marker, "sha256": sha256_hex(open_bytes(marker))}
     route = None if (getattr(args, "unattended_state", None) or getattr(args, "local_only", False)) else optional_responses_route(args, model)
     if route is not None:
         result["route"] = route
@@ -938,10 +711,32 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
         scope = review_ledger.validate_scope(pack_path, result)
         result["task_approval"] = review_task.validate(
             args.task_approval, result, scope, args.timeout, for_send=for_send)
+    previous_path = getattr(args, "previous", None)
+    if previous_path:
+        _, checks = load_checklist(point, reference)
+        previous = load_receipt(previous_path, len(checks))
+        if getattr(args, "version_review", False) or previous.get("schema") == review_version.V2_SCHEMA:
+            target = {"receipt_schema": review_version.V2_SCHEMA,
+                      "revision": review_version.revision(previous) + int(getattr(args, "version_review", False)),
+                      "round": 1 if getattr(args, "version_review", False) else previous["round"] + 1}
+            result["consumer_check"] = review_version.validate_consumer(
+                getattr(args, "consumer_check", None), result, target)
+        if getattr(args, "version_review", False):
+            scope = review_ledger.validate_scope(pack_path, result)
+            result["version"] = review_version.prepare(previous_path, previous, result, scope,
+                getattr(args, "version_approval", None), args.timeout, for_send=for_send)
+        elif previous.get("schema") == review_version.V2_SCHEMA:
+            result["version"] = previous["binding"]["version"]
+            review_evidence.bound_file(previous_path, review_version.file_map(result))
+            parent_path = result["version"]["parent"]["path"]
+            parent = load_receipt(parent_path, len(checks))
+            review_version.validate_authorization(result["version"]["authorization"].get("path"),
+                parent_path, parent, result, review_ledger.validate_scope(pack_path, result),
+                args.timeout, for_send=for_send)
     return result
 
 
-def compatible_rules_transition(previous_hash, current_binding):
+def compatible_rules_transition(previous_hash, current_binding, *, action=None):
     """Only reviewed exact version pairs can continue; unknown changes fail closed."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(root, "references", "review-rules-compatibility.json")
@@ -955,45 +750,24 @@ def compatible_rules_transition(previous_hash, current_binding):
     reason = manifest["compatible_previous"][previous_hash]
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("规则兼容记录缺少说明")
+    actions = manifest.get("verified_actions", {}).get(previous_hash)
+    if action is not None:
+        if actions is None:
+            actions = ["historical_read", "local_preflight", "remediation"]
+        if action not in actions:
+            raise ValueError("exact rules transition has not been verified for action: " + action)
     return {"previous_rules_sha256": previous_hash, "current_rules_sha256": current_binding["rules_sha256"],
-            "compatibility_manifest_sha256": sha256_hex(raw), "reason": reason}
+            "compatibility_manifest_sha256": sha256_hex(raw), "reason": reason,
+            **({"verified_actions": actions, "action": action} if action is not None else {})}
 
 
 def load_receipt(path, checklist_count, *, raw=None):
-    data = json.loads(open_bytes(path) if raw is None else raw)
-    if not isinstance(data, dict) or data.get("schema") != "research-session/review/v1" or type(data.get("round")) is not int or data["round"] < 0:
-        raise ValueError("复核回执格式/轮次无效")
-    unattended = data.get("unattended")
-    task = data.get("binding", {}).get("task_approval")
-    if data["round"] > 2 and not unattended and (
-            not isinstance(task, dict) or task.get("mode") not in ("autonomous", "unattended")
-            or not all(isinstance(task.get(k), str) and task[k] for k in ("path", "sha256", "task_id"))):
-        raise ValueError("后续整改回执缺少任务批准绑定")
-    if ("unattended" in data and
-        (not isinstance(unattended, dict) or set(unattended) != {"run_id", "action_id", "round"} or
-         any(not isinstance(unattended[key], str) or not unattended[key] for key in ("run_id", "action_id")) or
-         type(unattended["round"]) is not int or unattended["round"] not in (1, 2, 3) or
-         (data.get("report") is not None and data["round"] != unattended["round"]))):
-        raise ValueError("无人值守复核回执缺少运行与轮次绑定")
-    if "cycle" in data and (type(data["cycle"]) is not int or data["cycle"] < 1):
-        raise ValueError("复核回执 cycle 无效")
-    pack = data["pack"]
-    if not isinstance(pack, dict) or type(pack.get("before_bytes")) is not int or pack["before_bytes"] <= 0:
-        raise ValueError("复核包前缀绑定无效")
-    with open(pack["path"], "rb") as fh:
-        content = fh.read()
-    if sha256_hex(content) != pack["after_sha256"] or sha256_hex(content[:pack["before_bytes"]]) != data["binding"]["pack_sha256"]:
-        raise ValueError("旧复核包或回执绑定已漂移")
-    if data.get("report") is not None:
-        if data["round"] == 0:
-            raise ValueError("有效审查回执的 round 不能为0")
-        binding = data["binding"]
-        first_review = binding.get("first_review") if data["round"] == 1 else None
-        if first_review is not None:
-            validate_first_review_scope(first_review, binding["files"])
-        parse_review(json.dumps(data["report"], ensure_ascii=False), checklist_count,
-                     disputes=binding.get("disputes"), first_review=first_review)
-    return data
+    return review_receipt.load_receipt(path, checklist_count, raw=raw)
+
+
+def inspect_receipt(path, checklist_count, *, raw=None):
+    """Supported read-only receipt interface for project consumers."""
+    return review_receipt.inspect_receipt(path, checklist_count, raw=raw)
 
 
 def cycle_of(receipt):
@@ -1083,7 +857,7 @@ def read_saved_report(path, checklist_count):
         data = json.loads(text)
     except ValueError:
         return text
-    if not isinstance(data, dict) or data.get("schema") != "research-session/review/v1":
+    if not isinstance(data, dict) or data.get("schema") not in {"research-session/review/v1", review_version.V2_SCHEMA}:
         return text
     saved = load_receipt(path, checklist_count)
     if isinstance(saved.get("raw_report"), str):
@@ -1372,6 +1146,7 @@ def review_result(receipt, path, reused=False):
             **({"offline_fixture": True, "fixture_gate_passed": passed} if fixture else {}),
             "decision": decision, "stage": "done", "round": receipt["round"],
             "cycle": cycle_of(receipt),
+            "revision": receipt.get("revision", 1), "context": receipt_context(receipt),
             "disposition": disposition, "next_action": action,
             **({"local_verification_ids": routes["local"], "recheck_ids": routes["recheck"]} if routes else {}),
             "proposed_repair_ids": repairs,
@@ -1480,6 +1255,9 @@ def _main(offline_transport=None):
     ap.add_argument("--previous", help="上一轮 .review.json；整改复核必填")
     ap.add_argument("--new-cycle", help="用户决定的新周期决定记录；须同时给 --previous 与派生 review_id")
     ap.add_argument("--task-approval", help="自主/无人值守任务批准记录；同一ID累计整改，不开新周期")
+    ap.add_argument("--version-review", action="store_true", help="同一对象通过后的新版首审；不继承旧通过")
+    ap.add_argument("--version-approval", help="绑定上一通过回执的追加版本复核授权")
+    ap.add_argument("--consumer-check", help="本地消费兼容证据；版本链发送须验证目标合同、版本与轮次")
     ap.add_argument("--recover-previous-format", action="store_true",
                     help="仅内存恢复已登记的旧首审对象包装格式失败；不修改原回执、不授予发送权限")
     ap.add_argument("--corrected-previous", help="独立格式纠正侧件；显式绑定原始失败回执，不改旧判词或轮次")
@@ -1509,6 +1287,12 @@ def _main(offline_transport=None):
     ap.add_argument("--confirm-independent-review", action="store_true", help="确认已核实独立审核原件和职责分离；不认证身份")
     ap.add_argument("--revoke-fixture", metavar="ENTRY_ID", help="追加撤销夹具纠错；须配 --ledger-note")
     args = ap.parse_args()
+    if args.version_review and (not args.previous or args.new_cycle or args.unattended_state
+            or args.recover_previous_format or args.corrected_previous
+            or args.retry_truncated_tokens is not None):
+        emit({"ok": False, "stage": "args", "error": "version review needs --previous and cannot mix cycle, recovery, fixture or retry"}, 2)
+    if args.version_approval and not args.version_review:
+        emit({"ok": False, "stage": "args", "error": "--version-approval is only for --version-review"}, 2)
     if args.task_approval and (args.new_cycle or args.unattended_state or args.unattended_action
             or args.retry_truncated_tokens is not None or args.recovery_template
             or args.recover_send_lock or args.revoke_send_recovery or args.resolve_fixture
@@ -1675,12 +1459,35 @@ def _main(offline_transport=None):
                 raise ValueError("离线校验/合同输出须指定 --point")
             _, items = load_checklist(args.point, args.reference)
             previous = None
+            previous_revision = 1
             if args.previous:
                 previous = {"report": parse_review(read_saved_report(args.previous, len(items)), len(items))}
-            first_review = load_inputs(args.inputs).get("first_review") if args.inputs and not previous else None
+                if args.version_review:
+                    previous_revision = review_version.revision(load_receipt(args.previous, len(items)))
+            if args.version_review:
+                previous = None
+            saved = None
+            if args.validate_report:
+                try:
+                    container = json.loads(open_bytes(args.validate_report))
+                except ValueError:
+                    container = None
+                if isinstance(container, dict) and container.get("schema", "").startswith("research-session/review/"):
+                    saved = load_receipt(args.validate_report, len(items))
+                    if receipt_context(saved)["stage"] == "version_initial":
+                        previous = None
+            first_review = (saved["binding"].get("first_review") if saved and saved["round"] == 1
+                            else load_inputs(args.inputs).get("first_review") if args.inputs and not previous else None)
             contract = review_contract(len(items), previous, first_review=first_review)
             value = {"ok": False, "stage": "local_validation", "schema_validated": True,
                      "local_only": True, "contract": contract}
+            value["context"] = receipt_context(saved) if saved else {
+                "scope": "isolated_candidate" if first_review else "formal",
+                "stage": "version_initial" if args.version_review else "remediation" if previous else "initial",
+                "report_contract": contract["version"],
+                "plugin_version": run_manifest.component_versions().get("plugin", "unknown"),
+                "revision": previous_revision + 1 if args.version_review else 1,
+                "interpretation": "current_contract"}
             if args.validate_report:
                 value["report"] = parse_review(read_saved_report(args.validate_report, len(items)), len(items), previous,
                                                first_review=first_review)
@@ -1794,8 +1601,11 @@ def _main(offline_transport=None):
             raise ValueError("获取发送保护后 review_id 发生变化")
         if scope is None:
             raise ValueError("实际送审须 --inputs")
-        ledger_summary = review_ledger.preflight(
-            args.ledger_dir, scope, binding["review_id"], binding["point"])
+        try:
+            ledger_summary = review_ledger.preflight(
+                args.ledger_dir, scope, binding["review_id"], binding["point"])
+        except review_ledger.HistoryReconciliationError as exc:
+            emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
         blocked = review_ledger.blocking_reason(ledger_summary)
         if blocked is not None:
             emit({"ok": False, "stage": blocked[0], "error": blocked[1], **blocked[2]}, 2)
@@ -1824,7 +1634,10 @@ def _main(offline_transport=None):
                         os.path.realpath(os.path.dirname(args.previous))):
                     raise ValueError("格式恢复增量包须与原回执同目录，以核对已有轮次")
                 previous, recovered_previous = recover_format_baseline(args.previous, previous, len(items))
-            baseline = None if args.new_cycle else previous
+            baseline = None if args.new_cycle or args.version_review else previous
+            if previous["schema"] == review_version.V2_SCHEMA and not args.version_review:
+                related = [(p, r) for p, r in related
+                           if r.get("revision", 1) == previous["revision"] and cycle_of(r) == cycle_of(previous)]
             review_contract(len(items), baseline)
             if unattended and (previous.get("unattended", {}).get("run_id") != unattended["run_id"] or
                                previous.get("report") is None or previous["round"] != unattended["round"] - 1 or
@@ -1840,7 +1653,8 @@ def _main(offline_transport=None):
                     raise ValueError("%s与基线的 %s 不一致" % (label, key))
             rules_changed = binding["rules_sha256"] != previous["binding"]["rules_sha256"]
             if rules_changed and (recovered_previous is None or args.corrected_previous):
-                rules_transition = compatible_rules_transition(previous["binding"]["rules_sha256"], binding)
+                rules_transition = compatible_rules_transition(previous["binding"]["rules_sha256"], binding,
+                    action="version_review" if args.version_review else "remediation")
             if recovered_previous is not None:
                 recovered_previous.update(rules_changed=rules_changed,
                                           previous_rules_sha256=previous["binding"]["rules_sha256"],
@@ -1868,7 +1682,7 @@ def _main(offline_transport=None):
                     and sha256_hex(open_bytes(path)) != consumed_recovery.get("source_sha256")
                     for path, record in related):
                 raise ValueError("已有未完成的审查响应；先离线诊断，不得更换包重复送审")
-            if args.task_approval:
+            if args.task_approval and not args.version_review:
                 import review_task
                 review_task.validate_progress(binding, previous)
             if not unattended and not args.task_approval and baseline and (baseline.get("report") or {}).get("decision") == "不通过":
@@ -1916,6 +1730,15 @@ def _main(offline_transport=None):
             emit({"ok": False, "stage": "review_scope", "error": "候选首审不能用于无人值守夹具"}, 2)
         metadata["first_review"] = first_review
     metadata["pack_lint"] = pack_lint
+    if args.version_review:
+        metadata["version"] = binding["version"]
+        pack_text = (
+            "This is the first review of a changed material revision. Recheck the full current point checklist. "
+            "The previous pass applies only to its exact old bytes. Compare every declared change and affected "
+            "dependency. If the research question or protocol goal materially changed, require a new object "
+            "instead of approving continuity. No prior closed blocker needs artificial reopening.\n"
+            + json.dumps({"version": binding["version"], "version_changes": binding["version_changes"]},
+                         ensure_ascii=False) + "\n\n" + pack_text)
     if new_cycle:
         metadata["new_cycle"] = new_cycle
     provider = "offline-fixture" if unattended else binding.get("route", {}).get("provider", "responses")
@@ -1971,6 +1794,7 @@ def _main(offline_transport=None):
     cycle_value = new_cycle["cycle"] if new_cycle else (cycle_of(previous) if previous else 1)
     intent_recorded = False
     claimed_intent_id = None
+    revision_value = previous.get("revision", 1) if previous else 1
     ledger_error = None
     caps = [args.max_output_tokens] + ([args.retry_truncated_tokens] if args.retry_truncated_tokens else [])
     for send_index, cap in enumerate(caps):
@@ -1994,6 +1818,7 @@ def _main(offline_transport=None):
                     allow_existing_receipt=bool(args.previous) and not bool(args.new_cycle),
                     previous_path=args.previous if not args.new_cycle else None,
                     recovered_previous=recovered_previous is not None,
+                    version_review=args.version_review,
                     **({"task_approval": args.task_approval, "task_timeout": args.timeout,
                         "task_round": baseline["round"] + 1 if baseline else 1} if args.task_approval else {}),
                     **({"unattended_round": unattended["round"]} if unattended else {}))
@@ -2004,6 +1829,7 @@ def _main(offline_transport=None):
                 stage, message, details = claim["reason"]
                 emit({"ok": False, "stage": stage, "error": message, **details}, 2)
             claimed_intent_id = claim["entry"]["intent_id"]
+            revision_value = claim["entry"].get("revision", 1)
             intent_recorded = True
         try:
             REQUEST_STARTED = True
@@ -2029,6 +1855,8 @@ def _main(offline_transport=None):
         failure.update({"ok": False, "upstream": diagnostic, "model": model, "provider": provider,
                         "intent_id": claimed_intent_id, "guard_id": GUARD_INSTANCE, "cycle": cycle_value,
                         "disposition": "response_incomplete" if failure["failure_kind"] == "response_truncated" else "incomplete_stop"})
+        if "version" in binding:
+            failure["revision"] = revision_value
         try:
             if unattended:
                 failure["unattended"] = {key: unattended[key] for key in ("run_id", "action_id", "round")}
@@ -2127,7 +1955,7 @@ def _main(offline_transport=None):
             expected_after = original + block.encode("utf-8")
             cycle = cycle_value
             receipt = {
-                "schema": "research-session/review/v1",
+                "schema": review_version.V2_SCHEMA if "version" in binding else "research-session/review/v1",
                 "intent_id": claimed_intent_id,
                 "guard_id": GUARD_INSTANCE,
                 "cycle": cycle,
@@ -2147,6 +1975,15 @@ def _main(offline_transport=None):
                 "pack": {"path": os.path.abspath(args.pack), "before_bytes": len(original),
                          "after_sha256": sha256_hex(expected_after)},
             }
+            receipt["context"] = {
+                "scope": "isolated_candidate" if binding.get("first_review") else "formal",
+                "stage": "version_initial" if args.version_review else "remediation" if baseline else "initial",
+                "report_contract": review_contract(len(items), baseline, first_review=first_review)["version"],
+                "plugin_version": run_manifest.component_versions().get("plugin", "unknown"),
+                "revision": revision_value, "interpretation": "declared",
+            }
+            if "version" in binding:
+                receipt.update(revision=revision_value, version_parent=binding["version"]["parent"])
             if unattended:
                 receipt["unattended"] = {key: unattended[key] for key in ("run_id", "action_id", "round")}
                 receipt["usage"] = review_usage(raw)

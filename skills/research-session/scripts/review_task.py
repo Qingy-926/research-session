@@ -86,6 +86,8 @@ def approval_record(path, files, expected=None):
             or data.get("revoked") is not False):
         raise ValueError("task approval is invalid or revoked")
     source = data["approval_source"]
+    if "allow_version_rechecks" in data and type(data["allow_version_rechecks"]) is not bool:
+        raise ValueError("allow_version_rechecks must be a boolean in the initial task approval")
     if identity(source["path"]) == identity(path):
         raise ValueError("task approval source must be a separate user decision record")
     if not review_evidence.bound_file(source["path"], files, source["sha256"]).strip():
@@ -124,10 +126,14 @@ def approval_chain(path, file_rows):
         if successor is not None:
             newer, cutoff, new_deadline = successor
             mutable = {"approval_source", "deadline", "continuation"}
-            if ({k: v for k, v in data.items() if k not in mutable}
-                    != {k: v for k, v in newer.items() if k not in mutable}
-                    or not effective < cutoff or not deadline < new_deadline):
-                raise ValueError("continuation must preserve task scope, start and budget")
+            relaxable = {"max_requests", "reserved_requests"}
+            core = {k: v for k, v in data.items() if k not in mutable | relaxable}
+            newer_core = {k: v for k, v in newer.items() if k not in mutable | relaxable}
+            if core != newer_core or not effective < cutoff or not deadline < new_deadline:
+                raise ValueError("continuation must preserve task scope and start")
+            for field in relaxable:
+                if field in newer and (field not in data or newer[field] != data[field]):
+                    raise ValueError("continuation cannot change the request budget; omit both to continue without a cap")
             window_end = min(deadline, cutoff)
         else:
             window_end = deadline

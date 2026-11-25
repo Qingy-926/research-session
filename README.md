@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.5.2 本地候选**支持独立使用计划和待办。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.8.0 本地候选**提供统一原生回执解释和只读消费 API，保留只读升级诊断、项目复核目录及通过后的版本复核。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
 
 ## What this project is
 
@@ -15,7 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **6.5.2** is an unpublished source candidate.
+- Version **6.8.0** is an unpublished source candidate.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation, real host loading, and real provider calls are **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
@@ -32,7 +32,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.5.2`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `6.8.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.
@@ -89,6 +89,11 @@ Offline checks need no configuration. Online review requires an explicit Respons
 See [docs/install.md](docs/install.md) for flags, environment variables, and troubleshooting.
 
 ## Contracts and observability
+
+Continuity and version-review interfaces, authorization records, difference evidence and
+consumer checks are described in [continuity and version reviews](docs/continuity-version-review.md).
+Existing projects keep their layout; `.review-project.json` may optionally declare a relative
+`reviews_dir`. Project identity and cumulative request history do not change with that location.
 
 The versioned v1 contracts (provider/adapter, run manifest, recovery semantics) are documented in [contracts/README.md](contracts/README.md). Run manifests are **off by default**: set `RESEARCH_SESSION_RUN_MANIFEST_DIR` to have the review dispatch, preflight, and autonomous-control scripts write one redacted `<run_id>.json` per run; nothing is written when the variable is unset. There is no telemetry service.
 

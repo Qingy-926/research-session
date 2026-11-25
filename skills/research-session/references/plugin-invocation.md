@@ -34,6 +34,14 @@ python "$PLUGIN_ROOT/scripts/repro_governance.py" <subcommand> --profile "<absol
 
 ## Independent review entry and read-only continuity check
 
+Version 6.7.0 adds independent `rules/files/receipt/authorization/consumer` facts,
+`requirements`, `blocked_conditions`, `unverified` and `next_action`. A stale hash
+does not suppress other facts. Read the action and all missing conditions; retain
+the old exit/ready/gate meanings. `blocked_steps` keeps its legacy action list.
+Optional `--consumer-check` verifies local, source-bound evidence for the exact
+contemplated receipt contract/revision/round. Details and version-review permissions
+are in [continuity and version reviews](../../../docs/continuity-version-review.md).
+
 This governance CLI is not the independent review dispatcher. Define `RS_SKILL_ROOT` as the absolute directory containing the research-session `SKILL.md` actually loaded in this host session, normally `<host-loaded plugin root>/skills/research-session`. Use the host-provided loaded path, not a maintenance source, another cache version, or a shared copy. If the loaded path is unknown, stop dependent dispatch rather than guessing.
 
 Use the same root for `scripts/audit_dispatch.py`, `scripts/review_evidence.py` and `scripts/review_preflight.py`. Resolve paths from that root, not the project working directory. The read-only preflight never reads provider credentials/configuration, scans or writes the review ledger, probes the network, or sends a request:

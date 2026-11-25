@@ -307,48 +307,26 @@ class ReviewClosureTest(unittest.TestCase):
         ]}), encoding="utf-8")
         pack = copy_reviews / "repair-b.md"
         pack.write_text("B1 fixed in the copied project.", encoding="utf-8")
-        entered = self.project.parent / "entered"
-        release = self.project.parent / "release"
-        wrapper = self.project.parent / "pause_claim.py"
-        wrapper.write_text(
-            "import pathlib,sys,time\n"
-            "sys.path.insert(0, sys.argv.pop(1))\n"
-            "entered=pathlib.Path(sys.argv.pop(1)); release=pathlib.Path(sys.argv.pop(1))\n"
-            "import audit_dispatch as dispatch\n"
-            "original=dispatch.review_ledger.claim_send\n"
-            "def paused(*args, **kwargs):\n"
-            "    entered.write_text('ready')\n"
-            "    limit=time.monotonic()+12\n"
-            "    while not release.exists() and time.monotonic()<limit: time.sleep(.02)\n"
-            "    if not release.exists(): raise RuntimeError('barrier timeout')\n"
-            "    return original(*args, **kwargs)\n"
-            "dispatch.review_ledger.claim_send=paused\n"
-            "dispatch.main()\n",
-            encoding="utf-8")
         process = subprocess.Popen(
-            [sys.executable, "-B", str(wrapper), str(ROOT / "scripts"), str(entered), str(release),
+            [sys.executable, "-B", str(SCRIPT),
              "--pack", str(pack), "--point", "1", "--port", str(self.server.server_port),
              "--no-stream", "--inputs", str(manifest), "--previous", str(previous)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
-            deadline = time.monotonic() + 10
-            while not entered.exists() and process.poll() is None and time.monotonic() < deadline:
-                time.sleep(.02)
-            self.assertTrue(entered.exists(), "second copy did not reach the claim barrier")
             self.source.write_text("threshold = 0.1\n", encoding="utf-8")
             self.update_manifest()
             Proxy.response = report()
             Proxy.response["closed_findings"] = [
                 {"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
             run, result = self.invoke(self.pack("repair-a.md", "B1 fixed."), baseline["receipt"])
-            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-            self.assertEqual(result["stage"], "review_history")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(result["round"], 2)
         finally:
-            release.write_text("go", encoding="utf-8")
             stdout, stderr = process.communicate(timeout=15)
         output = json.loads(stdout)
-        self.assertEqual(process.returncode, 0, stdout + stderr)
-        self.assertEqual(output["round"], 2)
+        self.assertEqual(process.returncode, 2, stdout + stderr)
+        self.assertEqual(output["stage"], "review_history")
+        self.assertIn("reconciliation", output["error"])
         self.assertEqual(len(Proxy.requests), 2)
 
     def test_concurrent_copies_with_same_identity_send_at_most_once(self):

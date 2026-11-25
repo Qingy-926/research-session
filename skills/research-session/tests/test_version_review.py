@@ -1,0 +1,507 @@
+"""Version reviews through the ordinary CLI with isolated ledgers and a fake transport."""
+
+import datetime as dt
+import difflib
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import unittest
+
+import test_review_closure as closure
+import test_task_review as task
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class VersionReviewTest(unittest.TestCase):
+    server = closure.ReviewClosureTest.server
+    setUpClass = classmethod(closure.ReviewClosureTest.setUpClass.__func__)
+    tearDownClass = classmethod(closure.ReviewClosureTest.tearDownClass.__func__)
+    setUp = closure.ReviewClosureTest.setUp
+    update_manifest = closure.ReviewClosureTest.update_manifest
+    pack = closure.ReviewClosureTest.pack
+    invoke = closure.ReviewClosureTest.invoke
+    register_fixture_as_historical = closure.ReviewClosureTest.register_fixture_as_historical
+    _restore_ledger_env = staticmethod(closure.ReviewClosureTest._restore_ledger_env)
+    _restore_model_env = staticmethod(closure.ReviewClosureTest._restore_model_env)
+    approval = task.TaskReviewTest.approval
+    progress = task.TaskReviewTest.progress
+
+    def first_pass(self, approval=None):
+        self.old_source = self.source.read_bytes()
+        self.old_snapshot = self.project / "old-source.snapshot"
+        self.old_snapshot.write_bytes(self.old_source)
+        if approval:
+            self.update_manifest(extra=self.approval_files)
+        consumer = self.consumer_source()
+        material = json.loads(self.manifest.read_bytes())
+        material["files"].append({"path": str(consumer), "sha256": digest(consumer)})
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        run, first = self.invoke(self.pack(), extra=(
+            ("--task-approval", str(approval), "--timeout", "5") if approval else ()))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return pathlib.Path(first["receipt"])
+
+    def version_materials(self, previous, *, approval=None, explicit=True, consumer=True):
+        self.source.write_bytes(b"threshold = 0.25\n")
+        verification = self.project / "version-check.json"
+        run = subprocess.run([
+            sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
+            "--verify", str(verification), "--input", str(self.source), "--cwd", str(self.project),
+            "--", sys.executable, "-c", "from pathlib import Path; assert Path(%r).read_bytes() == b'threshold = 0.25\\n'"
+            % str(self.source),
+        ], capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        log = pathlib.Path(json.loads(run.stdout)["log"])
+        patch = self.project / "version-diff.json"
+        patch.write_text(json.dumps({"lines": list(difflib.ndiff(
+            self.old_source.decode().splitlines(keepends=True),
+            self.source.read_text().splitlines(keepends=True)))}), encoding="utf-8")
+        self.version_decision = self.project / "version-user-decision.md"
+        self.version_decision.write_text("Approved: independently review this changed version.", encoding="utf-8")
+        self.version_approval = self.project / "version-approval.json"
+        now = dt.datetime.now(dt.timezone.utc)
+        record = {"schema": "research-session/version-approval/v1",
+                  "project_id": self.project.parent.name.lower() + "/project-991",
+                  "review_id": self.review_id, "point": 1,
+                  "previous": {"path": str(previous), "sha256": digest(previous)},
+                  "approval_source": {"path": str(self.version_decision), "sha256": digest(self.version_decision)},
+                  "effective_at": now.isoformat(), "deadline": (now + dt.timedelta(hours=1)).isoformat(),
+                  "revoked": False}
+        if approval:
+            task_data = json.loads(approval.read_bytes())
+            record["task_approval"] = {"path": str(approval), "sha256": digest(approval),
+                                       "task_id": task_data["task_id"]}
+            record["deadline"] = task_data["deadline"]
+        self.version_approval.write_text(json.dumps(record), encoding="utf-8")
+        extra = [previous, self.old_snapshot, verification, log, patch, self.consumer_source()]
+        if approval:
+            extra += self.approval_files
+        if explicit:
+            extra += [self.version_approval, self.version_decision]
+        self.update_manifest(extra=extra)
+        data = json.loads(self.manifest.read_bytes())
+        data.update(verifications=[str(verification)], version_changes=[{
+            "kind": "modified",
+            "old": {"path": str(self.source), "sha256": hashlib.sha256(self.old_source).hexdigest(),
+                    "snapshot": {"path": str(self.old_snapshot), "sha256": digest(self.old_snapshot)}},
+            "new": {"path": str(self.source), "sha256": digest(self.source)},
+            "diff": {"path": str(patch), "sha256": digest(patch)},
+            "verification": str(verification),
+        }])
+        self.manifest.write_text(json.dumps(data), encoding="utf-8")
+        options = ("--version-review", "--timeout", "5")
+        if explicit:
+            options += ("--version-approval", str(self.version_approval))
+        if approval:
+            options += ("--task-approval", str(approval))
+        if consumer:
+            options += self.consumer_materials()
+        return options
+
+    def consumer_source(self):
+        source = self.project / "consumer.py"
+        source.write_text(
+            "import sys\nassert sys.argv[1] == 'research-session/review/v2'\n"
+            "assert int(sys.argv[2]) >= 2 and int(sys.argv[3]) >= 1\n", encoding="utf-8")
+        return source
+
+    def consumer_materials(self, revision=2, round_number=1):
+        source = self.consumer_source()
+        stem = "consumer-r%s-round%s" % (revision, round_number)
+        verification = self.project / (stem + "-verification.json")
+        checked = subprocess.run([
+            sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
+            "--verify", str(verification), "--input", str(source), "--cwd", str(self.project),
+            "--", sys.executable, str(source), "research-session/review/v2",
+            str(revision), str(round_number),
+        ], capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        log = pathlib.Path(json.loads(checked.stdout)["log"])
+        check = self.project / (stem + ".json")
+        check.write_text(json.dumps({
+            "schema": "research-session/consumer-check/v1", "compatible": True,
+            "basis": "verified_execution", "reason": "Synthetic consumer accepts this contract and counters.",
+            "target": {"receipt_schema": "research-session/review/v2",
+                       "revision": revision, "round": round_number},
+            "verification": {"path": str(verification), "sha256": digest(verification)},
+            "evidence": [{"path": str(p), "sha256": digest(p)} for p in (source, log)],
+        }), encoding="utf-8")
+        material = json.loads(self.manifest.read_bytes())
+        added = [source, verification, log, check]
+        keys = {str(p) for p in added}
+        material["files"] = [row for row in material["files"] if row["path"] not in keys]
+        material["files"].extend({"path": str(p), "sha256": digest(p)} for p in added)
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        return ("--consumer-check", str(check))
+
+    def test_version_requires_verified_consumer_evidence_before_send(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous, consumer=False)
+        before = len(closure.Proxy.requests)
+        run, rejected = self.invoke(self.pack("unchecked-consumer.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("consumer", rejected["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+        consumer_options = self.consumer_materials()
+        consumer = self.project / "consumer.py"
+        consumer.write_text("raise ValueError('changed consumer')\n", encoding="utf-8")
+        material = json.loads(self.manifest.read_bytes())
+        for row in material["files"]:
+            if row["path"] == str(consumer):
+                row["sha256"] = digest(consumer)
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        run, rejected = self.invoke(self.pack("stale-consumer.md"), previous, extra=options + consumer_options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("consumer", rejected["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_controlled_version_first_review_and_remediation_keep_original_bytes(self):
+        previous = self.first_pass()
+        previous_bytes = previous.read_bytes()
+        options = self.version_materials(previous)
+        closure.Proxy.response = closure.report("待整改", blocker=True)
+        run, second = self.invoke(self.pack("version2.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        value = json.loads(pathlib.Path(second["receipt"]).read_bytes())
+        self.assertEqual(value["schema"], "research-session/review/v2")
+        self.assertEqual(value["revision"], 2)
+        self.assertEqual(value["round"], 1)
+        self.assertEqual(value["context"]["stage"], "version_initial")
+        self.assertEqual(value["version_parent"]["sha256"], hashlib.sha256(previous_bytes).hexdigest())
+        self.assertEqual(value["binding"]["review_id"], self.review_id)
+        closure.Proxy.response = closure.report()
+        closure.Proxy.response["closed_findings"] = [
+            {"id": "B1", "status": "已解决", "evidence": "Synthetic evidence reviewed."}]
+        material = json.loads(self.manifest.read_bytes())
+        material["files"].append({"path": second["receipt"], "sha256": digest(pathlib.Path(second["receipt"]))})
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        consumer_options = self.consumer_materials(round_number=2)
+        run, third = self.invoke(self.pack("version2-fix.md"), second["receipt"],
+                                 extra=("--timeout", "5", *consumer_options))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        fixed = json.loads(pathlib.Path(third["receipt"]).read_bytes())
+        self.assertEqual((fixed["revision"], fixed["round"]), (2, 2))
+        self.assertEqual(previous.read_bytes(), previous_bytes)
+        material["files"].append({"path": third["receipt"], "sha256": digest(pathlib.Path(third["receipt"]))})
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        before = len(closure.Proxy.requests)
+        run, rejected = self.invoke(self.pack("version2-third.md"), third["receipt"], extra=("--timeout", "5"))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_missing_version_authorization_never_sends(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous, explicit=False)
+        before = len(closure.Proxy.requests)
+        run, result = self.invoke(self.pack("unauthorized.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("author", result["error"].lower())
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_initial_task_permission_accepts_a_version_without_changing_the_task(self):
+        approval = self.approval(allow_version_rechecks=True)
+        previous = self.first_pass(approval)
+        approved_bytes = approval.read_bytes()
+        options = self.version_materials(previous, approval=approval, explicit=False)
+        run, result = self.invoke(self.pack("initially-authorized.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(result["revision"], 2)
+        self.assertEqual(approval.read_bytes(), approved_bytes)
+
+    def test_successive_versions_keep_the_latest_pass_and_cumulative_task_budget(self):
+        approval = self.approval(allow_version_rechecks=True, max_requests=3)
+        previous = self.first_pass(approval)
+        first_bytes = previous.read_bytes()
+        options = self.version_materials(previous, approval=approval, explicit=False)
+        run, second = self.invoke(self.pack("revision2.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        second_path = pathlib.Path(second["receipt"])
+        second_bytes = second_path.read_bytes()
+        self.old_source = self.source.read_bytes()
+        self.old_snapshot = self.project / "revision2-source.snapshot"
+        self.old_snapshot.write_bytes(self.old_source)
+        self.source.write_bytes(b"threshold = 0.5\n")
+        verification = self.project / "revision3-check.json"
+        checked = subprocess.run([
+            sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
+            "--verify", str(verification), "--input", str(self.source),
+            "--cwd", str(self.project), "--", sys.executable, "-c",
+            "from pathlib import Path; assert Path(%r).read_bytes() == b'threshold = 0.5\\n'"
+            % str(self.source),
+        ], capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        patch = self.project / "revision3-diff.json"
+        patch.write_text(json.dumps({"lines": list(difflib.ndiff(
+            self.old_source.decode().splitlines(keepends=True),
+            self.source.read_bytes().decode().splitlines(keepends=True)))}), encoding="utf-8")
+        self.update_manifest(extra=[
+            *self.approval_files, second_path, self.old_snapshot, verification,
+            pathlib.Path(json.loads(checked.stdout)["log"]), patch, self.consumer_source(),
+        ])
+        material = json.loads(self.manifest.read_bytes())
+        material.update(verifications=[str(verification)], version_changes=[{
+            "kind": "modified",
+            "old": {"path": str(self.source), "sha256": hashlib.sha256(self.old_source).hexdigest(),
+                    "snapshot": {"path": str(self.old_snapshot), "sha256": digest(self.old_snapshot)}},
+            "new": {"path": str(self.source), "sha256": digest(self.source)},
+            "diff": {"path": str(patch), "sha256": digest(patch)},
+            "verification": str(verification),
+        }])
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        consumer_options = self.consumer_materials(revision=3)
+        options = options[:-2] + consumer_options
+        run, third = self.invoke(self.pack("revision3.md"), second_path, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads(pathlib.Path(third["receipt"]).read_bytes())
+        self.assertEqual((receipt["revision"], receipt["round"]), (3, 1))
+        self.assertEqual(receipt["version_parent"]["sha256"], hashlib.sha256(second_bytes).hexdigest())
+        self.assertEqual(previous.read_bytes(), first_bytes)
+        self.assertEqual(second_path.read_bytes(), second_bytes)
+        rows = [json.loads(line) for line in
+                (pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl")
+                .read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([row.get("revision", 1) for row in rows if row["kind"] == "send_intent"],
+                         [1, 2, 3])
+        before = len(closure.Proxy.requests)
+        run, rejected = self.invoke(self.pack("budget-exhausted.md"), second_path, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("budget", rejected["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_version_accounts_for_added_deleted_renamed_and_modified_files(self):
+        deleted = self.project / "retired.txt"
+        renamed = self.project / "before-name.txt"
+        deleted.write_bytes(b"retired\n")
+        renamed.write_bytes(b"same renamed contents\n")
+        self.update_manifest(extra=[deleted, renamed])
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        added = self.project / "added.txt"
+        destination = self.project / "after-name.txt"
+        added.write_bytes(b"new dependency\n")
+        destination.write_bytes(renamed.read_bytes())
+        verification = self.project / "all-new-inputs-check.json"
+        run = subprocess.run([sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
+             "--verify", str(verification), "--input", str(self.source), "--input", str(added),
+             "--input", str(destination), "--cwd", str(self.project),
+             "--", sys.executable, "-c",
+             "from pathlib import Path; assert Path(%r).read_bytes() == b'new dependency\\n'; "
+             "assert Path(%r).read_bytes() == b'same renamed contents\\n'" % (str(added), str(destination))],
+             capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        material = json.loads(self.manifest.read_bytes())
+        paths = [added, destination, verification, pathlib.Path(json.loads(run.stdout)["log"])]
+        material["verifications"].append(str(verification))
+        for kind, old_path, new_path in (("added", None, added), ("deleted", deleted, None),
+                                         ("renamed", renamed, destination)):
+            row = {"kind": kind, "verification": str(verification)}
+            before, after = b"", b""
+            if old_path:
+                snapshot = self.project / (kind + "-snapshot")
+                snapshot.write_bytes(old_path.read_bytes())
+                paths.append(snapshot)
+                row["old"] = {"path": str(old_path), "sha256": digest(old_path),
+                              "snapshot": {"path": str(snapshot), "sha256": digest(snapshot)}}
+                before = old_path.read_bytes()
+            if new_path:
+                row["new"] = {"path": str(new_path), "sha256": digest(new_path)}
+                after = new_path.read_bytes()
+            diff = self.project / (kind + "-difference.json")
+            diff.write_text(json.dumps({"lines": list(difflib.ndiff(
+                before.decode().splitlines(keepends=True), after.decode().splitlines(keepends=True)))}))
+            paths.append(diff)
+            row["diff"] = {"path": str(diff), "sha256": digest(diff)}
+            material["version_changes"].append(row)
+        material["files"].extend({"path": str(path), "sha256": digest(path)} for path in paths)
+        self.manifest.write_text(json.dumps(material), encoding="utf-8")
+        run, result = self.invoke(self.pack("all-file-mappings.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(result["revision"], 2)
+
+    def test_exact_v660_pass_can_start_an_explicit_version_without_inheriting_pass(self):
+        previous = self.first_pass()
+        old = json.loads(previous.read_bytes())
+        old["binding"]["rules_sha256"] = "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856"
+        previous.write_text(json.dumps(old), encoding="utf-8")
+        self.register_fixture_as_historical()
+        options = self.version_materials(previous)
+        closure.Proxy.response = closure.report("待整改", blocker=True)
+        run, result = self.invoke(self.pack("compatible-upgrade-version.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertFalse(result["gate_passed"])
+        self.assertEqual(result["revision"], 2)
+        receipt = json.loads(pathlib.Path(result["receipt"]).read_bytes())
+        self.assertEqual(receipt["rules_transition"]["action"], "version_review")
+
+    def test_preflight_validates_append_only_permission_without_sending(self):
+        approval = self.approval(mode="unattended")
+        previous = self.first_pass(approval)
+        self.version_materials(previous, approval=approval)
+        first = json.loads(previous.read_bytes())
+        command = [sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
+                   "--pack", first["pack"]["path"], "--point", "1", "--inputs", str(self.manifest),
+                   "--receipt", str(previous), "--task-approval", str(approval),
+                   "--version-approval", str(self.version_approval), "--model", "fixture-review-model"]
+        before = len(closure.Proxy.requests)
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["authorization"]["version_rechecks"], True, run.stdout + run.stderr)
+        self.assertNotIn("version_authorization", result["blocked_conditions"])
+        self.assertEqual(result["next_action"], "prepare_version_review")
+        self.assertFalse(result["gate_passed"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_adding_new_task_permission_in_a_continuation_is_rejected(self):
+        approval = self.approval()
+        previous = self.first_pass(approval)
+        original = json.loads(approval.read_bytes())
+        renewed = self.project / "renewed-task.json"
+        decision = self.project / "renewal-decision.md"
+        decision.write_text("Synthetic time extension, not a task mutation.")
+        now = dt.datetime.now(dt.timezone.utc)
+        value = dict(original, allow_version_rechecks=True,
+                     deadline=(now + dt.timedelta(hours=2)).isoformat(),
+                     approval_source={"path": str(decision), "sha256": digest(decision)},
+                     continuation={"previous": {"path": str(approval), "sha256": digest(approval)},
+                                   "effective_at": now.isoformat()})
+        renewed.write_text(json.dumps(value), encoding="utf-8")
+        self.update_manifest(extra=[*self.approval_files, renewed, decision, previous])
+        before = len(closure.Proxy.requests)
+        run, result = self.invoke(self.pack("illegal-enable.md"), previous,
+                                 extra=("--task-approval", str(renewed), "--timeout", "5"))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("preserve task scope", result["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_task_bound_pass_cannot_be_downgraded_to_controlled_version(self):
+        approval = self.approval()
+        previous = self.first_pass(approval)
+        options = self.version_materials(previous, approval=approval)
+        position = options.index("--task-approval")
+        options = options[:position] + options[position + 2:]
+        before = len(closure.Proxy.requests)
+        run, result = self.invoke(self.pack("downgrade-task.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("task", result["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_tampered_diff_and_missing_changed_source_are_rejected_before_send(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        original = json.loads(self.manifest.read_bytes())
+        changed = json.loads(self.manifest.read_bytes())
+        diff_path = pathlib.Path(changed["version_changes"][0]["diff"]["path"])
+        diff_path.write_text(json.dumps({"lines": ["  threshold = 0.1\n"]}), encoding="utf-8")
+        changed["version_changes"][0]["diff"]["sha256"] = digest(diff_path)
+        for row in changed["files"]:
+            if row["path"] == str(diff_path):
+                row["sha256"] = digest(diff_path)
+        self.manifest.write_text(json.dumps(changed), encoding="utf-8")
+        before = len(closure.Proxy.requests)
+        run, result = self.invoke(self.pack("false-diff.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("reconstruct", result["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_wrong_object_expired_and_wrong_parent_authorization_cannot_send(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        original = json.loads(self.version_approval.read_bytes())
+        before = len(closure.Proxy.requests)
+        for field, replacement in (("review_id", "different-object"),
+                                   ("deadline", "2000-01-01T00:00:00+00:00"),
+                                   ("previous", {"path": str(previous), "sha256": "0" * 64})):
+            with self.subTest(field=field):
+                value = dict(original, **{field: replacement})
+                self.version_approval.write_text(json.dumps(value), encoding="utf-8")
+                material = json.loads(self.manifest.read_bytes())
+                for row in material["files"]:
+                    if row["path"] == str(self.version_approval):
+                        row["sha256"] = digest(self.version_approval)
+                self.manifest.write_text(json.dumps(material), encoding="utf-8")
+                run, result = self.invoke(self.pack("wrong-" + field + ".md"), previous, extra=options)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_unpassed_new_version_cannot_be_replaced_by_replaying_older_pass(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        closure.Proxy.response = closure.report("待整改", blocker=True)
+        run, first_version = self.invoke(self.pack("pending-version.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        before = len(closure.Proxy.requests)
+        run, blocked = self.invoke(self.pack("replayed-old-pass.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("latest", blocked["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_unknown_send_on_new_version_stops_replay_and_consumes_one_request(self):
+        approval = self.approval(max_requests=5)
+        previous = self.first_pass(approval)
+        options = self.version_materials(previous, approval=approval)
+        closure.Proxy.callbacks["on_request"] = lambda: (_ for _ in ()).throw(ConnectionResetError("fixture"))
+        before = len(closure.Proxy.requests)
+        run, failed = self.invoke(self.pack("uncertain-version.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+        closure.Proxy.callbacks.clear()
+        run, blocked = self.invoke(self.pack("after-uncertain.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+        self.assertFalse(blocked["gate_passed"])
+        backfill = subprocess.run([
+            sys.executable, "-B", str(closure.SCRIPT), "--ledger-backfill", str(self.project),
+        ], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(backfill.returncode, 0, backfill.stdout + backfill.stderr)
+        rows = [json.loads(line) for line in
+                (pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl")
+                .read_text(encoding="utf-8").splitlines()]
+        attempts = [row for row in rows if row["kind"] == "attempt"]
+        self.assertTrue(attempts)
+        self.assertTrue(all(row.get("revision") == 2 for row in attempts), attempts)
+        self.assertTrue(all(row.get("version_parent_sha256") == digest(previous)
+                            for row in attempts), attempts)
+        self.assertEqual(len([row for row in rows if row["kind"] == "send_intent"]), 2)
+
+    def test_legacy_and_autonomous_tasks_accept_append_only_version_authorization(self):
+        for mode in ("autonomous", "unattended"):
+            with self.subTest(mode=mode):
+                if mode == "unattended":
+                    self.doCleanups()
+                    self.setUp()
+                approval = self.approval(mode=mode)
+                approved_bytes = approval.read_bytes()
+                previous = self.first_pass(approval)
+                options = self.version_materials(previous, approval=approval)
+                run, result = self.invoke(self.pack("version2.md"), previous, extra=options)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(result["round"], 1)
+                self.assertEqual(approval.read_bytes(), approved_bytes)
+
+    def test_concurrent_version_requests_only_send_once(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        entered, release = threading.Event(), threading.Event()
+        closure.Proxy.callbacks["on_request"] = lambda: (entered.set(), release.wait(5))
+        before = len(closure.Proxy.requests)
+        processes = []
+        try:
+            for name in ("parallel-a.md", "parallel-b.md"):
+                cmd = [sys.executable, "-B", str(closure.SCRIPT), "--pack", str(self.pack(name)),
+                       "--point", "1", "--port", str(self.server.server_port), "--no-stream",
+                       "--inputs", str(self.manifest), "--previous", str(previous), *options]
+                processes.append(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                  text=True, encoding="utf-8"))
+                if len(processes) == 1:
+                    self.assertTrue(entered.wait(5))
+        finally:
+            release.set()
+            outputs = [process.communicate(timeout=15) for process in processes]
+        self.assertEqual(len(closure.Proxy.requests) - before, 1, outputs)

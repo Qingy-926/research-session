@@ -5,7 +5,7 @@ description: Use when continuing a research project, designing or preregistering
 
 # 科研任务入口
 
-版本 v6.5.2（2026-11-23）：现行复核说明将旧无人值守批准限定为兼容路径。
+版本 v6.8.0（2026-11-25）：统一原生回执解释，提供仅依赖标准库的只读消费 API；项目继续负责主张覆盖、授权与执行门。保留既有版本复核与只读接续预检。
 
 ## §0 职责
 
@@ -18,6 +18,8 @@ description: Use when continuing a research project, designing or preregistering
 ## §1 选择读取范围
 
 依赖项目状态时，先读README顶部接续卡、当前任务/授权和直接证据；必要时核实际Git/终态、总账末1—3条及现行预注册。只补本次依赖，不通读历史。入口缺失暂停依赖部分，不能用旧会话记忆替代。
+
+插件更新或历史通过后材料变化时，先用只读 `review_preflight.py`，读取 `rules/files/receipt/authorization/consumer/requirements/next_action`。文件漂移不消除旧判词，也不让旧通过覆盖新文件；按具体缺口准备材料。仅解释会影响当前动作、授权或验收的规则冲突，不每次罗列插件与项目全部差异。预检未查台账、服务通道或项目执行门时如实保留未检查。新版回执的消费证据不足时，先完成项目适配并纳入送审材料；插件不猜测项目代码含义。
 
 只润色已给文字时直接读写作参考并修改，不先查Git、建卡或搜训练材料；需要新增事实才补证。课程报告不属于本技能，按普通写作处理，不启动实验治理。
 
@@ -66,7 +68,7 @@ description: Use when continuing a research project, designing or preregistering
 | 2 | 正式判据出数后/登记前：JSON数字、未事后改判、辅助读数 |
 | 3 | 对外科研汇报定稿前：数字四要素、措辞边界、fragile处置 |
 
-上述点使用[独立复核流程](references/independent-review.md)：脚本向显式配置的 Responses provider 请求指定模型，固定 `xhigh`；缺失通道不发送。`review_completed` 与 `gate_passed` 分开，exit=0 只表示当前绑定版本通过，不是实证或新增授权。送审后保持静默：不催问、不重送、不空转；不得把未复核结果写成已通过。旧回执只在精确核实的兼容版本间接续，保留原回执、判词、阻断和次数；未知变化拒绝。原始回执须转为平实中文，不得直接倾倒。
+上述点使用[独立复核流程](references/independent-review.md)：脚本向显式配置的 Responses provider 请求指定模型，固定 `xhigh`；缺失通道不发送。`review_completed` 与 `gate_passed` 分开，exit=0 只表示当前绑定版本通过，不是实证或新增授权。送审后保持静默：不催问、不重送、不空转；不得把未复核结果写成已通过。旧回执只在精确核实的兼容版本间接续，保留原回执、判词和阻断；已显式批准的次数按原分配累计，续批可省略两者以取消上限；未知变化拒绝。原始回执须转为平实中文，不得直接倾倒。
 
 轮次与预算见 §2 共同条款；模式未过科研门仍不执行依赖步骤，不修改 ID 清零、不追求必过。输出预算 32768，截断与合同失败属未完成，不新增重试额度。命令、结构化修复与恢复边界见完整流程，不凭入口摘要送审。
 

@@ -11,6 +11,59 @@ published yet; the entries below describe the source tree only.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.8.0] - 2026-11-25
+
+### Added
+
+- Standard-library-only `review_receipt.inspect_receipt` for byte-pinned project
+  consumers, sharing the dispatcher's native parser and lossless normalization.
+  It verifies frozen package/raw-report consistency and immediate version-parent
+  hashes without reading declared scientific inputs, sending or writing state.
+- Readable historical unfinished reports remain history. Project consumers retain
+  responsibility for claim coverage, authorization, budgets and execution gates.
+
+### Changed
+
+- Existing dispatcher receipt/contract/parser entry points delegate to the shared
+  implementation; response contracts and signed historical bytes are unchanged.
+- Consumer repairs use the existing authorized material-version review route;
+  no additional package-correction sending protocol is introduced.
+
+## [6.7.0] - 2026-11-24
+
+### Added
+
+- Read-only continuity facts preserve input mismatches, original verdicts, rule compatibility,
+  authorization gaps and optional consumer evidence. Explicit next actions retain old ready/exit/gate meanings.
+- Explicit post-pass version reviews retain object ID and cumulative budget, verify changed
+  content and fresh verification, allocate revisions under the ledger lock and produce v2 receipts.
+- Append-only version permission for existing autonomous and legacy unattended tasks;
+  new initial task approvals can explicitly enable version reviews.
+- Optional project-relative reviews directory with identity/history, ignored-directory and junction guards.
+- Shared scope, stage and report-contract metadata for dispatch, offline replay and consumers.
+
+### Limits
+
+- Local validation and installation grant no experiment or model-request authorization.
+- Project consumers need v2 and version-round compatibility before version submission.
+- Rollback after new history requires isolated old-client refusal checks.
+- Offline tests do not establish improved research judgment or cross-host loading.
+
+## [6.6.0] - 2026-11-24
+
+### Added
+
+- A continuation may omit `max_requests` and `reserved_requests` to continue without
+  a request cap. Existing explicit counts cannot be changed; a capped approval keeps
+  its original allocation. New tasks were already allowed to omit both.
+
+### Fixed
+
+- Ledger scans skip `.pytest_tmp`, `pytest-regression` and `.rs-*` test artifact
+  directories, so synthetic receipts and send locks under test roots no longer block
+  formal preflight. Review scope, receipts, verdicts, send locks and scientific gates
+  are unchanged.
+
 ## [6.5.2] - 2026-11-23
 
 ### Changed

@@ -237,15 +237,6 @@ class TaskReviewTest(unittest.TestCase):
         self.approval_files.extend([renewed, decision])
         self.progress(3)
         options = ("--task-approval", str(renewed), "--timeout", "5")
-        uncapped = {key: value for key, value in new.items()
-                    if key not in ("max_requests", "reserved_requests")}
-        renewed.write_text(json.dumps(uncapped), encoding="utf-8")
-        self.progress(3)
-        run, blocked = self.invoke(self.pack("reject-dropped-budget.md"),
-                                   str(original_receipt), extra=options)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("continuation must preserve task scope, start and budget", blocked["error"])
-        self.assertEqual(len(closure.Proxy.requests), 3)
         for key, change in (
             ("started_at", now.isoformat()),
             ("max_requests", 5),
@@ -272,6 +263,33 @@ class TaskReviewTest(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn("task request budget exhausted", stopped["error"])
         self.assertEqual(len(closure.Proxy.requests), 4)
+
+    def test_continuation_may_omit_request_budget(self):
+        approval = self.approval(max_requests=1)
+        self.update_manifest(extra=self.approval_files)
+        self.adverse()
+        run, first = self.invoke(self.pack(), extra=("--task-approval", str(approval), "--timeout", "5"))
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(len(closure.Proxy.requests), 1)
+        old = json.loads(approval.read_bytes())
+        now = dt.datetime.now(dt.timezone.utc)
+        decision = self.project / "uncapped.md"
+        decision.write_text("Approved: continue without a request cap.", encoding="utf-8")
+        renewed = self.project / "uncapped.json"
+        new = {key: value for key, value in old.items() if key not in ("max_requests", "reserved_requests")}
+        new.update(deadline=(now + dt.timedelta(hours=2)).isoformat(),
+                   approval_source={"path": str(decision), "sha256": hashlib.sha256(decision.read_bytes()).hexdigest()},
+                   continuation={"previous": {"path": str(approval), "sha256": hashlib.sha256(approval.read_bytes()).hexdigest()},
+                                 "effective_at": now.isoformat()})
+        renewed.write_text(json.dumps(new), encoding="utf-8")
+        self.approval_files.extend([renewed, decision])
+        self.progress(1)
+        self.adverse(previous=True)
+        run, second = self.invoke(self.pack("uncapped-round.md"), first["receipt"],
+                                  extra=("--task-approval", str(renewed), "--timeout", "5"))
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(second["round"], 2)
+        self.assertEqual(len(closure.Proxy.requests), 2)
 
     def test_renewal_after_expiry_checks_receipts_in_their_own_windows(self):
         sys.path.insert(0, str(closure.ROOT / "scripts"))

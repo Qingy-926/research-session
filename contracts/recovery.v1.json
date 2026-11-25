@@ -26,6 +26,7 @@
     "read_pack",
     "recovery_revocation",
     "recovery_template",
+    "review_history",
     "review_limit",
     "review_scope",
     "send_guard",

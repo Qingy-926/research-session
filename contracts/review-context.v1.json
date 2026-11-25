@@ -1,0 +1,14 @@
+{
+  "$id": "https://github.com/Qingy-926/research-session/contracts/review-context.v1.json",
+  "contract_version": "v1",
+  "review_scopes": ["formal", "isolated_candidate"],
+  "review_stages": ["initial", "remediation", "version_initial"],
+  "report_contracts": [
+    "research-session/response-contract/v1.2",
+    "research-session/response-contract/v1.3-candidate"
+  ],
+  "receipt_schemas": ["research-session/review/v1", "research-session/review/v2"],
+  "material_revision": "v1 is revision 1; v2 is revision >= 2, allocated under the ledger lock",
+  "plugin_version": "Declared for new receipts; not_recorded for historical receipts without a verifiable version",
+  "precedence": "review context never grants authorization or replaces project extension checks"
+}

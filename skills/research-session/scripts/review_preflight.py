@@ -12,6 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_dispatch as dispatch
 import run_manifest
+from review_continuity import (
+    compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer,
+)
 
 LAST_RESULT: dict = {}
 
@@ -67,6 +70,8 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--receipt")
     parser.add_argument("--model")
     parser.add_argument("--task-approval")
+    parser.add_argument("--version-approval")
+    parser.add_argument("--consumer-check")
     parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_args(argv)
     result = {"schema": "research-session/local-preflight/v1", "local_only": True,
@@ -79,8 +84,71 @@ def _main(argv: list[str] | None = None) -> int:
                                  "draft_with_explicit_uncertainty"],
               "limitations": ["No provider, current route, ledger coverage, authorization or review gate is established.",
                               "This inspection does not grant send, registration, finalization or rerun permission."]}
+    dimensions = {"rules": {"state": "not_checked"}, "files": {"state": "not_checked"},
+                  "receipt": {"state": "absent"}, "authorization": {"state": "not_checked"},
+                  "consumer": inspect_consumer(args.consumer_check)}
+    receipt = None
     try:
         result["runtime"] = runtime_context()
+        dimensions["rules"] = {"state": "current", "current_sha256": result["runtime"]["rules_sha256"]}
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        result["error"] = str(exc)
+        dimensions["rules"] = {"state": "unknown", "reason": str(exc)}
+    try:
+        if args.receipt:
+            _, checks = dispatch.load_checklist(args.point, dispatch.REFERENCE_MD)
+            receipt = dispatch.load_receipt(args.receipt, len(checks))
+            context = dispatch.receipt_context(receipt)
+            dimensions["receipt"] = {
+                "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
+                "round": receipt["round"], "revision": receipt.get("revision", 1),
+                "point": receipt["binding"]["point"],
+                "sha256": hashlib.sha256(Path(args.receipt).read_bytes()).hexdigest(),
+                "report_contract": context["report_contract"],
+                "plugin_version": context["plugin_version"], "stage": context["stage"],
+                "schema": receipt["schema"],
+            }
+            if "runtime" in result:
+                old_rules = receipt["binding"]["rules_sha256"]
+                if old_rules != result["runtime"]["rules_sha256"]:
+                    try:
+                        transition = dispatch.compatible_rules_transition(old_rules, result["runtime"], action="local_preflight")
+                        dimensions["rules"] = {"state": "compatible", **transition}
+                    except (ValueError, KeyError, TypeError) as exc:
+                        dimensions["rules"] = {"state": "unknown", "previous_rules_sha256": old_rules,
+                                               "reason": str(exc)}
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        dimensions["receipt"] = {"state": "invalid", "error": str(exc)}
+    try:
+        candidate = json.loads(Path(args.inputs).read_bytes())
+        rows = [{**row, "path": str((Path(args.inputs).parent / row["path"]).resolve())}
+                for row in candidate["files"]]
+        dimensions["files"] = compare_file_bindings(rows, (receipt or {}).get("binding", {}).get("files", []),
+                                                    renames=candidate.get("renames", []))
+        if args.consumer_check and receipt:
+            next_version = (receipt.get("report", {}).get("decision") == "通过"
+                            and dimensions["files"]["state"] == "changed")
+            target = {"receipt_schema": "research-session/review/v2" if next_version else receipt["schema"],
+                      "revision": receipt.get("revision", 1) + int(next_version),
+                      "round": 1 if next_version else receipt["round"]}
+            dimensions["consumer"] = inspect_consumer(args.consumer_check, expected_target=target)
+        scope = dispatch.review_ledger.validate_scope(args.pack, {"files": rows})
+        dimensions["authorization"] = inspect_authorization(
+            args.task_approval, {"files": rows, "review_id": candidate["review_id"], "point": args.point},
+            scope, version_approval=args.version_approval, previous=receipt, previous_path=args.receipt)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        dimensions["files"].update(error=str(exc))
+        if dimensions["files"]["state"] == "not_checked":
+            dimensions["files"]["state"] = "invalid"
+        elif "scope" not in locals():
+            dimensions["files"]["scope_error"] = str(exc)
+    diagnostic = derive_next_action(**dimensions)
+    result.update({key: value for key, value in diagnostic.items()
+                   if key not in {"ready", "blocked_steps"}})
+    result["blocked_conditions"] = diagnostic["blocked_steps"]
+    try:
+        if "runtime" not in result:
+            raise ValueError("loaded runtime integrity is unknown")
         args.reference = dispatch.REFERENCE_MD
         args.transport = "responses"
         args.local_only = True
@@ -132,6 +200,7 @@ def _main(argv: list[str] | None = None) -> int:
             result["ready"] = True
     except (ValueError, OSError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
+    result["unverified"] = diagnostic["unverified"]
     LAST_RESULT.update(result)
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result["ready"] else 2
