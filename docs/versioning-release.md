@@ -1,6 +1,6 @@
 # 版本、发布与回滚
 
-本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树为 **6.8.0 本地候选**。
+本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **6.8.1**；本机部署与公开发布分别记录，真实宿主在线调用仍未验证。
 
 ## 1. 语义化版本
 
@@ -56,7 +56,7 @@ Get-FileHash .\dist\research-session-6.3.0.zip -Algorithm SHA256
 
 脚本在写盘前后都会解包到临时目录自检：两份 `plugin.json` 版本一致、技能数为 16、必需路径齐全、无被排除文件、逐文件哈希一致；任一失败即以非零状态退出。发布包包含 `.github/`（issue/PR 模板、CODEOWNERS 与 workflow），便于接收方复现同样的检查。
 
-CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。该 workflow **尚未推送**，在线状态未验证。
+CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。GitHub Actions 状态以对应提交的运行记录为准；本机离线通过不代表在线 CI 已运行。
 
 ## 3. 回滚
 

@@ -10,6 +10,9 @@ import unittest
 
 import test_review_closure as closure
 
+PLUGIN_VERSION = json.loads(
+    (pathlib.Path(__file__).resolve().parents[3] / ".codex-plugin/plugin.json").read_bytes())["version"]
+
 
 class ContinuityCLI(unittest.TestCase):
     server = closure.ReviewClosureTest.server
@@ -54,7 +57,7 @@ class ContinuityCLI(unittest.TestCase):
         self.assertEqual(value["context"]["stage"], "initial")
         self.assertEqual(value["context"]["report_contract"], value["contract"]["version"])
         self.assertEqual(value["context"]["revision"], 1)
-        self.assertEqual(value["context"]["plugin_version"], "6.8.0")
+        self.assertEqual(value["context"]["plugin_version"], PLUGIN_VERSION)
         self.assertFalse(value["gate_passed"])
 
     def test_version_contract_identifies_stage_and_revision_without_sending(self):
@@ -69,7 +72,7 @@ class ContinuityCLI(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(value["context"]["stage"], "version_initial")
         self.assertEqual(value["context"]["revision"], 2)
-        self.assertEqual(value["context"]["plugin_version"], "6.8.0")
+        self.assertEqual(value["context"]["plugin_version"], PLUGIN_VERSION)
         self.assertEqual(len(closure.Proxy.requests), before)
 
     def test_hash_drift_does_not_hide_unknown_rules_or_previous_pass(self):

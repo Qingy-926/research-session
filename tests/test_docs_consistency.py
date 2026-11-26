@@ -95,9 +95,9 @@ def test_manifests_and_skill_version_agree():
 def test_only_current_version_declarations_are_bound():
     version = json.loads(read(MANIFESTS["codex"]))["version"]
     declarations = {
-        "README.md": ("当前 **%s 本地候选**" % version, "Version **%s**" % version),
+        "README.md": ("当前 **%s**" % version, "Version **%s**" % version),
         "docs/install.md": ("当前 `%s`" % version, "技能文件声明的 `%s`" % version),
-        "docs/versioning-release.md": ("当前源树为 **%s 本地候选**" % version,),
+        "docs/versioning-release.md": ("当前源树版本为 **%s**" % version,),
         "skills/research-session/SKILL.md": ("版本 v%s" % version,),
     }
     for relative, expected in declarations.items():
