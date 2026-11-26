@@ -2,8 +2,11 @@
 
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). No release artifact has been
-published yet; the entries below describe the source tree only.
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Local deployment,
+offline validation and public publication are separate states. GitHub Releases
+record actual public publication dates; local-only entries label their source
+dates explicitly. Neither local acceptance nor public publication verifies real
+online calls through a host/provider.
 
 ## [Unreleased]
 
@@ -11,7 +14,20 @@ published yet; the entries below describe the source tree only.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
-## [6.8.0] - 2026-11-25
+## [6.8.1] - 2026-11-26
+
+### Changed
+
+- Clarify that 6.8.0 local deployment and five-entry consistency were accepted on
+  2026-11-26, while real online calls through the host/provider remain unverified.
+- Distinguish public publication dates from local source and deployment dates.
+  No receipt-reader behavior, response contract, authorization or execution gate
+  changes are included in this documentation patch.
+
+## [6.8.0] - local source date: 2026-11-25
+
+Local deployment was accepted on 2026-11-26. This version was not separately
+published as a GitHub Release; its functionality is included in 6.8.1.
 
 ### Added
 

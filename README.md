@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.8.0 本地候选**提供统一原生回执解释和只读消费 API，保留只读升级诊断、项目复核目录及通过后的版本复核。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.8.1** 澄清本机部署、公开发布和在线验证状态；保留 6.8.0 的统一原生回执解释和只读消费 API，以及只读升级诊断、项目复核目录及通过后的版本复核。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
 
 ## What this project is
 
@@ -15,9 +15,11 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **6.8.0** is an unpublished source candidate.
+- Version **6.8.1** clarifies release status; the receipt reader and execution gates retain their 6.8.0 behavior.
+- Local deployment of **6.8.0** was accepted on **2026-11-26**, with all five installed entries matching the release manifest. This is installed-file and offline compatibility evidence.
+- Public publication dates are the actual dates recorded by GitHub Releases. Local source or deployment dates do not establish public publication or online runtime verification.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
-- Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation, real host loading, and real provider calls are **unverified** (see [Limitations](#limitations-and-unverified-items)).
+- Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation and real online calls through the host/provider remain **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
 ## Quick start
 
@@ -32,7 +34,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.8.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `6.8.1`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.
