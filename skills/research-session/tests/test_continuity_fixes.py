@@ -2,6 +2,7 @@
 
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -64,12 +65,12 @@ def case(monkeypatch):
 
     def reply(route, token, timeout, prompt, *args):
         assert route["url"] == "https://offline.invalid/v1/responses"
-        assert token is None
+        assert token == state.get("credential")
         state["calls"].append(timeout)
         if state["on_return"]:
             state["on_return"]()
-        return 200, json.dumps({"id": "resp-offline", "status": "completed",
-                                "output_text": json.dumps(state["report"])})
+        return 200, state.get("raw") or json.dumps({
+            "id": "resp-offline", "status": "completed", "output_text": json.dumps(state["report"])})
 
     def forbidden(*args, **kwargs):
         raise AssertionError("network and real history must not be accessed")
@@ -258,6 +259,7 @@ def test_completed_reply_survives_input_drift_and_new_process(case, changed):
     assert result.get("response_received") is True
     terminal = Path(result["terminal_response"])
     record = json.loads(terminal.read_bytes())
+    assert json.loads(record["response_body"]["text"])["output_text"] == json.dumps(state["report"])
     assert record["response_sha256"] and record["response_bytes"] > 0
     assert record["upstream"] == {"response_id": "resp-offline", "response_status": "completed"}
     assert record["binding"]["pack_sha256"] == original_pack
@@ -273,6 +275,13 @@ def test_completed_reply_survives_input_drift_and_new_process(case, changed):
         assert local["send_state"]["state"] == "received_unreconciled"
         assert local["send_state"]["current_inputs_match"] is False
         assert local["send_state"]["changed_inputs"]
+        content = local["send_state"]["response_content"]
+        assert content["state"] == "available"
+        assert content["path"] == str(terminal)
+        assert content["json_pointer"] == "/response_body/text"
+        saved = json.loads(Path(content["path"]).read_bytes())["response_body"]["text"]
+        assert json.loads(saved)["output_text"] == json.dumps(state["report"])
+        assert hashlib.sha256(saved.encode("utf-8")).hexdigest() == content["sha256"]
         assert local["next_action"] == "reconcile_received_response_no_automatic_resubmit"
         assert local["gate_passed"] is False
         retry, refused = t.invoke(pack)
@@ -346,18 +355,131 @@ def test_terminal_record_write_failure_preserves_unknown_guard(case, monkeypatch
     assert len(state["calls"]) == 1
 
 
-def test_terminal_record_keeps_only_minimal_response_metadata(case):
+@pytest.mark.parametrize("stream", [False, True])
+def test_terminal_record_retains_answer_with_only_credentials_redacted(case, monkeypatch, stream):
     t, state = case
     pack = t.pack()
-    state["report"]["summary"] = "Synthetic text includes Bearer credential-that-must-not-be-retained."
+    credential = "opaque-fixture-secret-173"
+    state["credential"] = credential
+    monkeypatch.setattr(dispatch, "provider_api_key", lambda route: credential)
+    state["report"]["summary"] = (
+        "Independent answer prefix. Bearer bearer-fixture-secret; "
+        "sk-fixture-secret-174; " + credential + "; independent answer suffix.")
+    # Encoded echo exercises decoded JSON strings, not just raw.replace(token).
+    state["raw"] = json.dumps({
+        "id": "resp-offline", "status": "completed",
+        "output_text": json.dumps(state["report"]),
+        "credential_echo": credential,
+    }).replace("opaque", "\\u006fpaque")
+    if stream:
+        state["raw"] = 'event: response.completed\r\ndata: ' + json.dumps({
+            "type": "response.completed", "response": json.loads(state["raw"])}) + '\r\n\r\n'
     state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
     _, result = t.invoke(pack)
     assert result.get("terminal_response"), result
     raw = Path(result["terminal_response"]).read_text(encoding="utf-8")
     record = json.loads(raw)
-    assert "credential-that-must-not-be-retained" not in raw
-    assert "raw_report" not in record and "raw_response" not in record
+    saved = record["response_body"]["text"]
+    if stream:
+        assert saved.startswith("event: response.completed\r\n")
+        assert saved.endswith("\r\n\r\n")
+        envelope = json.loads(saved.split("data:", 1)[1].strip())["response"]
+    else:
+        envelope = json.loads(saved)
+    summary = json.loads(envelope["output_text"])["summary"]
+    for secret in (credential, "bearer-fixture-secret", "sk-fixture-secret-174"):
+        assert secret not in raw and secret not in saved and secret not in summary
+    assert summary.startswith("Independent answer prefix.")
+    assert summary.endswith("independent answer suffix.")
+    assert envelope["credential_echo"] == "[REDACTED]"
+    assert record["response_sha256"] == hashlib.sha256(state["raw"].encode("utf-8")).hexdigest()
+    assert record["response_bytes"] == len(state["raw"].encode("utf-8"))
+    assert record["response_hash_scope"] == "transport_normalized_utf8"
+    assert record["response_body"]["sha256"] == hashlib.sha256(saved.encode("utf-8")).hexdigest()
+    assert record["response_body"]["bytes"] == len(saved.encode("utf-8"))
+    assert record["response_body"]["sha256"] != record["response_sha256"]
     assert record["upstream"] == {"response_id": "resp-offline", "response_status": "completed"}
+    assert inspect_new_process(t, pack)["send_state"]["response_content"]["state"] == "available"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("changed", [False, True])
+def test_complete_malformed_report_is_retained_without_approval(case, stream, changed):
+    t, state = case
+    pack = t.pack()
+    answer = "Complete answer with an invalid report contract; keep this final sentence."
+    envelope = {"id": "resp-offline", "status": "completed", "output_text": answer}
+    state["raw"] = (
+        'event: response.completed\ndata: ' + json.dumps({
+            "type": "response.completed", "response": envelope}) + '\n\n'
+        if stream else json.dumps(envelope))
+    if changed:
+        state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    run, result = t.invoke(pack)
+    assert run.returncode == 2
+    if changed:
+        assert result["stage"] == "verify_binding"
+        local = inspect_new_process(t, pack)
+        content = local["send_state"]["response_content"]
+        path = Path(content["path"])
+        assert not list(t.directory.glob("*.review.json"))
+        assert local["gate_passed"] is False
+        assert len(list(t.directory.glob(".review-send-*.lock"))) == 1
+    else:
+        assert result["stage"] == "done"
+        receipt = json.loads(Path(result["receipt"]).read_bytes())
+        path = Path(receipt["terminal_response"]["path"])
+        assert receipt["report"] is None
+        assert result["gate_passed"] is False
+        assert result["review_completed"] is False
+        assert not list(t.directory.glob(".review-send-*.lock"))
+    body = json.loads(path.read_bytes())["response_body"]
+    assert body["text"] == state["raw"]
+    assert answer in body["text"]
+    assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("corruption", ["text", "sha256", "bytes", "missing"])
+def test_corrupt_saved_body_is_not_reported_as_available(case, corruption):
+    t, state = case
+    pack = t.pack()
+    state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    _, result = t.invoke(pack)
+    path = Path(result["terminal_response"])
+    record = json.loads(path.read_bytes())
+    if corruption == "missing":
+        record.pop("response_body", None)
+    else:
+        body = record.setdefault("response_body", {})
+        body[corruption] = {"text": "Tampered answer", "sha256": "0" * 64, "bytes": 1}[corruption]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["state"] == "unverifiable"
+    assert local["send_state"].get("response_content", {}).get("state") != "available"
+    assert local["gate_passed"] is False
+    assert len(list(t.directory.glob(".review-send-*.lock"))) == 1
+    assert len(state["calls"]) == 1
+
+
+def test_legacy_metadata_record_reports_body_unavailable_without_rewriting(case):
+    t, state = case
+    pack = t.pack()
+    state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    _, result = t.invoke(pack)
+    path = Path(result["terminal_response"])
+    record = json.loads(path.read_bytes())
+    record["schema"] = "research-session/review-response/v1"
+    record.pop("response_body", None)
+    record.pop("response_hash_scope", None)
+    path.write_text(json.dumps(record), encoding="utf-8")
+    before = path.read_bytes()
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["state"] == "received_unreconciled"
+    assert local["send_state"]["response_content"] == {
+        "state": "unavailable", "reason": "legacy_metadata_only"}
+    assert local["gate_passed"] is False
+    assert path.read_bytes() == before
+    assert len(state["calls"]) == 1
 
 
 def test_terminal_record_from_another_guard_is_not_a_received_fact(case):
@@ -377,7 +499,16 @@ def test_terminal_record_from_another_guard_is_not_a_received_fact(case):
     assert len(state["calls"]) == 1
 
 
-def test_original_693_rule_pair_preserves_bounded_read_only_continuation(case):
+PRIOR_RULE_PAIRS = [
+    ("0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a",
+     "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4"),
+    ("7c1a5ff3adcf2cbc49e1c4d79eb7a8d0f7cb259f7b82e0faea5e95e608ac366b",
+     "5ce9f6450fe47490c55267c4aaa73b02e6d9d297f7e45630c596d1b0761ab462"),
+]
+
+
+@pytest.mark.parametrize("rules_hash,manifest_hash", PRIOR_RULE_PAIRS)
+def test_prior_rule_pair_preserves_bounded_read_only_continuation(case, rules_hash, manifest_hash):
     t, state = case
     state["report"] = closure.report("待整改", blocker=True)
     _, first = t.invoke(t.pack())
@@ -389,9 +520,8 @@ def test_original_693_rule_pair_preserves_bounded_read_only_continuation(case):
     _, second = t.invoke(pack, first["receipt"])
     path = Path(second["receipt"])
     record = json.loads(path.read_bytes())
-    record["binding"]["rules_sha256"] = "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a"
-    record["binding"]["compatibility_manifest_sha256"] = (
-        "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4")
+    record["binding"]["rules_sha256"] = rules_hash
+    record["binding"]["compatibility_manifest_sha256"] = manifest_hash
     path.write_text(json.dumps(record), encoding="utf-8")
     before = path.read_bytes()
     run, local = t.inspect(pack, path)
@@ -425,7 +555,8 @@ def test_long_package_name_does_not_break_terminal_evidence(case, changed):
 
 
 @pytest.mark.parametrize("action", ["remediation", "version_review"])
-def test_original_693_transition_preserves_adverse_verdict_and_request_count(case, action):
+@pytest.mark.parametrize("rules_hash,manifest_hash", PRIOR_RULE_PAIRS)
+def test_prior_transition_preserves_adverse_verdict_and_request_count(case, action, rules_hash, manifest_hash):
     t, state = case
     if action == "remediation":
         state["report"] = closure.report("待整改", blocker=True)
@@ -434,9 +565,8 @@ def test_original_693_transition_preserves_adverse_verdict_and_request_count(cas
     else:
         previous = t.first_pass()
     baseline = json.loads(previous.read_bytes())
-    baseline["binding"]["rules_sha256"] = "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a"
-    baseline["binding"]["compatibility_manifest_sha256"] = (
-        "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4")
+    baseline["binding"]["rules_sha256"] = rules_hash
+    baseline["binding"]["compatibility_manifest_sha256"] = manifest_hash
     previous.write_text(json.dumps(baseline), encoding="utf-8")
     before = previous.read_bytes()
     t.register_fixture_as_historical()

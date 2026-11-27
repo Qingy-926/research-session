@@ -1173,7 +1173,45 @@ def review_result(receipt, path, reused=False):
             "error": receipt.get("error")}, (0 if passed else 3 if completed else 2)
 
 
-def save_terminal_response(pack, binding, raw, *, intent_id, guard_id, cycle, revision):
+def redact_response_body(raw, credential=None):
+    """Keep the full response envelope, removing credentials from decoded strings."""
+    def text(value):
+        if credential:
+            value = value.replace(credential, "[REDACTED]")
+        return re.sub(r"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]+",
+                      "[REDACTED]", value)
+
+    def clean(value):
+        if isinstance(value, str):
+            return text(value)
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, dict):
+            return {text(key): clean(item) for key, item in value.items()}
+        return value
+
+    def payload(value):
+        try:
+            original = json.loads(value)
+        except (ValueError, TypeError):
+            return text(value)
+        redacted = clean(original)
+        return value if redacted == original else json.dumps(redacted, ensure_ascii=True)
+
+    # SSE must retain event order and framing, including the completed envelope.
+    if any(line.startswith("data:") for line in raw.splitlines()):
+        lines = []
+        for line in raw.splitlines(keepends=True):
+            if line.startswith("data:"):
+                data = line[5:].rstrip("\r\n")
+                lines.append("data:" + payload(data) + line[5 + len(data):])
+            else:
+                lines.append(text(line))
+        return "".join(lines)
+    return payload(raw)
+
+
+def save_terminal_response(pack, binding, raw, *, intent_id, guard_id, cycle, revision, credential=None):
     """Persist receipt of a full response before checking mutable current inputs."""
     if not isinstance(intent_id, str) or not intent_id:
         raise ValueError("terminal response requires the original send intent")
@@ -1185,11 +1223,17 @@ def save_terminal_response(pack, binding, raw, *, intent_id, guard_id, cycle, re
             or guard.get("review_id") != binding["review_id"] or guard.get("point") != binding["point"]
             or review_ledger.norm_path(guard["pack"]) != review_ledger.norm_path(pack)):
         raise ValueError("send guard changed before saving the terminal response")
-    diagnostic = upstream_diagnostic(raw)
-    value = dict(schema="research-session/review-response/v1", binding=binding,
+    saved = redact_response_body(raw, credential)
+    saved_bytes = saved.encode("utf-8")
+    diagnostic = upstream_diagnostic(saved)
+    value = dict(schema="research-session/review-response/v2", binding=binding,
                  intent_id=intent_id, guard_id=guard_id, guard=review_ledger._bound_file(lock),
                  cycle=cycle, revision=revision, response_received=True,
                  response_sha256=sha256_hex(raw.encode("utf-8")), response_bytes=len(raw.encode("utf-8")),
+                 response_hash_scope="transport_normalized_utf8",
+                 response_body={"text": saved, "sha256": sha256_hex(saved_bytes), "bytes": len(saved_bytes),
+                                "encoding": "utf-8",
+                                "redaction": "configured_credential_and_bearer_sk_patterns"},
                  upstream={key: diagnostic[key] for key in ("response_id", "response_status")
                            if key in diagnostic},
                  gate_passed=False, review_completed=False, review_counted=False,
@@ -1888,12 +1932,14 @@ def _main(offline_transport=None):
             revision_value = claim["entry"].get("revision", 1)
             intent_recorded = True
         transport_info = {}
+        response_credential = None
         try:
             REQUEST_STARTED = True
             if unattended:
                 status, raw = offline_transport(model, REVIEW_REASONING_EFFORT)
             else:
-                status, raw = responses_post(binding["route"], provider_api_key(binding["route"]),
+                response_credential = provider_api_key(binding["route"])
+                status, raw = responses_post(binding["route"], response_credential,
                                              args.timeout, prompt, cap, stream, REVIEW_REASONING_EFFORT)
         except Exception as exc:
             status, raw = None, getattr(exc, "partial_response", "")
@@ -1945,7 +1991,8 @@ def _main(offline_transport=None):
 
     try:
         terminal_response = save_terminal_response(args.pack, binding, raw,
-            intent_id=claimed_intent_id, guard_id=GUARD_INSTANCE, cycle=cycle_value, revision=revision_value)
+            intent_id=claimed_intent_id, guard_id=GUARD_INSTANCE, cycle=cycle_value, revision=revision_value,
+            credential=response_credential)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "response_evidence", "response_received": True,
               "response_saved": False, "error": str(exc),

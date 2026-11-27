@@ -149,7 +149,7 @@ def inspect_send_state(pack, review_id, point):
         proof = review_ledger._bound_file(path)
         record = review_ledger._read_json(path)
         binding = record["binding"]
-        if (record.get("schema") != "research-session/review-response/v1"
+        if (record.get("schema") not in {"research-session/review-response/v1", "research-session/review-response/v2"}
                 or record.get("guard") != guard_proof
                 or record.get("guard_id") != guard["guard_id"]
                 or binding.get("review_id") != review_id or binding.get("point") != point
@@ -163,6 +163,19 @@ def inspect_send_state(pack, review_id, point):
             raise ValueError("terminal response is not bound to this send guard and original inputs")
         if review_evidence.timestamp(record["created_at"]) < review_evidence.timestamp(guard["created_at"]):
             raise ValueError("terminal response predates its send guard")
+        content = {"state": "unavailable", "reason": "legacy_metadata_only"}
+        if record["schema"] == "research-session/review-response/v2":
+            body = record.get("response_body")
+            if (not isinstance(body, dict) or not isinstance(body.get("text"), str)
+                    or not body["text"] or body.get("encoding") != "utf-8"
+                    or type(body.get("bytes")) is not int
+                    or body["bytes"] != len(body["text"].encode("utf-8"))
+                    or body.get("sha256") != hashlib.sha256(body["text"].encode("utf-8")).hexdigest()
+                    or record.get("response_hash_scope") != "transport_normalized_utf8"):
+                raise ValueError("saved response body is missing or its bytes/SHA256 do not match")
+            content = {"state": "available", "path": path, "json_pointer": "/response_body/text",
+                       "sha256": body["sha256"], "bytes": body["bytes"], "encoding": body["encoding"],
+                       "redaction": body.get("redaction")}
         changed = []
         for row in [dict(path=str(original_pack), sha256=binding["pack_sha256"]), *binding["files"]]:
             try:
@@ -173,6 +186,7 @@ def inspect_send_state(pack, review_id, point):
                 reason = type(exc).__name__
             changed.append({"path": row["path"], "reason": reason})
         state.update(state="received_unreconciled", terminal_response=proof, response_received=True,
+                     response_content=content,
                      upstream=record["upstream"], intent_id=record["intent_id"],
                      current_inputs_match=not changed, changed_inputs=changed,
                      next_action="reconcile_received_response_no_automatic_resubmit")
