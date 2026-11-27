@@ -18,6 +18,26 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.9.0] - local source date: 2026-11-27
+
+### Added
+
+- Explicit task resumption binds a stopped task's original approval, final
+  adverse receipt and terminal record to a new user-approved task.
+  Review identity, cycles, material revision and cumulative request history
+  remain intact; unchanged deadlines need not be artificially extended.
+
+### Fixed
+
+- Revalidate frozen version permissions at the original initial-review time
+  when a current task approval supplies present authority. Controlled reviews
+  retain their current permission expiry.
+- Keep resumed legacy request budgets cumulative and reject missing or
+  mismatched termination evidence before transport.
+
+Local deployment, host loading and real scientific execution require their own
+acceptance; this source entry does not claim any of them.
+
 ## [6.8.1] - 2026-11-26
 
 ### Changed

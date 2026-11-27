@@ -732,7 +732,7 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
             parent = load_receipt(parent_path, len(checks))
             review_version.validate_authorization(result["version"]["authorization"].get("path"),
                 parent_path, parent, result, review_ledger.validate_scope(pack_path, result),
-                args.timeout, for_send=for_send)
+                args.timeout, for_send=for_send, historical_receipt=previous)
     return result
 
 

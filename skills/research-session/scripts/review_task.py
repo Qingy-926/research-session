@@ -105,7 +105,41 @@ def approval_record(path, files, expected=None):
         raise ValueError("task time budget is invalid")
     if legacy_counts and data["max_requests"] <= data["reserved_requests"]:
         raise ValueError("legacy task request budget is invalid")
+    if "resumption" in data and ("continuation" in data or data["mode"] != "autonomous"):
+        raise ValueError("resumption requires a new autonomous task, never a continuation")
     return data, review_evidence.sha(raw), effective, deadline
+
+
+def resumption_previous(data, files, effective):
+    link = data["resumption"]
+    if not isinstance(link, dict) or set(link) != {"previous", "receipt", "terminal", "ended_at"}:
+        raise ValueError("resumption needs the previous task, final receipt and terminal evidence")
+    previous = link["previous"]
+    old, _, _, _ = approval_record(previous["path"], files, previous["sha256"])
+    receipt = json.loads(review_evidence.bound_file(
+        link["receipt"]["path"], files, link["receipt"]["sha256"]))
+    terminal = json.loads(review_evidence.bound_file(
+        link["terminal"]["path"], files, link["terminal"]["sha256"]))
+    info = receipt["binding"].get("task_approval")
+    ended = timestamp(link["ended_at"])
+    if (data["task_id"] == old["task_id"]
+            or any(data.get(key) != old.get(key) for key in ("project_id", "review_ids", "points"))
+            or not isinstance(info, dict)
+            or any(info.get(key) != previous.get(key) for key in ("path", "sha256"))
+            or info.get("task_id") != old["task_id"] or info.get("mode") != old["mode"]
+            or receipt.get("review_counted") is not True or receipt.get("error") is not None
+            or (receipt.get("report") or {}).get("decision") not in ("待整改", "不通过", "未完成")
+            or receipt["binding"].get("review_id") not in data["review_ids"]
+            or receipt["binding"].get("point") not in data["points"]
+            or terminal.get("task_id") != old["task_id"]
+            or terminal.get("terminal_for_current_user_authorization") is not True
+            or not isinstance(terminal.get("status"), str) or not terminal["status"].strip()
+            or (terminal.get("review") or {}).get("receipt") != link["receipt"]
+            or timestamp(terminal["observed_at"]) != ended
+            or not timestamp(receipt["created_at"]) <= ended < effective
+            or not timestamp(old["started_at"]) < effective):
+        raise ValueError("resumption task, final adverse receipt or terminal binding is invalid")
+    return previous
 
 
 def approval_chain(path, file_rows):
@@ -125,11 +159,16 @@ def approval_chain(path, file_rows):
         source_hashes.add(source_sha)
         if successor is not None:
             newer, cutoff, new_deadline = successor
-            mutable = {"approval_source", "deadline", "continuation"}
+            resumed = "resumption" in newer
+            mutable = {"approval_source", "deadline", "continuation", "resumption"}
+            if resumed:
+                mutable |= {"resumption", "task_id", "started_at", "mode", "closeout_seconds",
+                            "allow_version_rechecks"}
             relaxable = {"max_requests", "reserved_requests"}
             core = {k: v for k, v in data.items() if k not in mutable | relaxable}
             newer_core = {k: v for k, v in newer.items() if k not in mutable | relaxable}
-            if core != newer_core or not effective < cutoff or not deadline < new_deadline:
+            if (core != newer_core or not effective < cutoff
+                    or (not resumed and not deadline < new_deadline)):
                 raise ValueError("continuation must preserve task scope and start")
             for field in relaxable:
                 if field in newer and (field not in data or newer[field] != data[field]):
@@ -138,10 +177,13 @@ def approval_chain(path, file_rows):
         else:
             window_end = deadline
         chain[key] = (data, sha, effective, window_end)
-        if "continuation" not in data:
+        if "resumption" in data:
+            previous = resumption_previous(data, files, effective)
+        elif "continuation" in data:
+            previous = data["continuation"]["previous"]
+        else:
             return chain
         successor = data, effective, deadline
-        previous = data["continuation"]["previous"]
         path, expected = previous["path"], previous["sha256"]
 
 
@@ -174,7 +216,7 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
             (for_send and (timeout <= 0 or (deadline - now).total_seconds() < timeout + data["closeout_seconds"]))):
         raise ValueError("task time budget exhausted or insufficient closeout time")
     if entries is not None:
-        start = timestamp(data["started_at"])
+        start = min(timestamp(item["started_at"]) for item, *_ in chain.values())
         if "max_requests" in data:
             # Preserve the approved allocation for legacy tasks.
             used = request_count(entries, scope, start)
@@ -207,14 +249,25 @@ def validate_progress(binding, previous, history=()):
     approval_path = binding["task_approval"]["path"]
     chain = approval_chain(approval_path, binding["files"])
     validate_receipt(previous, chain)
+    files = {identity(row["path"]): row for row in binding["files"]}
+    previous_task = previous["binding"].get("task_approval")
+    for task, *_ in chain.values():
+        link = task.get("resumption")
+        if link and previous_task and identity(link["previous"]["path"]) == identity(previous_task["path"]):
+            original = json.loads(review_evidence.bound_file(
+                link["receipt"]["path"], files, link["receipt"]["sha256"]))
+            if any(previous.get(key) != value for key, value in original.items()):
+                raise ValueError("resumption must use the terminal record's exact final receipt")
     active = {row["id"] for row in report["findings"] if row["kind"] == "blocking"}
     progress = binding.get("remediation_progress")
     if not isinstance(progress, list) or not progress:
         raise ValueError("task progress evidence is required before another review")
-    files = {identity(row["path"]): row for row in binding["files"]}
     old = {identity(row["path"]): row["sha256"] for row in previous["binding"]["files"]}
     excluded = set(chain)
     excluded.update(identity(data["approval_source"]["path"]) for data, *_ in chain.values())
+    for task, *_ in chain.values():
+        if "resumption" in task:
+            excluded.update(identity(task["resumption"][key]["path"]) for key in ("receipt", "terminal"))
     for row in progress:
         if not isinstance(row, dict) or row.get("finding_id") not in active:
             raise ValueError("task progress must address an active blocking ID")

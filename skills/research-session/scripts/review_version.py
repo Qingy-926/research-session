@@ -46,14 +46,17 @@ def validate_consumer(path, binding, target):
     return {"path": os.path.realpath(path), "sha256": evidence.sha(raw), "target": target}
 
 
-def validate_authorization(path, previous_path, previous, binding, scope, timeout, *, for_send=True):
+def validate_authorization(path, previous_path, previous, binding, scope, timeout, *, for_send=True,
+                           historical_receipt=None):
     files = file_map(binding)
     if previous["binding"].get("task_approval") and not binding.get("task_approval"):
         raise ValueError("task-bound version reviews must retain the current task approval and cumulative budget")
     chain = review_task.approval_chain(binding["task_approval"]["path"], binding["files"]) if binding.get("task_approval") else {}
+    if not chain:
+        historical_receipt = None
     if chain:
-        oldest = next(reversed(chain.values()))[0]
-        if oldest.get("allow_version_rechecks") is True and not path:
+        current_task = chain[review_task.identity(binding["task_approval"]["path"])][0]
+        if current_task.get("allow_version_rechecks") is True and not path:
             return {"kind": "initial_task_permission",
                     "task_approval": binding["task_approval"],
                     "previous_sha256": evidence.sha(Path(previous_path).read_bytes())}
@@ -77,19 +80,39 @@ def validate_authorization(path, previous_path, previous, binding, scope, timeou
         raise ValueError("empty version approval source")
     effective, deadline = evidence.timestamp(data["effective_at"]), evidence.timestamp(data["deadline"])
     now = dt.datetime.now(dt.timezone.utc)
+    if historical_receipt is not None:
+        # A frozen version permission proves its initial review, not current task authority.
+        original = historical_receipt
+        while original["round"] > 1:
+            baseline = json.loads(evidence.bound_file(original["previous"], files))
+            if (baseline.get("revision") != original.get("revision")
+                    or baseline.get("round") != original["round"] - 1
+                    or baseline["binding"].get("version") != original["binding"].get("version")):
+                raise ValueError("historical version authorization requires an adjacent immutable chain")
+            original = baseline
+        now = evidence.timestamp(original["created_at"])
     if (not effective <= now < deadline
             or effective < evidence.timestamp(previous["created_at"])
-            or for_send and (deadline - now).total_seconds() < timeout):
+            or (for_send and historical_receipt is None
+                and (deadline - now).total_seconds() < timeout)):
         raise ValueError("version authorization has expired or is outside its effective window")
     if chain:
-        current_key = evidence.identity(binding["task_approval"]["path"])
-        task, task_sha, start, task_deadline = chain[current_key]
         expected = data.get("task_approval")
+        current_key = (evidence.identity(expected["path"])
+                       if historical_receipt is not None and isinstance(expected, dict)
+                       else evidence.identity(binding["task_approval"]["path"]))
+        if current_key not in chain:
+            raise ValueError("historical version permission is not linked to the current task")
+        task, task_sha, start, task_deadline = chain[current_key]
+        if historical_receipt is not None:
+            task_deadline = review_task.timestamp(task["deadline"])
         if (not isinstance(expected, dict) or evidence.identity(expected["path"]) != current_key
                 or expected.get("sha256") != task_sha or expected.get("task_id") != task["task_id"]
                 or effective < start or deadline > task_deadline):
             raise ValueError("version authorization must bind the current task chain and remaining window")
         review_task.validate_receipt(previous, chain)
+        if historical_receipt is not None:
+            review_task.validate_receipt(historical_receipt, chain)
     elif data.get("task_approval") is not None:
         raise ValueError("task-bound version authorization cannot become a controlled approval")
     return {"kind": "explicit_version_permission", "path": os.path.realpath(path),

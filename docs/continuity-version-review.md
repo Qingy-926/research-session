@@ -118,6 +118,48 @@ cannot enlarge the task's remaining time, scope or request budget.
 
 ## Report and consumer contracts
 
+### Resuming an explicitly stopped task
+
+A newly approved autonomous task may include an optional `resumption` in its
+initial `research-session/review-task/v1` record:
+
+```json
+{
+  "resumption": {
+    "previous": {"path": "<old task approval>", "sha256": "<SHA256>"},
+    "receipt": {"path": "<old final adverse receipt>", "sha256": "<SHA256>"},
+    "terminal": {"path": "<old terminal record>", "sha256": "<SHA256>"},
+    "ended_at": "<terminal observation time, with timezone>"
+  }
+}
+```
+
+Keep the new task's real `task_id`, `started_at`, user decision source and
+deadline. Do not combine this initial link with `continuation`. The previous
+task must cover the same project, review IDs and points; its ID and start
+cannot be reused. Bind both approval sources, both tasks, the final adverse
+receipt and terminal record in `files`. The terminal record must contain
+`task_id`, a nonempty `status`, `observed_at`,
+`terminal_for_current_user_authorization: true`, and
+`review.receipt: {path,sha256}` matching the linked final receipt.
+The receipt must be counted, error-free and adverse, with its original
+task binding; receipt time <= terminal time < new task start.
+
+These checks bind records, not the human identity or semantic truth of the
+termination; the host must verify those before constructing the new approval.
+The first resumed remediation uses the exact linked final receipt. Later rounds
+retain normal adjacency, progress evidence and closure requirements.
+Resumption records and terminal evidence alone are not remediation progress.
+
+The CLI retains the same object, point, cycle, revision, original decisions and
+all send history. A legacy request ceiling remains cumulative from the earliest
+linked start; changing the task ID cannot free requests. Current scope, time,
+resources, unknown-send locks, scientific gates and consumer compatibility still
+apply. Old evidence is not revived as current authority. A frozen version
+permission is checked against its original initial-review time only when a
+current task approval exists; controlled review permissions retain wall-clock
+expiry. Project consumers must support these distinctions before execution.
+
 `audit_dispatch.py --show-contract --point N` and `--validate-report "<receipt>"`
 use the same parser as dispatch. `context` distinguishes formal/isolated-candidate
 scope, initial/remediation/version-initial stage, report contract and material

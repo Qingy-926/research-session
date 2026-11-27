@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10",
+  "current_rules_sha256": "7c4353894d549cfd4fd0a7c7f9fad0333b5fec256ff15984a16f0a9207b4e4a0",
   "compatible_previous": {
+    "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10": "6.9.0 adds optional, explicitly authorized resumption of a stopped task, binding its original approval, final adverse receipt and terminal record. Historical approvals remain evidence and current authority comes from the new task. Object, point, cycle, material revision, original verdicts, unknown-send locks and cumulative request metering remain unchanged. Frozen version permissions are verified at their initial review time; current task time, scope, evidence and scientific execution gates remain required. Compatibility never inherits a pass, clears history or authorizes a new request.",
     "1511296b6c6f2d106960b2cef0012b3892c6876a5821f6bca8f5cf8fd49c09e5": "6.8.1 changes only public release wording, package version declarations and the SKILL.md version/date line. Native receipt interpretation, response contracts, original evidence, verdicts, send locks, authorization windows, budgets and execution gates retain their 6.8.0 semantics. Revalidate original evidence and project claim coverage; compatibility grants no pass, new request or execution authority.",
     "ad1f501178ca27033cedb87aaf422e490b0e0caa06efb389f4a999c080c07f82": "6.8.0 mechanically extracts the existing native contract, parser and receipt loader into a shared standard-library module, retaining public dispatcher wrappers. The added read-only inspection API validates frozen raw/parsed consistency and never grants execution permission. Existing response contracts, original decisions, evidence, send locks, approval windows and budgets are unchanged. Revalidate original evidence and project-owned claim coverage; compatibility does not inherit a pass or authorize sending.",
     "5ac1649754d3ea23188edfe5a21313b3f61c5180235127013fe26f6ba813cfd7": "6.5.2 marks the retired unattended entry as legacy-compatible only in current review instructions and limits mode: unattended to existing, verified, still-valid legacy approvals. No new unattended entry, time-budget input or plan artifact is introduced. Review contracts, receipts, send locks, ledger semantics, request metering, scientific gates and approval scopes are unchanged. Revalidate original evidence before bounded continuation.",
@@ -57,6 +58,11 @@
     "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": "6.7.0 candidate preserves immutable v1 receipts and strict binding validation; new offline continuity diagnosis preserves all file changes and authorization gaps. Only verified action pairs may continue; no inherited pass or execution permission."
   },
   "verified_actions": {
+    "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10": [
+      "historical_read",
+      "local_preflight",
+      "remediation"
+    ],
     "1511296b6c6f2d106960b2cef0012b3892c6876a5821f6bca8f5cf8fd49c09e5": [
       "historical_read",
       "local_preflight",
