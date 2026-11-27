@@ -24,6 +24,9 @@ import review_preflight
 import review_version
 
 
+ORIGINAL_RESPONSES_POST = dispatch.responses_post
+
+
 def invoke(fn, args):
     output = io.StringIO()
     with mock.patch.object(sys, "argv", ["audit_dispatch.py", *map(str, args)]), \
@@ -402,6 +405,60 @@ def test_terminal_record_retains_answer_with_only_credentials_redacted(case, mon
     assert inspect_new_process(t, pack)["send_state"]["response_content"]["state"] == "available"
 
 
+@pytest.mark.parametrize("drift", [False, True])
+def test_credentials_split_across_sse_deltas_are_redacted_on_disk(case, monkeypatch, drift):
+    t, state = case
+    pack = t.pack()
+    credential = "opaque-fixture-credential"
+    report = closure.report()
+    report["summary"] = "Keep prefix. " + credential + "; Bearer fixture-bearer; sk-fixture-secret; keep suffix."
+    answer = json.dumps(report)
+    cuts = [0, *(answer.index(part) + len(part) for part in ("opaque", "Bearer ", "sk-fix")), len(answer)]
+    deltas = [answer[start:end] for start, end in zip(cuts, cuts[1:])]
+    events = [("response.output_text.delta", {"delta": delta}) for delta in deltas]
+    events.append(("response.completed", {"response": {"id": "resp-offline", "status": "completed"}}))
+    raw = "".join("event: " + kind + "\r\ndata:" + json.dumps({"type": kind, **fields}) + "\r\n\r\n"
+                  for kind, fields in events)
+    monkeypatch.setattr(dispatch, "provider_api_key", lambda route: credential)
+    monkeypatch.setattr(dispatch, "responses_post", ORIGINAL_RESPONSES_POST)
+
+    def transport(request, timeout, stream, **kwargs):
+        state["calls"].append(timeout)
+        if drift:
+            t.source.write_text("Edited while waiting.", encoding="utf-8")
+        return 200, raw
+
+    monkeypatch.setattr(dispatch, "_request_with_deadline", transport)
+    run, result = t.invoke(pack)
+    if drift:
+        assert run.returncode == 2 and result["stage"] == "verify_binding"
+        assert not list(t.directory.glob("*.review.json"))
+        local = inspect_new_process(t, pack)
+        content = local["send_state"]["response_content"]
+        assert content["state"] == "available" and content["json_pointer"] == "/response_body/text"
+        assert local["gate_passed"] is False
+        path = Path(content["path"])
+        t.invoke(pack)
+        assert len(list(t.directory.glob(".review-send-*.lock"))) == 1
+    else:
+        assert run.returncode == 0, result
+        receipt_path = Path(result["receipt"])
+        receipt = json.loads(receipt_path.read_bytes())
+        path = Path(receipt["terminal_response"]["path"])
+        for persisted in (receipt_path, pack):
+            data = persisted.read_text(encoding="utf-8")
+            assert not any(secret in data for secret in (credential, "fixture-bearer", "sk-fixture-secret"))
+    record = json.loads(path.read_bytes())
+    saved = record["response_body"]["text"]
+    frames = [json.loads(line[5:]) for line in saved.splitlines() if line.startswith("data:")]
+    assert [frame["type"] for frame in frames] == [kind for kind, _ in events]
+    restored = json.loads("".join(frame["delta"] for frame in frames[:-1]))
+    assert restored["summary"] == "Keep prefix. [REDACTED]; [REDACTED]; [REDACTED]; keep suffix."
+    assert all(value is False for value in (record["gate_passed"], record["review_completed"],
+                                            record["review_counted"]))
+    assert len(state["calls"]) == 1
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("changed", [False, True])
 def test_complete_malformed_report_is_retained_without_approval(case, stream, changed):
@@ -500,6 +557,8 @@ def test_terminal_record_from_another_guard_is_not_a_received_fact(case):
 
 
 PRIOR_RULE_PAIRS = [
+    ("d3a96d9cf9ca398ea7b59e6680fb9cf5d4a409f09355352e0377a5dce2dc897b",
+     "5c28defad30d90f7adee22174001989429938dfdafa632aa742f3554aa0ffcb9"),
     ("0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a",
      "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4"),
     ("7c1a5ff3adcf2cbc49e1c4d79eb7a8d0f7cb259f7b82e0faea5e95e608ac366b",

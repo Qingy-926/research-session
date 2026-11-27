@@ -1175,11 +1175,12 @@ def review_result(receipt, path, reused=False):
 
 def redact_response_body(raw, credential=None):
     """Keep the full response envelope, removing credentials from decoded strings."""
+    token_patterns = r"(?i:\bBearer[ \t]+[A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]+)"
+    secrets = re.compile(re.escape(credential) + "|" + token_patterns if credential else token_patterns)
+    replacement = "[REDACTED]"
+
     def text(value):
-        if credential:
-            value = value.replace(credential, "[REDACTED]")
-        return re.sub(r"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]+",
-                      "[REDACTED]", value)
+        return secrets.sub(replacement, value)
 
     def clean(value):
         if isinstance(value, str):
@@ -1198,15 +1199,57 @@ def redact_response_body(raw, credential=None):
         redacted = clean(original)
         return value if redacted == original else json.dumps(redacted, ensure_ascii=True)
 
-    # SSE must retain event order and framing, including the completed envelope.
+    def redact_deltas(values):
+        # Match across event boundaries and keep each unaffected character in its original event.
+        joined = "".join(values)
+        matches = iter(secrets.finditer(joined))
+        match = next(matches, None)
+        offset = 0
+        for value in values:
+            end = offset + len(value)
+            pieces = []
+            start = offset
+            while match is not None and match.start() < end:
+                if match.start() >= offset:
+                    pieces.extend((joined[start:match.start()], replacement))
+                start = match.end()
+                if start > end:
+                    break
+                match = next(matches, None)
+            pieces.append(joined[start:end])
+            yield "".join(pieces)
+            offset = end
+
     if any(line.startswith("data:") for line in raw.splitlines()):
-        lines = []
-        for line in raw.splitlines(keepends=True):
-            if line.startswith("data:"):
-                data = line[5:].rstrip("\r\n")
-                lines.append("data:" + payload(data) + line[5 + len(data):])
-            else:
-                lines.append(text(line))
+        lines = raw.splitlines(keepends=True)
+        deltas = []
+        event_name = None
+        for index, line in enumerate(lines):
+            if not line.strip():
+                event_name = None
+            elif line.startswith("event:"):
+                event_name = line[6:].strip()
+            if not line.startswith("data:"):
+                lines[index] = text(line)
+                continue
+            data = line[5:].rstrip("\r\n")
+            try:
+                frame = json.loads(data)
+            except ValueError:
+                frame = None
+            if (isinstance(frame, dict) and "output_text" in str(frame.get("type") or event_name or "")
+                    and isinstance(frame.get("delta"), str)):
+                deltas.append((index, data, frame))
+                continue
+            redacted = clean(frame) if frame is not None else text(data)
+            if frame is not None:
+                redacted = data if redacted == frame else json.dumps(redacted, ensure_ascii=True)
+            lines[index] = "data:" + redacted + line[5 + len(data):]
+        values = [frame["delta"] for _, _, frame in deltas]
+        for (index, data, frame), value in zip(deltas, redact_deltas(values)):
+            redacted = {text(key): value if key == "delta" else clean(item) for key, item in frame.items()}
+            if redacted != frame:
+                lines[index] = "data:" + json.dumps(redacted, ensure_ascii=True) + lines[index][5 + len(data):]
         return "".join(lines)
     return payload(raw)
 
@@ -1997,7 +2040,7 @@ def _main(offline_transport=None):
         emit({"ok": False, "stage": "response_evidence", "response_received": True,
               "response_saved": False, "error": str(exc),
               "next_action": "preserve_send_guard_reconcile_existing_request_no_automatic_resubmit"}, 2)
-    text = extract_text(raw)
+    text = redact_response_body(extract_text(raw), response_credential)
     validation_error = None
     try:
         report = parse_review(text, len(items), baseline, binding.get("disputes"), first_review=first_review)
