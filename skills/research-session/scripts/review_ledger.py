@@ -802,7 +802,7 @@ def blocking_reason(summary: dict[str, Any]) -> tuple[str, str, dict[str, Any]] 
 
 
 def _read_json(path: str) -> Any:
-    with open(path, encoding="utf-8") as fh:
+    with open(_long_path(path), encoding="utf-8") as fh:
         return json.load(fh)
 
 
@@ -1194,12 +1194,12 @@ def resolve_intent(home: str | None, entry_id: str, note: str,
 
 
 def _file_sha256(path: str) -> str:
-    with open(path, "rb") as f:
+    with open(_long_path(path), "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
 
 
 def _ordinary_unlinked_file(path: str) -> bool:
-    current = os.path.abspath(path)
+    current = _long_path(os.path.abspath(path))
     info = os.lstat(current)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         return False
@@ -1395,7 +1395,7 @@ def _recovery_snapshot(home: str | None, entry_id: str, *, archived_lock: str | 
         raise ValueError("lock is outside its authoritative project/object")
     source = archived_lock or lock_path
     snapshot = _bound_file(source)
-    info, data = os.stat(source), _read_json(source)
+    info, data = os.stat(_long_path(source)), _read_json(source)
     mtime_ns = expected_lock["mtime_ns"] if archived_lock and expected_lock else info.st_mtime_ns
     snapshot["path"] = lock_path
     if (not isinstance(data, dict) or data.get("review_id") != target["review_id"]
@@ -1609,7 +1609,7 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
             raise ValueError("ambiguous failure requires independent request-specific terminal confirmation")
         if confirmation["terminal_state"] in {"incomplete", "completed"}:
             from audit_dispatch import extract_text, has_failed_response, upstream_diagnostic
-            with open(confirmation["record"]["path"], "r", encoding="utf-8") as stream:
+            with open(_long_path(confirmation["record"]["path"]), "r", encoding="utf-8") as stream:
                 terminal_raw = stream.read()
             terminal = upstream_diagnostic(terminal_raw)
             if (terminal.get("response_id") != confirmation["request_identity"]
@@ -1688,8 +1688,9 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
             if {row["resolves"] for row in completed} == expected:
                 return dict(result, already_completed=True, applied=False)
         lock_path = target["lock"]["path"]
-        archived = os.path.isfile(archive) and _bound_file(archive)["sha256"] == target["lock"]["sha256"]
-        if os.path.lexists(lock_path):
+        lock_io = _long_path(lock_path)
+        archived = os.path.isfile(_long_path(archive)) and _bound_file(archive)["sha256"] == target["lock"]["sha256"]
+        if os.path.lexists(lock_io):
             fresh, observed = _recovery_snapshot(home, entry_id)
         elif prepared and archived:
             fresh, observed = _recovery_snapshot(
@@ -1710,11 +1711,11 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
         _publish_recovery_snapshot(target["pack"], pack_archive, target["pack_snapshot_sha256"])
         if not archived:
             _publish_recovery_snapshot(lock_path, archive, target["lock"]["sha256"])
-        if os.path.lexists(lock_path):
+        if os.path.lexists(lock_io):
             if (_bound_file(lock_path)["sha256"] != target["lock"]["sha256"]
-                    or os.stat(lock_path).st_mtime_ns != target["lock"]["mtime_ns"]):
+                    or os.stat(lock_io).st_mtime_ns != target["lock"]["mtime_ns"]):
                 raise ValueError("new send lock found; refusing removal")
-            os.unlink(lock_path)
+            os.unlink(lock_io)
         resolved_ids = [*target["lock_entry_ids"]]
         if target["intent_entry_id"]:
             resolved_ids.append(target["intent_entry_id"])
@@ -1731,11 +1732,11 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
 
 
 def _publish_recovery_snapshot(source: str, archive: str, expected_sha256: str) -> None:
-    if os.path.lexists(archive):
+    if os.path.lexists(_long_path(archive)):
         if _bound_file(archive)["sha256"] != expected_sha256:
             raise ValueError("existing recovery archive is invalid; preserve it for investigation")
         return
-    with open(source, "rb") as fh:
+    with open(_long_path(source), "rb") as fh:
         content = fh.read()
     if hashlib.sha256(content).hexdigest() != expected_sha256:
         raise ValueError("recovery source changed before archival")

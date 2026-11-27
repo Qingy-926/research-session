@@ -296,6 +296,92 @@ def test_confirmed_terminal_without_review_can_recover(case, state):
     assert summary(case)["unknown_locks"] == []
 
 
+@pytest.fixture
+def long_archive_case(tmp_path):
+    if os.name != "nt":
+        pytest.skip("Windows extended-length recovery paths")
+    archive = tmp_path / "research/project-991-recovery/01-资料/reviews" / (
+        ".recovered-pack-" + "0" * 64 + ".md")
+    padding = "p" * max(1, 270 - len(str(archive)) - 1)
+    # Terminal tests create their own assessment after changing the failure.
+    with mock.patch(__name__ + ".assess"):
+        return case.__wrapped__(tmp_path / padding)
+
+
+@pytest.mark.parametrize("state", ["incomplete", "completed"])
+def test_long_archives_preserve_recovery_reentry_and_revocation(long_archive_case, state):
+    c = long_archive_case
+    terminal_case(c, state)
+    attempt_before = c["attempt"].read_bytes()
+    lock_before = c["lock"].read_bytes()
+    result = recover(c)
+    assert len(ledger._strip_long_prefix(result["pack_archive"])) >= 260
+    assert Path(ledger._long_path(result["archive"])).read_bytes() == lock_before
+    assert summary(c)["unknown_locks"] == []
+    repeated = recover(c)
+    assert repeated["already_completed"] is True
+    assert repeated["applied"] is False
+    prepared = next(row for row in ledger.read_entries(c["home"])
+                    if row.get("resolution_type") == "send_lock_prepared")
+    ledger.revoke_send_recovery(c["home"], prepared["recovery_id"], "Synthetic revocation.")
+    assert summary(c)["unknown_locks"]
+    assert c["attempt"].read_bytes() == attempt_before
+
+
+@pytest.mark.parametrize("stage", ["before_unlink", "after_unlink"])
+def test_long_archive_recovery_resumes_after_interruption(long_archive_case, stage):
+    c = long_archive_case
+    terminal_case(c, "incomplete")
+    append, unlink = ledger._append_locked, ledger.os.unlink
+
+    def interrupt_append(home, path, values):
+        if stage == "after_unlink" and any(
+                row.get("resolution_type") == "send_lock_recovered" for row in values):
+            raise OSError("synthetic interruption after unlink")
+        return append(home, path, values)
+
+    def interrupt_unlink(path):
+        if stage == "before_unlink" and ledger.norm_path(str(path)) == ledger.norm_path(str(c["lock"])):
+            raise OSError("synthetic interruption before unlink")
+        return unlink(path)
+
+    with mock.patch.object(ledger, "_append_locked", side_effect=interrupt_append), \
+            mock.patch.object(ledger.os, "unlink", side_effect=interrupt_unlink), pytest.raises(OSError):
+        recover(c)
+    result = recover(c)
+    assert result["applied"] is True
+    assert summary(c)["unknown_locks"] == []
+    assert not c["lock"].exists()
+
+
+def test_long_bound_file_keeps_original_identity_and_rejects_hardlinks(long_archive_case):
+    c = long_archive_case
+    path = ledger._strip_long_prefix(str(c["reviews"] / ("bound-" + "x" * 70 + ".json")))
+    Path(ledger._long_path(path)).write_bytes(b"synthetic evidence")
+    assert len(path) >= 260
+    bound = ledger._bound_file(path)
+    assert bound["path"] == path
+    alias = path + ".alias"
+    os.link(ledger._long_path(path), ledger._long_path(alias))
+    with pytest.raises(ValueError, match="ordinary, unlinked"):
+        ledger._bound_file(path)
+
+
+def test_long_bound_file_rejects_a_junction_parent(long_archive_case):
+    c = long_archive_case
+    target = c["project"] / "junction-target"
+    target.mkdir()
+    link = c["project"] / "junction-alias"
+    subprocess.run(["cmd", "/c", "mklink", "/J",
+                    ledger._strip_long_prefix(str(link)),
+                    ledger._strip_long_prefix(str(target))],
+                   capture_output=True, check=True)
+    filename = "j" * 100 + ".json"
+    (target / filename).write_bytes(b"synthetic evidence")
+    with pytest.raises(ValueError, match="ordinary, unlinked"):
+        ledger._bound_file(ledger._strip_long_prefix(str(link / filename)))
+
+
 def test_completed_response_with_text_cannot_be_discarded_as_failed_send(case):
     terminal_case(case, "completed", text="Review text must be preserved and reconciled.")
     with pytest.raises(ValueError):

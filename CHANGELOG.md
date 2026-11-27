@@ -18,6 +18,15 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.9.3] - local source date: 2026-11-27
+
+### Fixed
+
+- Windows recovery archive reads and existence checks now use the same extended
+  paths as archive writes. Evidence path identities, hard-link and reparse-point
+  rejection remain unchanged. Long-path recovery, reentry, interruption resume
+  and revocation have explicit offline regression coverage.
+
 ## [6.9.2] - local source date: 2026-11-27
 
 ### Fixed
