@@ -18,6 +18,16 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.9.1] - local source date: 2026-11-27
+
+### Fixed
+
+- Read-only preflight now checks remediation consumer evidence against the next
+  round of the same material revision. Saved passes retain their original
+  target; a changed passed version still starts the next revision at round one.
+- The correction changes no transport, ledger, authorization, receipt verdict
+  or scientific execution gate. Local deployment is verified separately.
+
 ## [6.9.0] - local source date: 2026-11-27
 
 ### Added

@@ -126,11 +126,13 @@ def _main(argv: list[str] | None = None) -> int:
         dimensions["files"] = compare_file_bindings(rows, (receipt or {}).get("binding", {}).get("files", []),
                                                     renames=candidate.get("renames", []))
         if args.consumer_check and receipt:
-            next_version = (receipt.get("report", {}).get("decision") == "通过"
+            decision = (receipt.get("report") or {}).get("decision")
+            next_version = (decision == "通过"
                             and dimensions["files"]["state"] == "changed")
+            # Remediation consumes the next round; a saved pass keeps its own target.
             target = {"receipt_schema": "research-session/review/v2" if next_version else receipt["schema"],
                       "revision": receipt.get("revision", 1) + int(next_version),
-                      "round": 1 if next_version else receipt["round"]}
+                       "round": 1 if next_version else receipt["round"] + int(decision != "通过")}
             dimensions["consumer"] = inspect_consumer(args.consumer_check, expected_target=target)
         scope = dispatch.review_ledger.validate_scope(args.pack, {"files": rows})
         dimensions["authorization"] = inspect_authorization(
