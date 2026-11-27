@@ -1,0 +1,18 @@
+{
+  "id": "research-session-modes",
+  "name": "Research Session",
+  "version": "0.4.6",
+  "description": "在 Codex 摘要中显示当前会话的待办和完成进度。",
+  "engines": {
+    "codexpp": 1
+  },
+  "renderer": [
+    "renderer.js"
+  ],
+  "backend": {
+    "script": "backend/main.mjs"
+  },
+  "permissions": {
+    "routes": []
+  }
+}

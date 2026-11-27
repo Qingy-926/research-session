@@ -10,6 +10,10 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+### Changed
+
+- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`，其次 `.trae/specs/*/tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
+
 ### Planned
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.

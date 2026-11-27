@@ -1,0 +1,15 @@
+{
+  "id": "research-session-modes",
+  "name": "Research Session",
+  "version": "0.3.16",
+  "description": "按会话选择推进方式，查看原生计划与待办进度。",
+  "engines": {
+    "codexpp": 1
+  },
+  "renderer": [
+    "renderer.js"
+  ],
+  "permissions": {
+    "routes": []
+  }
+}

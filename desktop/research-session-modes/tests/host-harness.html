@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PENDING</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  #host { display: block; }
+  [data-codex-composer-root] { display: block; min-height: 120px; padding: 16px; }
+  [data-codex-plus-ui-slot="composer.above"] { display: block; min-height: 32px; }
+  [data-summary-panel-variant] { font: 15px/1.4 Arial, sans-serif; }
+  .text-sm { font-size: 13px; }
+  .font-normal { font-weight: 400; }
+  .text-secondary { color: #666; }
+  section[role="presentation"] > header { box-sizing: border-box; height: 28px; padding-inline: 20px; }
+</style>
+</head>
+<body>
+<div id="host">
+  <div id="active-page" data-app-shell-active-page="true" data-rail-home-surface="local-thread">
+    <div data-codex-composer-root data-composer-placement="thread">
+      <div data-above-composer-portal="true" data-above-composer-conversation-id="thread-a"></div>
+      <div data-codex-plus-ui-slot="composer.above"></div>
+    </div>
+<div data-summary-panel-variant="summary" style="width:min(300px, 100%)">
+  <div><div id="summary-sections">
+    <section role="presentation"><header class="text-sm font-normal text-secondary">更改</header></section>
+    <section role="presentation"><header class="text-sm font-normal text-secondary">来源</header></section>
+  </div></div>
+</div>
+  </div>
+</div>
+<pre id="result"></pre>
+
+<script>
+  // Minimal fake host for the Codex++ renderer contract.
+  (function () {
+    window.__hostErrors = [];
+    window.addEventListener('error', function (event) {
+      window.__hostErrors.push(String((event && event.message) || event));
+    });
+
+    const storageMap = new Map();
+    const ctx = {
+      __handlers: {},
+      __scan: null,
+      __intercepts: {},
+      __toasts: [],
+      __cleanups: [],
+      backend: {
+        async call(method, { threadId }) {
+          if (method !== 'readTasks' || threadId !== 'thread-file') return { items: [] };
+          return { path: 'tasks.md', items: [
+            { kind: 'file', text: '验证方案 A 和方案 B', status: 'pending' },
+            { kind: 'file', text: '核对文档', status: 'pending' },
+            { kind: 'file', text: '记录编号', status: 'completed', subtask: true },
+            { kind: 'file', text: 'SubTask 1.2: 保存快照', status: 'completed' }
+          ] };
+        }
+      },
+      storage: {
+        __map: storageMap,
+        get(key, fallback = null) {
+          return storageMap.has(key) ? storageMap.get(key) : fallback;
+        },
+        set(key, value) { storageMap.set(key, value); },
+        delete(key) { storageMap.delete(key); },
+        has(key) { return storageMap.has(key); }
+      },
+      effect(fn) {
+        const cleanup = fn();
+        if (typeof cleanup === 'function') ctx.__cleanups.push(cleanup);
+        return cleanup;
+      },
+      registerSlot({ slot, render }) {
+        const container = document.querySelector('[data-codex-plus-ui-slot="' + slot + '"]');
+        if (!container) throw new Error('missing slot container: ' + slot);
+        if (!container.closest('[data-codex-composer-root]')) {
+          throw new Error('slot container is not inside a composer root');
+        }
+        const cleanup = render({ container });
+        if (typeof cleanup === 'function') ctx.__cleanups.push(cleanup);
+      },
+      on(name, fn) {
+        (ctx.__handlers[name] || (ctx.__handlers[name] = [])).push(fn);
+      },
+      onScan(fn) { ctx.__scan = fn; },
+      listen(target, type, fn, options) { target.addEventListener(type, fn, options); },
+      intercept(name, fn) { ctx.__intercepts[name] = fn; },
+      toast(message, options) { ctx.__toasts.push({ message, options }); }
+    };
+
+    window.__ctx = ctx;
+    window.__emit = function (event, meta) {
+      const handlers = ctx.__handlers['session/event'] || [];
+      for (const fn of handlers) fn(event, meta || {});
+    };
+    window.codexPlus = { extension: init => init(ctx) };
+  })();
+</script>
+<script src="../src/renderer.js"></script>
+<script>
+  (async function () {
+    const checks = [];
+    const check = function (name, fn) {
+      try {
+        fn();
+        checks.push({ name: name, ok: true });
+      } catch (err) {
+        checks.push({ name: name, ok: false, error: String((err && err.message) || err) });
+      }
+    };
+    const ensure = function (condition, message) {
+      if (!condition) throw new Error(message);
+    };
+    const panel = document.querySelector('[data-summary-panel-variant="summary"]');
+    const summary = () => panel.querySelector('details.rsp-summary-todos');
+    const todos = () => summary()?.querySelectorAll('.rsp-todo') ?? [];
+    const marker = document.querySelector('[data-above-composer-portal="true"]');
+    const switchTo = id => {
+      marker.setAttribute('data-above-composer-conversation-id', id);
+      window.__ctx.__scan();
+    };
+    const emitPlan = (sessionId, plan) =>
+      window.__emit({ type: 'turn/plan/updated', data: { plan } }, { sessionId });
+
+    check('1. 没有待办时摘要保留原生分区', function () {
+      ensure(!summary(), 'empty summary section');
+      ensure(panel.querySelectorAll('section[role="presentation"]').length === 2, 'native sections changed');
+    });
+
+    const longPlan = '这是一个用于验证计划正文折叠显示与长文本排版的段落。'.repeat(30);
+    window.__emit(
+      { type: 'assistant/message', data: { text: '<proposed_plan>\n' + longPlan + '\n</proposed_plan>' } },
+      { sessionId: 'thread-a' }
+    );
+    const rowsA = [
+      { step: 'A-1 梳理现状', status: 'completed' },
+      { step: 'A-2 采集证据并整理', status: 'inProgress' },
+      { step: 'A-3 实现改动', status: 'pending' },
+      { step: 'A-4 验证与报告', status: 'pending' }
+    ];
+    window.__emit(
+      { type: 'turn/plan/updated', data: { plan: { items: rowsA } } },
+      { sessionId: 'thread-a' }
+    );
+
+    check('2. 四条待办放在摘要原生分区下方', function () {
+      ensure(todos().length === 4, 'summary count=' + todos().length);
+      ensure(summary().closest('#summary-sections').lastElementChild === summary(), 'wrong section order');
+      ensure(summary().querySelector('summary').textContent.includes('1/4'), 'missing progress count');
+      ensure(!document.querySelector('.rsp-inline-plan'), 'duplicate composer list');
+    });
+
+    check('2b. 待办箭头默认隐藏，键盘聚焦时显示且进度位置不变', function () {
+      const heading = summary().querySelector('summary');
+      const arrow = heading.querySelector('.rsp-summary-chevron');
+      const count = heading.querySelector('.rsp-summary-count');
+      const position = count.getBoundingClientRect().x;
+      ensure(Number(getComputedStyle(arrow).opacity) === 0, 'chevron is visible at rest');
+      heading.focus();
+      try {
+        ensure(heading.matches(':focus-visible'), 'summary cannot receive keyboard focus');
+        ensure(Number(getComputedStyle(arrow).opacity) > 0, 'chevron is hidden on keyboard focus');
+        ensure(count.getBoundingClientRect().x === position, 'progress count shifted');
+      } finally {
+        heading.blur();
+      }
+      ensure(Number(getComputedStyle(arrow).opacity) === 0, 'chevron did not hide after blur');
+    });
+
+    check('3. 折叠后收到进度更新也不会重新展开', function () {
+      const heading = summary().querySelector('summary');
+      heading.click();
+      ensure(!summary().open, 'did not collapse');
+      emitPlan('thread-a', rowsA.map((row, index) => index === 1 ? { ...row, status: 'completed' } : row));
+      ensure(!summary().open, 'progress update reopened the list');
+      ensure(summary().querySelector('summary') === heading, 'progress update replaced the focused heading');
+      heading.click();
+      ensure(summary().open, 'did not expand');
+      ensure(heading.textContent.includes('2/4'), 'progress count did not update');
+      const box = panel.getBoundingClientRect();
+      ensure(box.right <= innerWidth && panel.scrollWidth <= panel.clientWidth, 'summary overflow');
+    });
+
+    check('4a. 摘要是唯一入口，长计划正文不占待办位置', function () {
+      const slot = document.querySelector('[data-codex-plus-ui-slot="composer.above"]');
+      ensure(!slot.children.length, 'composer mode button is still mounted');
+      ensure(!document.querySelector('.rsp-popover'), 'mode dialog is still mounted');
+      ensure(todos().length === 4 && !summary().textContent.includes(longPlan), 'plan prose rendered as todos');
+    });
+
+    check('4b. 旧受控模式设置不再影响请求，原生计划模式不受影响', function () {
+      window.__ctx.storage.set('thread:thread-a', { mode: 'controlled', optedIn: true });
+      const intercept = window.__ctx.__intercepts['codex/request'];
+      const request = {
+        method: 'turn/start',
+        params: { threadId: 'thread-a', input: [{ type: 'text', text: 'test' }] }
+      };
+      const result = intercept(request, value => value);
+      const context = result.params.additionalContext?.['research-session-modes']?.value;
+      ensure(context?.includes('update_plan'), 'automatic todo guidance was lost');
+      ensure(!context.includes('[Research Session:'), 'old mode still changes the request');
+      const nativePlan = { ...request, params: { ...request.params, collaborationMode: { mode: 'plan' } } };
+      ensure(intercept(nativePlan, value => value) === nativePlan, 'native plan request was modified');
+    });
+
+    check('5. 会话隔离与切换恢复', function () {
+      ensure(marker, 'missing composer marker');
+      ensure(typeof window.__ctx.__scan === 'function', 'onScan not registered');
+      switchTo('thread-b');
+      ensure(!summary(), 'thread-b displays thread-a before receiving a plan');
+      emitPlan('thread-b', [{ step: 'B-1 只属于线程B', status: 'pending' }]);
+      emitPlan('thread-a', rowsA);
+      ensure(todos().length === 1 && todos()[0].textContent.includes('B-'), 'late A update replaced B');
+      switchTo('thread-a');
+      ensure(todos().length === 4 && [...todos()].every(row => row.textContent.includes('A-')), 'A not restored');
+      const rebuilt = panel.querySelector('#summary-sections').cloneNode(true);
+      rebuilt.querySelector('details')?.remove();
+      panel.querySelector('#summary-sections').replaceWith(rebuilt);
+      window.__ctx.__scan();
+      window.__ctx.__scan();
+      ensure(todos().length === 4 && panel.querySelectorAll('details.rsp-summary-todos').length === 1, 'native rebuild lost or duplicated the list');
+    });
+
+    check('5b. 原生会话标识冲突时隐藏待办', function () {
+      const duplicate = marker.cloneNode();
+      marker.after(duplicate);
+      window.__ctx.__scan();
+      ensure(todos().length === 4, 'identical native markers hid the list');
+      duplicate.setAttribute('data-above-composer-conversation-id', 'thread-b');
+      window.__ctx.__scan();
+      ensure(!summary(), 'ambiguous markers displayed another thread');
+      duplicate.remove();
+      window.__ctx.__scan();
+      ensure(todos().length === 4, 'list did not recover after ambiguous marker was removed');
+    });
+
+    switchTo('thread-file');
+    await Promise.resolve();
+    emitPlan('thread-file', [
+      { step: '验证方案 A', status: 'completed' },
+      { step: '核对文档', status: 'inProgress' },
+      { step: '记录编号', status: 'completed' },
+      { step: 'SubTask 2.1: 临时记录', status: 'pending' }
+    ]);
+    check('6. 相似任务独立，完全相同的标题合并', function () {
+      const byText = new Map([...todos()].map(row => [row.querySelector('.rsp-todo-text').textContent, row.dataset.status]));
+      ensure(byText.size === 3, 'displayed ' + byText.size + ' distinct todos');
+      ensure(byText.get('验证方案 A 和方案 B') === 'pending', 'completed a different task');
+      ensure(byText.get('核对文档') === 'inProgress', 'lost native in-progress state');
+    });
+
+    check('6b. 进度和顺序基于主任务，文件子项不会从计划重新出现', function () {
+      const texts = [...todos()].map(row => row.querySelector('.rsp-todo-text').textContent);
+      ensure(texts.join(',') === '核对文档,验证方案 A 和方案 B,验证方案 A', 'visible main tasks: ' + texts.join(','));
+      ensure(summary().querySelector('.rsp-summary-count').textContent === '1/3', 'completed child affected progress');
+      ensure(!summary().querySelector('.rsp-todo-source'), 'redundant per-row source label');
+    });
+
+    check('6c. 窄摘要的字号和对齐匹配原生标题，长任务保留全文', function () {
+      switchTo('thread-narrow');
+      const title = 'LongUnbrokenTaskTitle'.repeat(10);
+      emitPlan('thread-narrow', [{ step: title, status: 'pending' }]);
+      const width = panel.style.width;
+      panel.style.width = '210px';
+      try {
+        const host = panel.querySelector('header');
+        const heading = summary().querySelector('summary');
+        const label = summary().querySelector('.rsp-todo-text');
+        const row = todos()[0];
+        for (const property of ['fontSize', 'fontWeight', 'fontFamily', 'color']) {
+          ensure(getComputedStyle(heading)[property] === getComputedStyle(host)[property], 'heading mismatch: ' + property);
+        }
+        ensure(getComputedStyle(label).fontSize === getComputedStyle(host).fontSize, 'row font size differs');
+        ensure(heading.getBoundingClientRect().height === 28 && row.getBoundingClientRect().height === 28, 'row rhythm differs');
+        ensure(row.getBoundingClientRect().left - host.getBoundingClientRect().left === 20, 'row inset differs');
+        ensure(label.title === title && getComputedStyle(label).textOverflow === 'ellipsis', 'full title or truncation unavailable');
+        ensure(panel.scrollWidth <= panel.clientWidth, 'narrow panel overflow');
+      } finally {
+        panel.style.width = width;
+      }
+    });
+
+    check('7. 宿主脚本无未捕获错误', function () {
+      ensure(window.__hostErrors.length === 0, window.__hostErrors.join(' | '));
+    });
+
+    check('8. 长列表优先显示当前待办，已完成项可展开', function () {
+      switchTo('thread-long');
+      const completed = Array.from({ length: 8 }, (_, i) => ({ step: '已完成 ' + i, status: 'completed' }));
+      const rows = [...completed, { step: '下一项', status: 'pending' }, { step: '当前项', status: 'in_progress' }];
+      emitPlan('thread-long', rows);
+      const shown = () => [...todos()].filter(row => row.checkVisibility()).map(row => row.querySelector('.rsp-todo-text').textContent);
+      const initial = shown();
+      ensure(initial.join(',') === '当前项,下一项', 'visible rows: ' + initial.join(','));
+      ensure(summary().querySelector('summary').textContent.includes('8/10'), 'collapsed rows disappeared from total');
+      const older = summary().querySelector('details');
+      older.querySelector('summary').click();
+      ensure(shown().length === 10, 'completed history is unavailable');
+      emitPlan('thread-long', rows);
+      ensure(shown().length === 10, 'progress refresh collapsed the open completed history');
+    });
+
+    const result = {
+      pass: checks.every(function (item) { return item.ok; }),
+      checks: checks,
+      errors: window.__hostErrors
+    };
+    document.getElementById('result').textContent = JSON.stringify(result, null, 2);
+    document.title = result.pass ? 'PASS' : 'FAIL';
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{
+  "generatedAt": "2026-11-26T12:00:01+08:00",
+  "files": [
+    {
+      "path": "baseline/0.3.16/renderer.js",
+      "version": "0.3.16",
+      "lines": 663,
+      "sha256": "395ad07e5e6107da27a8e1db9fc94cd4688ea7686b4fe851d40f6536684a5683",
+      "source": "C:\\Users\\HUAWEI\\AppData\\Roaming\\Codex++\\user_scripts\\research-session-modes\\renderer.js",
+      "copiedAt": "2026-11-26T12:00:01+08:00"
+    },
+    {
+      "path": "baseline/0.3.16/codexpp.json",
+      "version": "0.3.16",
+      "lines": 15,
+      "sha256": "d77a5a4436409b14ef6e0f992824b87f34845639634e9cbe6b24b5a89b77920e",
+      "source": "C:\\Users\\HUAWEI\\AppData\\Roaming\\Codex++\\user_scripts\\research-session-modes\\codexpp.json",
+      "copiedAt": "2026-11-26T12:00:01+08:00"
+    },
+    {
+      "path": "baseline/0.3.13/renderer.js",
+      "version": "0.3.13",
+      "lines": 637,
+      "sha256": "3890a35a18851f53d156aa865457f63ba67d7cf06885c144b73596b32e271596",
+      "source": "E:\\HuaweiMoveData\\Users\\HUAWEI\\Desktop\\workspace\\电脑配置\\project-043-research-session开源插件\\02-执行\\备份\\20261123__research-session-modes-0.3.13\\renderer.js",
+      "copiedAt": "2026-11-26T12:00:01+08:00"
+    },
+    {
+      "path": "baseline/0.3.14/renderer.js",
+      "version": "0.3.14",
+      "lines": 657,
+      "sha256": "9ff6797866872454de3a9c5a7c1e1fc74bb9f40c7e068ff36e2e47483eafc44e",
+      "source": "E:\\HuaweiMoveData\\Users\\HUAWEI\\Desktop\\workspace\\电脑配置\\project-043-research-session开源插件\\02-执行\\备份\\20261124__research-session-modes-0.3.15前\\renderer.js",
+      "copiedAt": "2026-11-26T12:00:01+08:00"
+    }
+  ]
+}
