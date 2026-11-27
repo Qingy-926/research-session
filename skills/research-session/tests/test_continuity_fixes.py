@@ -407,7 +407,7 @@ def test_original_693_rule_pair_preserves_bounded_read_only_continuation(case):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows legacy path length")
 @pytest.mark.parametrize("changed", [False, True])
-def test_new_terminal_file_supports_paths_over_260_characters(case, changed):
+def test_long_package_name_does_not_break_terminal_evidence(case, changed):
     t, state = case
     pack = t.pack("p" * 130 + ".md")
     if changed:
@@ -416,7 +416,8 @@ def test_new_terminal_file_supports_paths_over_260_characters(case, changed):
     assert run.returncode == (2 if changed else 0), run.stdout
     terminal_path = (result["terminal_response"] if changed else
                      json.loads(Path(result["receipt"]).read_bytes())["terminal_response"]["path"])
-    assert len(terminal_path) > 260
+    assert len(str(pack) + ".response-" + "a" * 64 + ".json") > 260
+    assert len(Path(terminal_path).name) <= 255
     assert json.loads(Path(dispatch.review_ledger._long_path(terminal_path)).read_bytes())["response_received"]
     if changed:
         assert inspect_new_process(t, pack)["send_state"]["state"] == "received_unreconciled"
@@ -455,3 +456,10 @@ def test_original_693_transition_preserves_adverse_verdict_and_request_count(cas
     assert result["disposition"] == ("needs_user_decision" if action == "remediation" else "revise_once")
     assert previous.read_bytes() == before
     assert len(state["calls"]) == 2
+
+
+def test_terminal_artifact_keeps_a_valid_filename_for_long_package_names(tmp_path):
+    pack = tmp_path / ("p" * 250 + ".md")
+    record = Path(dispatch.review_continuity.response_record_path(pack, "a" * 32))
+    assert record.parent == pack.parent
+    assert len(record.name) <= 255

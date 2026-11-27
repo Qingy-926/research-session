@@ -121,7 +121,8 @@ def receipt_action(receipt):
 def response_record_path(pack, guard_id):
     if not isinstance(guard_id, str) or not guard_id:
         raise ValueError("terminal response requires a send guard identity")
-    return str(Path(pack).absolute()) + ".response-" + hashlib.sha256(guard_id.encode()).hexdigest() + ".json"
+    return str(Path(pack).absolute().parent /
+               (".review.response-" + hashlib.sha256(guard_id.encode()).hexdigest() + ".json"))
 
 
 def inspect_send_state(pack, review_id, point):
