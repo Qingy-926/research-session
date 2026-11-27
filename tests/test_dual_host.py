@@ -7,6 +7,7 @@ Offline only: no network, no provider, and nothing is written to ~/.trae-cn,
 import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,11 @@ ROUTE_PATH = re.compile(r"^(?:skills|references)/[A-Za-z0-9._/-]+$")
 def load_script(module_name, filename):
     spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / filename)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(SCRIPTS))
     return module
 
 
