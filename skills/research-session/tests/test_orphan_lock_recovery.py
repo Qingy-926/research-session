@@ -257,6 +257,86 @@ def test_uncertain_failure_requires_terminal_confirmation(case, failure):
     assert summary(case)["unknown_locks"] == []
 
 
+def terminal_case(c, state, text=None, record_id="resp-terminal"):
+    data = c["data"]
+    data.update(failure_kind="response_truncated" if state == "incomplete" else "empty_text",
+                status=200, upstream={"response_id": "resp-terminal", "response_status": state})
+    c["attempt"].write_text(json.dumps(data), encoding="utf-8")
+    rows = ledger.read_entries(c["home"])
+    for row in rows:
+        if row["kind"] == "attempt":
+            row.pop("attempt_sha256", None)
+    c["home"] = str(c["project"].parent.parent / ("terminal-ledger-" + state))
+    ledger.append_entries(c["home"], rows)
+    value = assess(c)
+    terminal = c["project"] / "terminal-response.json"
+    response = {"id": record_id, "status": state, "output": []}
+    if text is not None:
+        response["output_text"] = text
+    if state == "incomplete":
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    terminal.write_text(json.dumps(response), encoding="utf-8")
+    assess(c, outcome="terminated_without_valid_review", basis="Exact terminal response retained",
+           upstream_confirmation={
+               "terminal_state": state, "intent_id": value["target"]["intent_id"],
+               "no_valid_review": True, "request_identity": "resp-terminal",
+               "source_kind": "upstream", "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "record": {"path": str(terminal), "sha256": digest(terminal)},
+           })
+
+
+@pytest.mark.parametrize("state", ["incomplete", "completed"])
+def test_confirmed_terminal_without_review_can_recover(case, state):
+    terminal_case(case, state)
+    before_attempt = case["attempt"].read_bytes()
+    result = recover(case)
+    assert result["applied"] is True
+    assert result["gate_passed"] is False
+    assert case["attempt"].read_bytes() == before_attempt
+    assert summary(case)["unknown_locks"] == []
+
+
+def test_completed_response_with_text_cannot_be_discarded_as_failed_send(case):
+    terminal_case(case, "completed", text="Review text must be preserved and reconciled.")
+    with pytest.raises(ValueError):
+        recover(case)
+    assert case["lock"].exists()
+
+
+@pytest.mark.parametrize("state", ["incomplete", "completed"])
+def test_new_terminal_states_require_the_exact_upstream_response(case, state):
+    terminal_case(case, state, record_id="another-request")
+    with pytest.raises(ValueError):
+        recover(case)
+    assert case["lock"].exists()
+
+
+@pytest.mark.parametrize("envelope", ["json", "sse"])
+@pytest.mark.parametrize("contents", [
+    ["", "Complete review text."],
+    ["First review text.", "Second review text."],
+    ["", ""],
+])
+def test_multiple_completed_choices_cannot_be_recovered_as_empty(case, envelope, contents):
+    terminal_case(case, "completed")
+    terminal = case["project"] / "terminal-response.json"
+    response = {"id": "resp-terminal", "status": "completed", "choices": [
+        {"message": {"content": content}, "finish_reason": "stop"} for content in contents
+    ]}
+    raw = json.dumps(response) if envelope == "json" else (
+        "event: response.completed\ndata: " +
+        json.dumps({"type": "response.completed", "response": response}) + "\n\n")
+    terminal.write_text(raw, encoding="utf-8")
+    value = json.loads(case["evidence"].read_bytes())
+    value["upstream_confirmation"]["record"]["sha256"] = digest(terminal)
+    case["evidence"].write_text(json.dumps(value), encoding="utf-8")
+    before = Path(ledger.ledger_path(case["home"])).read_bytes()
+    with pytest.raises(ValueError):
+        recover(case)
+    assert case["lock"].exists()
+    assert Path(ledger.ledger_path(case["home"])).read_bytes() == before
+
+
 def test_recovery_resumes_after_unlink_before_completion(case):
     original = ledger._append_locked
 

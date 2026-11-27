@@ -1595,7 +1595,8 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
         excluded = {path, record["path"], target["pack"], target["lock"]["path"],
                     *[item["path"] for item in target["attempts"]]}
         if (not isinstance(confirmation, dict)
-                or not local_not_sent and confirmation.get("terminal_state") not in {"rejected", "failed", "cancelled"}
+                or not local_not_sent and confirmation.get("terminal_state") not in {
+                    "rejected", "failed", "cancelled", "incomplete", "completed"}
                 or confirmation.get("intent_id") != target["intent_id"]
                 or not target["intent_id"] and confirmation.get("guard_id") != target["lock"]["guard_id"]
                 or confirmation.get("no_valid_review") is not True
@@ -1606,6 +1607,17 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
                 or _bound_file(confirmation["record"]["path"]) != confirmation["record"]
                 or confirmation["record"]["path"] in excluded):
             raise ValueError("ambiguous failure requires independent request-specific terminal confirmation")
+        if confirmation["terminal_state"] in {"incomplete", "completed"}:
+            from audit_dispatch import extract_text, has_failed_response, upstream_diagnostic
+            with open(confirmation["record"]["path"], "r", encoding="utf-8") as stream:
+                terminal_raw = stream.read()
+            terminal = upstream_diagnostic(terminal_raw)
+            if (terminal.get("response_id") != confirmation["request_identity"]
+                    or terminal.get("response_status") != confirmation["terminal_state"]):
+                raise ValueError("terminal response original does not match this request and state")
+            if confirmation["terminal_state"] == "completed" and (
+                    has_failed_response(terminal_raw) or extract_text(terminal_raw)):
+                raise ValueError("completed response text must be preserved and reconciled, not discarded")
         if _aware_epoch(confirmation["checked_at"]) < request_time:
             raise ValueError("upstream confirmation predates the failed attempt")
     if _aware_epoch(value["reviewed_at"]) < latest:

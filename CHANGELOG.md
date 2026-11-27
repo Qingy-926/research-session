@@ -18,6 +18,22 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.9.2] - local source date: 2026-11-27
+
+### Fixed
+
+- Interrupted response reads retain the received response identity and status,
+  byte count and underlying error type without resending or logging credentials.
+  Empty completed responses also leave a bound failed attempt.
+- Compatibility text responses require a successful finish reason; truncated,
+  filtered and unfinished returns cannot produce review approval.
+- Controlled recovery accepts exact original incomplete responses and completed
+  responses without text. Completed review text must be preserved and reconciled.
+  Recovery still requires independent evidence and grants no retry or approval.
+- Align evidence guidance with the current output cap, one-request transport
+  and task-mode rules. Existing receipts, cumulative history and execution
+  authority remain unchanged. Upstream availability remains unverified.
+
 ## [6.9.1] - local source date: 2026-11-27
 
 ### Fixed

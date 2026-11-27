@@ -77,12 +77,23 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --revoke-send-recovery "<recov
 - 精确绑定项目、对象、复核点、周期、包摘要、锁实例、intent 与全部尝试；有后续 intent、其他对象锁或绑定变化时重核。
 - 确认失败且无有效回执：`decision=recover_failed_send`，`outcome=not_accepted` 或 `terminated_without_valid_review`；结构化 4xx（不含 408/409/499）且有上游 code 可作证据；超时/5xx/截断须取得逐请求 gateway/upstream 终态原件，不能据本地进程死亡推断远端终止。
 - 不确定请求逐个填 `upstream_confirmations`（绑定 intent/guard、response_id、终态、核查时间与 `record{path,sha256}`）；无法取得终态则保持阻断。
+- `incomplete` 可作为已终止但未完成审查的终态；`completed` 仅限原始返回无可提取审查正文。
+  两者的 `record` 须保留原始Responses JSON或SSE，脚本重新核对实际response_id及status。
+  `completed` 含正文时先保全并核对原意见/待发布回执，不能作为失败发送丢弃。摘要、自述或本地退出不能替代原始终态。
 - 认领前崩溃未发送：仅现代 guard、完整历史无对应 intent/attempt/receipt 时，填 `source_kind=local_pre_request,terminal_state=not_sent`，绑定 guard、运行轨迹与 `implementation[{role,path,sha256}]`（dispatcher/ledger，SHA 与 guard 创建时一致）。缺证据不能据“没有 intent”推断未发送；已有 intent 或尝试不能走此入口。
 - 已有有效回执：`decision=reconcile_receipted_send,outcome=receipt_preserved`，重验回执合同、包前后摘要、intent/guard/周期，保留原回执/判词/次数；不能用旧同对象回执关闭新锁，不能把回执损坏归为失败后重发。
 
 独立审核者核对原件、逐请求终态与限制，在单独审核原件留结论；操作者绑定 `review_record{path,sha256}`，如实填 operator/reviewer/reviewed_at/basis/limitations；两个名字不认证身份。证据原件及父路径不得为重解析点，末端不得有硬链接。
 
 应用先追加 `send_lock_prepared`、归档精确锁与包快照，再解除并追加 `send_lock_recovered`；历史 intent/attempt/receipt/判词不改。恢复中断后沿用相同证据重入并重核历史；不因物理锁消失认定完成。撤销只追加记录，不重建物理锁；证据失效则重新阻断。恢复不新增次数、预算、新周期或执行授权，也不自动发起下一次审查。
+
+读取异常/整体截止时间触发时，attempt保留已经收到的response_id、status、接收字节数和异常类型；
+它们用于定位请求，不证明远端终止。明确completed但无文本也保存失败attempt。客户端不能消除上游断流，
+也不自动查询未声明的网关接口；须通过provider的受管入口取得终态原件后再恢复。
+显式兼容的chat-completions文本返回只有 `finish_reason=stop` 才可进入裁决解析；
+只支持一个choice。JSON和SSE均拒绝多choice，不能以第一个choice为空证明没有审查正文。
+`length/content_filter/tool_calls`、缺完成状态和缺终态不能放行。
+读取异常的body partial计入已收正文；原生chunked read1抛出的协议CRLF partial不计入正文。
 
 ### 首审报告的受控格式纠正
 

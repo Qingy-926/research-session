@@ -30,6 +30,7 @@ import datetime
 import hashlib
 import http.client
 import importlib
+import inspect
 import json
 import os
 import re
@@ -329,6 +330,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class ResponseReadError(OSError):
+    """Keep already received response bytes available to the redacting caller."""
+
+    def __init__(self, error_type, partial_response, received_bytes):
+        super().__init__("review response interrupted: %s; upstream status unknown" % error_type)
+        self.error_type = error_type
+        self.partial_response = partial_response
+        self.received_bytes = received_bytes
+
+
+class ResponseDeadlineError(ResponseReadError, TimeoutError):
+    pass
+
+
 def _request_with_deadline(req, timeout, stream, no_redirect=False):
     """One local request with a wall-clock limit; timeout never authorizes a resend."""
     if timeout <= 0:
@@ -336,6 +351,7 @@ def _request_with_deadline(req, timeout, stream, no_redirect=False):
     deadline = time.monotonic() + timeout
     timers = []
     sockets = []
+    chunks = []
 
     def arm_deadline(sock):
         sockets.append(sock)
@@ -389,16 +405,28 @@ def _request_with_deadline(req, timeout, stream, no_redirect=False):
             status = resp.status if hasattr(resp, "status") else resp.code
             content_type = (resp.headers.get("Content-Type", "") if hasattr(resp, "headers") else "")
             sse = stream and "text/event-stream" in content_type.lower()
+
+            def read_body(*, single=False):
+                reader = resp.read1 if single else resp.read
+                try:
+                    return reader(65536) if single else reader()
+                except http.client.IncompleteRead as exc:
+                    # HTTPError delegates read1; classify its native owner, not the wrapper.
+                    owner = getattr(inspect.unwrap(reader), "__self__", None)
+                    framing = single and isinstance(owner, http.client.HTTPResponse) and owner.chunked
+                    if not framing and isinstance(exc.partial, bytes):
+                        chunks.append(exc.partial)
+                    raise
+
             if not hasattr(resp, "read1"):
                 limit_read_timeout()
-                return status, resp.read().decode("utf-8", "replace")
-            chunks = []
+                return status, read_body().decode("utf-8", "replace")
             pending = b""
             while True:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("review request deadline exceeded; upstream status unknown")
                 limit_read_timeout()
-                chunk = resp.read1(65536)
+                chunk = read_body(single=True)
                 if not chunk:
                     break
                 chunks.append(chunk)
@@ -426,9 +454,11 @@ def _request_with_deadline(req, timeout, stream, no_redirect=False):
                 raise TimeoutError("review request deadline exceeded; upstream status unknown")
             return status, b"".join(chunks).decode("utf-8", "replace")
     except Exception as exc:
-        if time.monotonic() >= deadline:
-            raise TimeoutError("review request deadline exceeded; upstream status unknown") from exc
-        raise
+        expired = time.monotonic() >= deadline or isinstance(exc, TimeoutError)
+        error_class = ResponseDeadlineError if expired else ResponseReadError
+        error_type = "TimeoutError" if expired else type(exc).__name__
+        received = b"".join(chunks)
+        raise error_class(error_type, received.decode("utf-8", "replace"), len(received)) from exc
     finally:
         for timer in timers:
             timer.cancel()
@@ -445,7 +475,12 @@ def responses_post(route, token, timeout, prompt, max_output_tokens, stream, rea
     req.add_header("Content-Type", "application/json")
     req.add_header("Accept", "text/event-stream" if stream else "application/json")
     req.add_header("User-Agent", DISPATCH_USER_AGENT)
-    status, raw = _request_with_deadline(req, timeout, stream, no_redirect=True)
+    try:
+        status, raw = _request_with_deadline(req, timeout, stream, no_redirect=True)
+    except ResponseReadError as exc:
+        if token:
+            exc.partial_response = exc.partial_response.replace(token, "[redacted]")
+        raise
     return status, raw.replace(token, "[redacted]") if token else raw
 
 
@@ -491,6 +526,18 @@ def post_with_retry(port, timeout, model, prompt, max_output_tokens, stream, rea
     return http_post_responses(port, timeout, model, prompt, max_output_tokens, stream, reasoning_effort)
 
 
+def _successful_response_payload(response):
+    if (not isinstance(response, dict) or response.get("error")
+            or response.get("type") in {"error", "response.failed", "response.incomplete", "response.cancelled"}):
+        return False
+    if "choices" in response:
+        choices = response["choices"]
+        return (response.get("status") in (None, "completed")
+                and isinstance(choices, list) and len(choices) == 1
+                and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "stop")
+    return response.get("status") == "completed"
+
+
 def has_failed_response(raw):
     """拒绝失败、未完成或缺终态的 SSE，即便已经收到完整裁决文字。"""
     failed_types = {"error", "response.failed", "response.incomplete", "response.cancelled"}
@@ -518,18 +565,15 @@ def has_failed_response(raw):
                     return True
                 if kind == "response.completed":
                     response = event.get("response")
-                    if not isinstance(response, dict) or response.get("status") != "completed" or response.get("error"):
+                    if (not _successful_response_payload(response)
+                            or response.get("status") != "completed"):
                         return True
                     completed = True
     try:
         response = json.loads(raw)
     except (ValueError, TypeError):
         return saw_sse and not completed
-    return isinstance(response, dict) and (
-        response.get("status") not in (None, "completed")
-        or response.get("type") in failed_types
-        or bool(response.get("error"))
-    )
+    return not _successful_response_payload(response)
 
 
 def _text_from_sse(raw):
@@ -1206,7 +1250,8 @@ def upstream_diagnostic(raw):
                     result[key] = value
         elif isinstance(error, str):
             result["message"] = re.sub(r"(?i)Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+", "[REDACTED]", error[:1000])
-    if "data:" in raw and not result.get("reason") and not result.get("message"):
+    if ("data:" in raw and has_failed_response(raw)
+            and not result.get("reason") and not result.get("message")):
         result["reason"] = "stream_failed_or_ended_without_completion"
     return result
 
@@ -1831,6 +1876,7 @@ def _main(offline_transport=None):
             claimed_intent_id = claim["entry"]["intent_id"]
             revision_value = claim["entry"].get("revision", 1)
             intent_recorded = True
+        transport_info = {}
         try:
             REQUEST_STARTED = True
             if unattended:
@@ -1839,17 +1885,23 @@ def _main(offline_transport=None):
                 status, raw = responses_post(binding["route"], provider_api_key(binding["route"]),
                                              args.timeout, prompt, cap, stream, REVIEW_REASONING_EFFORT)
         except Exception as exc:
-            status, raw = None, "transport error: %s" % type(exc).__name__
+            status, raw = None, getattr(exc, "partial_response", "")
+            transport_info = {"error_type": getattr(exc, "error_type", type(exc).__name__),
+                              "received_bytes": getattr(exc, "received_bytes", 0)}
         diagnostic = upstream_diagnostic(raw)
         failure: dict[str, Any] | None = None
         if status is None:
-            failure = {"stage": "transport", "failure_kind": "transport", "error": raw[:400]}
+            failure = {"stage": "transport", "failure_kind": "transport",
+                       "error": "transport error: %s" % transport_info["error_type"], **transport_info}
         elif status != 200:
             failure = {"stage": "upstream", "failure_kind": "http_error", "status": status, "error": "上游 HTTP 请求失败"}
         elif has_failed_response(raw):
             truncated = diagnostic.get("reason") == "max_output_tokens"
             failure = {"stage": "upstream", "failure_kind": "response_truncated" if truncated else "response_incomplete",
                        "error": "上游响应未形成完整裁决；不是科学否决"}
+        elif not extract_text(raw):
+            failure = {"stage": "empty_text", "failure_kind": "empty_text",
+                       "error": "上游返回中没有可提取的文本", "raw_bytes": len(raw.encode("utf-8"))}
         if failure is None:
             break
         failure.update({"ok": False, "upstream": diagnostic, "model": model, "provider": provider,
@@ -1881,21 +1933,6 @@ def _main(offline_transport=None):
         emit({"ok": False, "stage": "upstream", "error": "没有完成的审查响应"}, 2)
 
     text = extract_text(raw)
-    if not text:
-        # head + tail 都要给：SSE 失败常表现为"开头正常、结尾是错误事件"。
-        emit(
-            {
-                "ok": False,
-                "stage": "empty_text",
-                "error": "上游返回中没有可提取的文本",
-                "raw_bytes": len(raw),
-                "upstream": upstream_diagnostic(raw),
-                "model": model,
-                "provider": provider,
-            },
-            2,
-        )
-
     validation_error = None
     try:
         report = parse_review(text, len(items), baseline, binding.get("disputes"), first_review=first_review)

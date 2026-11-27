@@ -1,5 +1,6 @@
 """Published failure -> one format request -> one ordinary bounded recheck."""
 import copy
+import http.client
 import importlib.util
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 import pytest
 
@@ -181,6 +183,72 @@ def test_transport_exception_is_recorded_without_retry(workflow):
     assert review_format.main(w["args"], transport=fail) == 2
     response = json.loads(Path(str(w["receipt"]) + ".format-request.json.response.json").read_bytes())
     assert response["failure_kind"] == "transport" and response["http_status"] is None
+    assert not w["output"].exists()
+
+
+def test_format_transport_failure_keeps_received_response_identity(workflow):
+    partial = ('data: {"type":"response.created","response":'
+               '{"id":"resp-format-partial","status":"in_progress"}}\n\n')
+
+    def fail(*_):
+        error = ConnectionResetError("synthetic broken response")
+        error.partial_response = partial
+        error.received_bytes = len(partial.encode())
+        raise error
+
+    w = workflow
+    assert review_format.main(w["args"], transport=fail) == 2
+    response = json.loads(Path(str(w["receipt"]) + ".format-request.json.response.json").read_bytes())
+    assert response.get("upstream", {}).get("response_id") == "resp-format-partial"
+    assert response.get("received_bytes") == len(partial.encode())
+    assert not w["output"].exists()
+    assert review_format.main(w["args"], transport=lambda *_: pytest.fail("retried")) == 2
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", None, "stop"])
+def test_sse_format_completion_checks_nested_finish_reason(workflow, reason):
+    w = workflow
+    response = {
+        "id": "resp-format-finish", "status": "completed",
+        "choices": [{"message": {"content": json.dumps(w["candidate"])}, "finish_reason": reason}],
+    }
+    raw = ("event: response.completed\ndata: " +
+           json.dumps({"type": "response.completed", "response": response}) + "\n\n")
+    calls = []
+
+    def send(*_):
+        calls.append(1)
+        return 200, raw
+
+    result = review_format.main(w["args"], transport=send)
+    assert result == (0 if reason == "stop" else 2)
+    assert w["output"].exists() is (reason == "stop")
+    assert len(calls) == 1
+    assert review_format.main(w["args"], transport=lambda *_: pytest.fail("retried")) == result
+
+
+@pytest.mark.parametrize("with_prefix", [False, True])
+def test_format_native_transport_partial_is_redacted_and_counted_once(workflow, monkeypatch, with_prefix):
+    from test_stream_failure_evidence import MemoryResponse, event
+    w = workflow
+    body = event("response.created", {
+        "id": "resp-format-body", "status": "in_progress",
+        "error": {"message": "format-private-fixture-token"},
+    })
+    prefix = b": received once\n\n" if with_prefix else b""
+    pieces = [prefix, http.client.IncompleteRead(body)] if prefix else [http.client.IncompleteRead(body)]
+    opener = mock.Mock()
+    opener.open.return_value = MemoryResponse(pieces)
+    monkeypatch.setenv("RESEARCH_SESSION_API_KEY", "format-private-fixture-token")
+    with mock.patch.object(audit.urllib.request, "build_opener", return_value=opener):
+        assert review_format.main(w["args"]) == 2
+    response_path = Path(str(w["receipt"]) + ".format-request.json.response.json")
+    raw = response_path.read_text(encoding="utf-8")
+    assert "format-private-fixture-token" not in raw
+    response = json.loads(raw)
+    assert response["upstream"]["response_id"] == "resp-format-body"
+    assert response["received_bytes"] == len(prefix) + len(body)
+    assert opener.open.call_count == 1
     assert not w["output"].exists()
 
 

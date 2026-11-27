@@ -244,9 +244,12 @@ def main(argv=None, *, transport=None):
             else:
                 status, raw = transport(route, prompt)
         except Exception as exc:
+            partial = getattr(exc, "partial_response", None)
             save(response_path, dict(schema="research-session/format-response/v1",
-                request_sha256=sha(guard_path.read_bytes()), http_status=None, raw_response=None,
-                failure_kind="transport", error_type=type(exc).__name__, gate_passed=False))
+                request_sha256=sha(guard_path.read_bytes()), http_status=None, raw_response=partial,
+                upstream=audit.upstream_diagnostic(partial or ""),
+                received_bytes=getattr(exc, "received_bytes", 0), failure_kind="transport",
+                error_type=getattr(exc, "error_type", type(exc).__name__), gate_passed=False))
             raise ValueError("format request transport outcome unknown; no automatic retry") from exc
         # Save the redacted original and terminal status before attempting JSON parsing.
         save(response_path, dict(schema="research-session/format-response/v1",
