@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a",
+  "current_rules_sha256": "827bcf5e7ec9c42bd954771a79e3080c66804e87ea74ee8f5aa6a7426370c747",
   "compatible_previous": {
+    "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a": "D01-D03 source maintenance: local preflight and dispatch share bounded receipt actions after identity checks, the explicit send timeout reaches atomic version claim, and completed responses retain a non-authorizing local terminal summary before mutable-input checks. Existing evidence, verdicts, report contracts, model/effort, round limits, task budgets, send guards and independent recovery requirements remain in force. Revalidate bound originals; this exact pair does not inherit approval or authorize another request.",
     "3e05e29e9b06ed9b39d326ebd4e6ae0fd2851dfa7e8830667eb12c882820676f": "6.9.3 fixes Windows long-path I/O during recovery archive checks and reads. Stored evidence path identities, hard-link and reparse-point protections, original verdicts, recovery requirements, cumulative history and authorization remain unchanged. Revalidate exact original evidence and current history. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
     "80744732fc4bfec294eec3f33af698d509d99b49dcef448b7c7c95bc1d6ae878": "6.9.2 fixes interrupted-read diagnostics, requires successful terminal status for new responses, and records empty completed failures. Evidence-bound recovery additionally recognizes original incomplete responses and completed responses without text; completed text remains preserved. Existing receipt interpretation, original verdicts, object identity, cumulative requests, authorization, scientific gates and unknown-send protection remain intact. Revalidate exact original evidence and current history. Compatibility never inherits a pass, clears a lock, authorizes a resend or reinterprets a historical upstream outcome.",
     "7c4353894d549cfd4fd0a7c7f9fad0333b5fec256ff15984a16f0a9207b4e4a0": "6.9.1 corrects only the read-only preflight consumer target for remediation to the next round of the same material revision. A saved pass keeps its target, and changed passed evidence requires the next material revision at round one. Runtime version declarations are synchronized. Native receipt interpretation, original evidence and decisions, task authorization, cumulative metering, transport, ledger and scientific execution gates are unchanged. Revalidate exact original evidence and current project coverage; this compatibility grants no pass, send or execution authority.",
@@ -62,6 +63,12 @@
     "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": "6.7.0 candidate preserves immutable v1 receipts and strict binding validation; new offline continuity diagnosis preserves all file changes and authorization gaps. Only verified action pairs may continue; no inherited pass or execution permission."
   },
   "verified_actions": {
+    "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
     "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10": [
       "historical_read",
       "local_preflight",

@@ -52,6 +52,7 @@ rule_sources = importlib.import_module("rule_sources")
 run_manifest = importlib.import_module("run_manifest")
 review_version = importlib.import_module("review_version")
 review_receipt = importlib.import_module("review_receipt")
+review_continuity = importlib.import_module("review_continuity")
 
 DEFAULT_PORT = None
 DEFAULT_TIMEOUT = 1200
@@ -1097,11 +1098,7 @@ def related_receipts(pack_path, binding, checklist_count, *, fixture=False):
 
 
 def first_review_routes(report):
-    routes = {"local": [], "recheck": []}
-    for item in report.get("findings", []):
-        if item["kind"] == "blocking":
-            routes[item["closure"]["mode"]].append(item["id"])
-    return routes
+    return review_continuity.first_review_routes(report)
 
 
 def verify_local_edits(receipt):
@@ -1159,31 +1156,7 @@ def review_result(receipt, path, reused=False):
     passed = decision == "通过"
     completed = decision != "未完成"
     fixture = "unattended" in receipt
-    routes = None
-    if passed:
-        disposition, action = (("fixture_passed", "use_fixture_result_in_offline_run_only") if fixture else
-                               ("approved", "use_current_binding_with_existing_authorization"))
-    elif receipt.get("unattended") and receipt.get("report") is not None:
-        if receipt["round"] >= 3:
-            disposition, action = "unattended_limit", "apply_bounded_repairs_validate_then_continue_independent_work_only"
-        else:
-            disposition, action = "unattended_revise", "verify_bounded_repairs_before_next_preapproved_round"
-    elif receipt.get("binding", {}).get("task_approval") and receipt.get("report") is not None:
-        disposition, action = "task_revise", "repair_verify_progress_then_continue_within_task_budget"
-    elif receipt["round"] >= 2 and receipt.get("report") is not None:
-        disposition, action = "needs_user_decision", "stop_dependent_steps_record_disagreement_no_third_round"
-    elif not completed:
-        disposition, action = "incomplete_stop", "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
-    elif decision == "不通过":
-        disposition, action = "rejected_stop", "record_rejection_and_decide_scope_no_automatic_resubmit"
-    elif receipt.get("binding", {}).get("first_review") and receipt["round"] == 1:
-        routes = first_review_routes(receipt["report"])
-        if routes["recheck"]:
-            disposition, action = "recheck_required", "verify_repairs_then_review_remaining_judgments_and_account_for_every_old_blocker"
-        else:
-            disposition, action = "local_verification_required", "apply_exact_edits_then_verify_locally_no_resubmit"
-    else:
-        disposition, action = "revise_once", "apply_bounded_reviewer_patch_verify_then_at_most_one_incremental_review"
+    action = review_continuity.receipt_action(receipt)
     repairs = [f["id"] for f in (receipt.get("report") or {}).get("findings", [])
                if isinstance(f.get("repair"), dict) and f["repair"].get("status") == "patch_proposed"]
     return {"ok": passed, "review_completed": completed, "gate_passed": passed and not fixture,
@@ -1191,13 +1164,50 @@ def review_result(receipt, path, reused=False):
             "decision": decision, "stage": "done", "round": receipt["round"],
             "cycle": cycle_of(receipt),
             "revision": receipt.get("revision", 1), "context": receipt_context(receipt),
-            "disposition": disposition, "next_action": action,
-            **({"local_verification_ids": routes["local"], "recheck_ids": routes["recheck"]} if routes else {}),
+            **action,
             "proposed_repair_ids": repairs,
             "review_counted": receipt.get("review_counted", receipt.get("report") is not None),
             "receipt": os.path.abspath(path), "reused": reused, "binding": receipt["binding"],
-            **({"receipt_sha256": sha256_hex(open_bytes(path))} if routes and os.path.isfile(path) else {}),
+            **({"receipt_sha256": sha256_hex(open_bytes(path))}
+               if "local_verification_ids" in action and os.path.isfile(path) else {}),
             "error": receipt.get("error")}, (0 if passed else 3 if completed else 2)
+
+
+def save_terminal_response(pack, binding, raw, *, intent_id, guard_id, cycle, revision):
+    """Persist receipt of a full response before checking mutable current inputs."""
+    if not isinstance(intent_id, str) or not intent_id:
+        raise ValueError("terminal response requires the original send intent")
+    path = review_continuity.response_record_path(pack, guard_id)
+    key = sha256_hex(json.dumps([binding["review_id"], binding["point"]], ensure_ascii=False).encode())
+    lock = os.path.join(os.path.dirname(os.path.abspath(pack)), ".review-send-" + key + ".lock")
+    guard = review_ledger._read_json(lock)
+    if (guard.get("guard_id") != guard_id or guard.get("pack_sha256") != binding["pack_sha256"]
+            or guard.get("review_id") != binding["review_id"] or guard.get("point") != binding["point"]
+            or review_ledger.norm_path(guard["pack"]) != review_ledger.norm_path(pack)):
+        raise ValueError("send guard changed before saving the terminal response")
+    diagnostic = upstream_diagnostic(raw)
+    value = dict(schema="research-session/review-response/v1", binding=binding,
+                 intent_id=intent_id, guard_id=guard_id, guard=review_ledger._bound_file(lock),
+                 cycle=cycle, revision=revision, response_received=True,
+                 response_sha256=sha256_hex(raw.encode("utf-8")), response_bytes=len(raw.encode("utf-8")),
+                 upstream={key: diagnostic[key] for key in ("response_id", "response_status")
+                           if key in diagnostic},
+                 gate_passed=False, review_completed=False, review_counted=False,
+                 created_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".review-response-",
+                                         suffix=".pending", dir=os.path.dirname(path), delete=False) as stream:
+            pending = stream.name
+            json.dump(value, stream, ensure_ascii=True, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(review_ledger._long_path(pending), review_ledger._long_path(path))
+    finally:
+        if pending is not None:
+            os.unlink(pending)
+    return review_ledger._bound_file(path)
 
 
 def save_failed_attempt(pack, binding, details, cap):
@@ -1864,7 +1874,8 @@ def _main(offline_transport=None):
                     previous_path=args.previous if not args.new_cycle else None,
                     recovered_previous=recovered_previous is not None,
                     version_review=args.version_review,
-                    **({"task_approval": args.task_approval, "task_timeout": args.timeout,
+                    task_timeout=args.timeout,
+                    **({"task_approval": args.task_approval,
                         "task_round": baseline["round"] + 1 if baseline else 1} if args.task_approval else {}),
                     **({"unattended_round": unattended["round"]} if unattended else {}))
             except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -1932,6 +1943,13 @@ def _main(offline_transport=None):
     else:
         emit({"ok": False, "stage": "upstream", "error": "没有完成的审查响应"}, 2)
 
+    try:
+        terminal_response = save_terminal_response(args.pack, binding, raw,
+            intent_id=claimed_intent_id, guard_id=GUARD_INSTANCE, cycle=cycle_value, revision=revision_value)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        emit({"ok": False, "stage": "response_evidence", "response_received": True,
+              "response_saved": False, "error": str(exc),
+              "next_action": "preserve_send_guard_reconcile_existing_request_no_automatic_resubmit"}, 2)
     text = extract_text(raw)
     validation_error = None
     try:
@@ -1952,7 +1970,9 @@ def _main(offline_transport=None):
         if make_binding(args, model, body_sha, for_send=False) != binding:
             raise ValueError("送审期间输入/规则发生变化")
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "verify_binding", "error": str(exc)}, 2)
+        emit({"ok": False, "stage": "verify_binding", "error": str(exc), "response_received": True,
+              "terminal_response": terminal_response["path"], "response_applies_to_current_inputs": False,
+              "next_action": "reconcile_received_response_no_automatic_resubmit"}, 2)
 
     # ---- 4. 追加（不改正文）----
     ts = now.strftime("%Y-%m-%d %H:%M:%S%z")
@@ -1995,6 +2015,7 @@ def _main(offline_transport=None):
                 "schema": review_version.V2_SCHEMA if "version" in binding else "research-session/review/v1",
                 "intent_id": claimed_intent_id,
                 "guard_id": GUARD_INSTANCE,
+                "terminal_response": terminal_response,
                 "cycle": cycle,
                 "round": (baseline["round"] if baseline else 0) + int(report is not None),
                 "review_counted": report is not None,
@@ -2136,7 +2157,14 @@ def _dispatch_main(*, offline_transport=None):
     try:
         inputs = load_inputs(args.inputs)
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "send_guard", "error": str(exc)}, 2)
+        send_state = {"state": "not_checked"}
+        try:
+            declared = json.loads(open_bytes(args.inputs))
+            if isinstance(declared, dict) and isinstance(declared.get("review_id"), str):
+                send_state = review_continuity.inspect_send_state(args.pack, declared["review_id"], args.point)
+        except (ValueError, OSError, KeyError, TypeError):
+            pass
+        emit({"ok": False, "stage": "send_guard", "error": str(exc), "send_state": send_state}, 2)
     try:
         scope = review_ledger.validate_scope(args.pack, inputs)
         if args.unattended_state or args.unattended_action:
@@ -2164,7 +2192,8 @@ def _dispatch_main(*, offline_transport=None):
     except FileExistsError:
         emit({"ok": False, "stage": "send_guard",
               "error": "同一对象复核正在进行或上次发送状态未知；核查锁和回执，不得自动重发",
-              "guard": lock_path}, 2)
+              "guard": lock_path,
+              "send_state": review_continuity.inspect_send_state(args.pack, review_id, args.point)}, 2)
     except (OSError, ValueError) as exc:
         emit({"ok": False, "stage": "send_guard", "error": str(exc), "guard": lock_path}, 2)
     GUARDED_ID = review_id

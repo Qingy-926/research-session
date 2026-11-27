@@ -1,0 +1,457 @@
+"""User-facing continuity regressions; real CLI paths and an isolated transport."""
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+import test_review_closure as closure
+import test_version_review as versions
+
+sys.path.insert(0, str(closure.ROOT / "scripts"))
+import audit_dispatch as dispatch
+import review_preflight
+import review_version
+
+
+def invoke(fn, args):
+    output = io.StringIO()
+    with mock.patch.object(sys, "argv", ["audit_dispatch.py", *map(str, args)]), \
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = fn()
+        except SystemExit as stopped:
+            code = stopped.code
+    return SimpleNamespace(returncode=code or 0, stdout=output.getvalue(), stderr=""), json.loads(output.getvalue())
+
+
+class OfflineCase(versions.VersionReviewTest):
+    __test__ = False
+
+    def invoke(self, pack, previous=None, inputs=True, extra=()):
+        args = ["--pack", pack, "--point", "1", "--provider-config", json.dumps({
+            "url": "https://offline.invalid/v1/responses",
+            "model": "fixture-review-model", "api_key_env": None,
+        })]
+        if inputs:
+            args += ["--inputs", self.manifest]
+        if previous:
+            args += ["--previous", previous]
+        return invoke(dispatch.main, [*args, *extra])
+
+    def inspect(self, pack, receipt=None, extra=()):
+        args = ["--pack", pack, "--point", "1", "--inputs", self.manifest,
+                "--model", "fixture-review-model", *extra]
+        if receipt:
+            args += ["--receipt", receipt]
+        return invoke(review_preflight.main, args)
+
+
+@pytest.fixture
+def case(monkeypatch):
+    case = OfflineCase()
+    case.setUp()
+    state = {"report": closure.report(), "on_return": None, "calls": []}
+
+    def reply(route, token, timeout, prompt, *args):
+        assert route["url"] == "https://offline.invalid/v1/responses"
+        assert token is None
+        state["calls"].append(timeout)
+        if state["on_return"]:
+            state["on_return"]()
+        return 200, json.dumps({"id": "resp-offline", "status": "completed",
+                                "output_text": json.dumps(state["report"])})
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("network and real history must not be accessed")
+
+    monkeypatch.setattr(dispatch, "responses_post", reply)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(socket, "create_connection", forbidden)
+    monkeypatch.delenv("RESEARCH_SESSION_RUN_MANIFEST_DIR", raising=False)
+    try:
+        yield case, state
+    finally:
+        case.doCleanups()
+
+
+def test_second_round_continuity_requires_user_decision(case):
+    t, state = case
+    state["report"] = closure.report("待整改", blocker=True)
+    run, first = t.invoke(t.pack())
+    assert run.returncode == 3, run.stdout
+    t.source.write_text("threshold = 0.1\n", encoding="utf-8")
+    t.update_manifest()
+    state["report"]["closed_findings"] = [
+        {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
+    pack = t.pack("second.md", "First attempted correction.")
+    run, second = t.invoke(pack, first["receipt"])
+    assert run.returncode == 3, run.stdout
+    run, local = t.inspect(pack, second["receipt"])
+    assert run.returncode == 0, run.stdout
+    assert local["receipt_current"] is True
+    assert local["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
+    assert second["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
+    assert "user_decision" in local["blocked_conditions"]
+    assert local["gate_passed"] is False
+    assert len(state["calls"]) == 2
+
+
+def test_foreign_object_is_explained_before_following_old_verdict(case):
+    t, state = case
+    receipt = t.first_pass()
+    pack = Path(json.loads(receipt.read_bytes())["pack"]["path"])
+    manifest = json.loads(t.manifest.read_bytes())
+    manifest["review_id"] = "different-object"
+    t.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    run, local = t.inspect(pack, receipt)
+    assert run.returncode == 2
+    assert local["receipt_current"] is False
+    assert local["next_action"] == "select_matching_receipt"
+    assert "receipt_identity" in local["blocked_conditions"]
+    assert "review_id" in local["receipt"]["identity_mismatches"]
+    assert len(state["calls"]) == 1
+
+
+def test_unchanged_v2_receipt_is_current_and_has_its_original_action(case):
+    t, state = case
+    previous = t.first_pass()
+    options = t.version_materials(previous)
+    state["report"] = closure.report("待整改", blocker=True)
+    pack = t.pack("version2.md")
+    run, result = t.invoke(pack, previous, extra=options)
+    assert run.returncode == 3, run.stdout
+    run, local = t.inspect(pack, result["receipt"])
+    assert run.returncode == 0, run.stdout
+    assert local["receipt_current"] is True
+    assert local["receipt"]["revision"] == 2
+    assert local["next_action"] == "apply_bounded_reviewer_patch_verify_then_at_most_one_incremental_review"
+    assert len(state["calls"]) == 2
+
+
+def test_draft_directory_is_a_preparation_condition_not_missing_evidence(case):
+    t, state = case
+    draft = t.project / "draft.md"
+    draft.write_text("Working material.", encoding="utf-8")
+    _, local = t.inspect(draft)
+    assert local["next_action"] == "prepare_review_in_authoritative_directory"
+    assert local["files"]["state"] == "unchanged"
+    assert "evidence" not in local["blocked_conditions"]
+    requirement = next(r for r in local["requirements"] if r["condition"] == "review_directory")
+    assert dispatch.review_ledger.norm_path(str(t.directory)) == requirement["canonical"]
+    assert state["calls"] == []
+
+
+def version_window(t, seconds):
+    previous = t.first_pass()
+    options = t.version_materials(previous)
+    moment = dt.datetime.now(dt.timezone.utc)
+    approval = json.loads(t.version_approval.read_bytes())
+    approval["deadline"] = (moment + dt.timedelta(seconds=seconds)).isoformat()
+    t.version_approval.write_text(json.dumps(approval), encoding="utf-8")
+    manifest = json.loads(t.manifest.read_bytes())
+    for row in manifest["files"]:
+        if Path(row["path"]) == t.version_approval:
+            row["sha256"] = versions.digest(t.version_approval)
+    t.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    return previous, options, moment
+
+
+def test_explicit_short_timeout_reaches_atomic_version_claim(case):
+    t, state = case
+    previous, options, _ = version_window(t, 180)
+    pack = t.pack("short-window.md")
+    state["calls"].clear()
+    run, _ = t.invoke(pack, previous, extra=(*options, "--dry-run"))
+    assert run.returncode == 0, run.stdout
+    assert state["calls"] == []
+    run, result = t.invoke(pack, previous, extra=options)
+    assert run.returncode == 0, run.stdout
+    assert result["review_completed"] is True
+    assert state["calls"] == [5]
+    rows = dispatch.review_ledger.read_entries(os.environ["RESEARCH_SESSION_LEDGER_DIR"])
+    assert len([row for row in rows if row["kind"] == "send_intent" and row.get("revision") == 2]) == 1
+
+
+@pytest.mark.parametrize("seconds", [-1, 3])
+def test_expired_or_insufficient_version_window_never_sends(case, seconds):
+    t, state = case
+    previous, options, _ = version_window(t, seconds)
+    state["calls"].clear()
+    run, result = t.invoke(t.pack("invalid-window.md"), previous, extra=options)
+    assert run.returncode == 2
+    assert "window" in result["error"]
+    assert state["calls"] == []
+
+
+def test_version_window_is_rechecked_at_claim_after_preflight(case, monkeypatch):
+    t, state = case
+    previous, options, moment = version_window(t, 180)
+    pack = t.pack("expires-before-claim.md")
+    state["calls"].clear()
+    run, _ = t.invoke(pack, previous, extra=(*options, "--dry-run"))
+    assert run.returncode == 0, run.stdout
+    original_claim = dispatch.review_ledger.claim_send
+
+    class ExpiredClock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (moment + dt.timedelta(seconds=181)).astimezone(tz)
+
+    def late_claim(*args, **kwargs):
+        with mock.patch.object(review_version.dt, "datetime", ExpiredClock):
+            return original_claim(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch.review_ledger, "claim_send", late_claim)
+    run, result = t.invoke(pack, previous, extra=options)
+    assert run.returncode == 2
+    assert result["stage"] == "ledger"
+    assert "window" in result["error"]
+    assert state["calls"] == []
+
+
+def test_read_only_binding_is_independent_of_proposed_send_timeout(case):
+    t, state = case
+    approval = t.approval(deadline=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=300)).isoformat())
+    t.update_manifest(extra=t.approval_files)
+    pack = t.pack()
+    results = []
+    for timeout in (5, 1200):
+        run, local = t.inspect(pack, extra=("--task-approval", approval, "--timeout", str(timeout)))
+        assert run.returncode == 0, run.stdout
+        assert local["authorization"]["state"] == "valid"
+        results.append(local)
+    assert results[0]["binding"] == results[1]["binding"]
+    assert state["calls"] == []
+
+
+def inspect_new_process(t, pack):
+    run = subprocess.run([
+        sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
+        "--pack", str(pack), "--point", "1", "--inputs", str(t.manifest),
+        "--model", "fixture-review-model",
+    ], capture_output=True, text=True, encoding="utf-8", timeout=15)
+    assert run.stdout.startswith("{"), run.stderr
+    return json.loads(run.stdout)
+
+
+@pytest.mark.parametrize("changed", ["source", "pack"])
+def test_completed_reply_survives_input_drift_and_new_process(case, changed):
+    t, state = case
+    pack = t.pack()
+    original_source = versions.digest(t.source)
+    original_pack = versions.digest(pack)
+    target = t.source if changed == "source" else pack
+    state["on_return"] = lambda: target.write_text("Legitimate concurrent edit.\n", encoding="utf-8")
+    run, result = t.invoke(pack)
+    assert run.returncode == 2
+    assert result["stage"] == "verify_binding"
+    assert result.get("response_received") is True
+    terminal = Path(result["terminal_response"])
+    record = json.loads(terminal.read_bytes())
+    assert record["response_sha256"] and record["response_bytes"] > 0
+    assert record["upstream"] == {"response_id": "resp-offline", "response_status": "completed"}
+    assert record["binding"]["pack_sha256"] == original_pack
+    assert record["binding"]["files"][0]["sha256"] == original_source
+    assert record["gate_passed"] is False
+    assert record["intent_id"] and record["guard_id"]
+    assert not list(t.directory.glob("*.review.json"))
+    locks = list(t.directory.glob(".review-send-*.lock"))
+    assert len(locks) == 1
+    before = {str(path): path.read_bytes() for path in (terminal, locks[0], target)}
+    for _ in range(2):
+        local = inspect_new_process(t, pack)
+        assert local["send_state"]["state"] == "received_unreconciled"
+        assert local["send_state"]["current_inputs_match"] is False
+        assert local["send_state"]["changed_inputs"]
+        assert local["next_action"] == "reconcile_received_response_no_automatic_resubmit"
+        assert local["gate_passed"] is False
+        retry, refused = t.invoke(pack)
+        assert retry.returncode == 2 and refused["stage"] == "send_guard"
+        assert refused["send_state"]["state"] == "received_unreconciled"
+    assert {str(path): path.read_bytes() for path in (terminal, locks[0], target)} == before
+    assert state["calls"] == [1200]
+
+
+def test_ordinary_success_keeps_receipt_and_terminal_record_separate(case):
+    t, state = case
+    run, result = t.invoke(t.pack())
+    assert run.returncode == 0, run.stdout
+    receipt = json.loads(Path(result["receipt"]).read_bytes())
+    terminal = json.loads(Path(receipt["terminal_response"]["path"]).read_bytes())
+    assert receipt["terminal_response"]["sha256"] == versions.digest(
+        Path(receipt["terminal_response"]["path"]))
+    assert terminal["response_received"] is True and terminal["gate_passed"] is False
+    assert result["review_completed"] is True and result["gate_passed"] is True
+    assert not list(t.directory.glob(".review-send-*.lock"))
+    assert len(state["calls"]) == 1
+
+
+def test_incomplete_response_remains_unknown_and_cannot_resend(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+
+    def incomplete(*args):
+        state["calls"].append(1)
+        return 200, json.dumps({"id": "resp-in-progress", "status": "in_progress",
+                                "output_text": "unfinished text"})
+
+    monkeypatch.setattr(dispatch, "responses_post", incomplete)
+    run, result = t.invoke(pack)
+    assert run.returncode == 2 and result["gate_passed"] is False
+    assert not list(t.directory.glob("*.response-*.json"))
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["state"] == "unknown"
+    assert local["next_action"] == "reconcile_unknown_send_no_automatic_resubmit"
+    retry, _ = t.invoke(pack)
+    assert retry.returncode == 2
+    assert len(state["calls"]) == 1
+
+
+def test_terminal_record_write_failure_preserves_unknown_guard(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    original_link = os.link
+
+    def denied(source, destination, *args, **kwargs):
+        if ".response-" in str(destination):
+            raise OSError("synthetic terminal storage failure")
+        return original_link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch.os, "link", denied)
+    run, result = t.invoke(pack)
+    assert run.returncode == 2
+    assert result["stage"] == "response_evidence"
+    assert result["response_received"] is True
+    assert result["response_saved"] is False
+    assert "synthetic terminal storage failure" in result["error"]
+    assert len(list(t.directory.glob(".review-send-*.lock"))) == 1
+    assert not list(t.directory.glob("*.review.json"))
+    assert not list(t.directory.glob("*.response-*.json"))
+    assert not list(t.directory.glob("*.pending"))
+    for _ in range(2):
+        local = inspect_new_process(t, pack)
+        assert local["send_state"]["state"] == "unknown"
+        retry, _ = t.invoke(pack)
+        assert retry.returncode == 2
+    assert len(state["calls"]) == 1
+
+
+def test_terminal_record_keeps_only_minimal_response_metadata(case):
+    t, state = case
+    pack = t.pack()
+    state["report"]["summary"] = "Synthetic text includes Bearer credential-that-must-not-be-retained."
+    state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    _, result = t.invoke(pack)
+    assert result.get("terminal_response"), result
+    raw = Path(result["terminal_response"]).read_text(encoding="utf-8")
+    record = json.loads(raw)
+    assert "credential-that-must-not-be-retained" not in raw
+    assert "raw_report" not in record and "raw_response" not in record
+    assert record["upstream"] == {"response_id": "resp-offline", "response_status": "completed"}
+
+
+def test_terminal_record_from_another_guard_is_not_a_received_fact(case):
+    t, state = case
+    pack = t.pack()
+    state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    _, result = t.invoke(pack)
+    assert result.get("terminal_response"), result
+    path = Path(result["terminal_response"])
+    record = json.loads(path.read_bytes())
+    record["guard_id"] = "another-guard"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["state"] == "unverifiable"
+    assert local["gate_passed"] is False
+    assert len(list(t.directory.glob(".review-send-*.lock"))) == 1
+    assert len(state["calls"]) == 1
+
+
+def test_original_693_rule_pair_preserves_bounded_read_only_continuation(case):
+    t, state = case
+    state["report"] = closure.report("待整改", blocker=True)
+    _, first = t.invoke(t.pack())
+    t.source.write_text("threshold = 0.1\n", encoding="utf-8")
+    t.update_manifest()
+    state["report"]["closed_findings"] = [
+        {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
+    pack = t.pack("second.md", "First attempted correction.")
+    _, second = t.invoke(pack, first["receipt"])
+    path = Path(second["receipt"])
+    record = json.loads(path.read_bytes())
+    record["binding"]["rules_sha256"] = "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a"
+    record["binding"]["compatibility_manifest_sha256"] = (
+        "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4")
+    path.write_text(json.dumps(record), encoding="utf-8")
+    before = path.read_bytes()
+    run, local = t.inspect(pack, path)
+    assert run.returncode == 2
+    assert local["rules"]["state"] == "compatible"
+    assert local["receipt_current"] is False
+    assert local["compatible_for_continuation"] is True
+    assert local["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
+    assert local["gate_passed"] is False
+    assert path.read_bytes() == before
+    assert len(state["calls"]) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows legacy path length")
+@pytest.mark.parametrize("changed", [False, True])
+def test_new_terminal_file_supports_paths_over_260_characters(case, changed):
+    t, state = case
+    pack = t.pack("p" * 130 + ".md")
+    if changed:
+        state["on_return"] = lambda: t.source.write_text("Edited input.", encoding="utf-8")
+    run, result = t.invoke(pack)
+    assert run.returncode == (2 if changed else 0), run.stdout
+    terminal_path = (result["terminal_response"] if changed else
+                     json.loads(Path(result["receipt"]).read_bytes())["terminal_response"]["path"])
+    assert len(terminal_path) > 260
+    assert json.loads(Path(dispatch.review_ledger._long_path(terminal_path)).read_bytes())["response_received"]
+    if changed:
+        assert inspect_new_process(t, pack)["send_state"]["state"] == "received_unreconciled"
+    assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("action", ["remediation", "version_review"])
+def test_original_693_transition_preserves_adverse_verdict_and_request_count(case, action):
+    t, state = case
+    if action == "remediation":
+        state["report"] = closure.report("待整改", blocker=True)
+        _, first = t.invoke(t.pack())
+        previous = Path(first["receipt"])
+    else:
+        previous = t.first_pass()
+    baseline = json.loads(previous.read_bytes())
+    baseline["binding"]["rules_sha256"] = "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a"
+    baseline["binding"]["compatibility_manifest_sha256"] = (
+        "aeb36f3f8df9f674887b8ff0e8033a2a056864892272d772225591e41d2c89f4")
+    previous.write_text(json.dumps(baseline), encoding="utf-8")
+    before = previous.read_bytes()
+    t.register_fixture_as_historical()
+    state["report"] = closure.report("待整改", blocker=True)
+    if action == "remediation":
+        t.source.write_text("threshold = 0.1\n", encoding="utf-8")
+        t.update_manifest()
+        state["report"]["closed_findings"] = [
+            {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
+        options = ()
+    else:
+        options = t.version_materials(previous)
+    run, result = t.invoke(t.pack("changed.md", "Changed current material."), previous, extra=options)
+    assert run.returncode == 3, run.stdout
+    assert result["gate_passed"] is False
+    assert result["decision"] == "待整改"
+    assert result["disposition"] == ("needs_user_decision" if action == "remediation" else "revise_once")
+    assert previous.read_bytes() == before
+    assert len(state["calls"]) == 2

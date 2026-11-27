@@ -76,7 +76,112 @@ def compare_file_bindings(current, previous=(), *, renames=()):
                                if r["declared_sha256"] and r["availability"] != "present"]}
 
 
-def derive_next_action(*, rules, files, receipt, authorization, consumer):
+def first_review_routes(report):
+    routes = {"local": [], "recheck": []}
+    for item in report.get("findings", []):
+        if item["kind"] == "blocking":
+            routes[item["closure"]["mode"]].append(item["id"])
+    return routes
+
+
+def receipt_action(receipt):
+    """Interpret one validated receipt without granting authority or reading state."""
+    decision = (receipt.get("report") or {}).get("decision", "未完成")
+    routes = None
+    if decision == "通过":
+        disposition, action = (("fixture_passed", "use_fixture_result_in_offline_run_only")
+                               if "unattended" in receipt else
+                               ("approved", "use_current_binding_with_existing_authorization"))
+    elif receipt.get("unattended") and receipt.get("report") is not None:
+        disposition, action = (
+            ("unattended_limit", "apply_bounded_repairs_validate_then_continue_independent_work_only")
+            if receipt["round"] >= 3 else
+            ("unattended_revise", "verify_bounded_repairs_before_next_preapproved_round"))
+    elif receipt.get("binding", {}).get("task_approval") and receipt.get("report") is not None:
+        disposition, action = "task_revise", "repair_verify_progress_then_continue_within_task_budget"
+    elif receipt["round"] >= 2 and receipt.get("report") is not None:
+        disposition, action = "needs_user_decision", "stop_dependent_steps_record_disagreement_no_third_round"
+    elif decision == "未完成":
+        disposition, action = "incomplete_stop", "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
+    elif decision == "不通过":
+        disposition, action = "rejected_stop", "record_rejection_and_decide_scope_no_automatic_resubmit"
+    elif receipt.get("binding", {}).get("first_review") and receipt["round"] == 1:
+        routes = first_review_routes(receipt["report"])
+        disposition, action = (
+            ("recheck_required", "verify_repairs_then_review_remaining_judgments_and_account_for_every_old_blocker")
+            if routes["recheck"] else
+            ("local_verification_required", "apply_exact_edits_then_verify_locally_no_resubmit"))
+    else:
+        disposition, action = "revise_once", "apply_bounded_reviewer_patch_verify_then_at_most_one_incremental_review"
+    return {"disposition": disposition, "next_action": action,
+            **({"local_verification_ids": routes["local"], "recheck_ids": routes["recheck"]}
+               if routes is not None else {})}
+
+
+def response_record_path(pack, guard_id):
+    if not isinstance(guard_id, str) or not guard_id:
+        raise ValueError("terminal response requires a send guard identity")
+    return str(Path(pack).absolute()) + ".response-" + hashlib.sha256(guard_id.encode()).hexdigest() + ".json"
+
+
+def inspect_send_state(pack, review_id, point):
+    """Read local send evidence; never reconcile history or release a guard."""
+    import review_ledger
+    key = hashlib.sha256(json.dumps([review_id, point], ensure_ascii=False).encode()).hexdigest()
+    lock = Path(pack).resolve().parent / (".review-send-" + key + ".lock")
+    state = {"state": "not_observed", "gate_passed": False,
+             "limitations": "Local evidence only; ledger reconciliation and authorization remain unchecked."}
+    try:
+        if not lock.exists():
+            return state
+        state.update(state="unknown", guard=str(lock),
+                     next_action="reconcile_unknown_send_no_automatic_resubmit")
+        guard_proof = review_ledger._bound_file(str(lock))
+        guard = review_ledger._read_json(str(lock))
+        original_pack = Path(guard["pack"])
+        if (guard["review_id"] != review_id or guard["point"] != point
+                or original_pack.resolve().parent != lock.parent):
+            raise ValueError("send guard belongs to a different package or object")
+        path = response_record_path(original_pack, guard.get("guard_id"))
+        if not os.path.lexists(review_ledger._long_path(path)):
+            return state
+        proof = review_ledger._bound_file(path)
+        record = review_ledger._read_json(path)
+        binding = record["binding"]
+        if (record.get("schema") != "research-session/review-response/v1"
+                or record.get("guard") != guard_proof
+                or record.get("guard_id") != guard["guard_id"]
+                or binding.get("review_id") != review_id or binding.get("point") != point
+                or binding.get("pack_sha256") != guard["pack_sha256"]
+                or record.get("response_received") is not True
+                or any(record.get(field) is not False
+                       for field in ("gate_passed", "review_completed", "review_counted"))
+                or not isinstance(record.get("intent_id"), str) or not record["intent_id"]
+                or not re.fullmatch(r"[a-f0-9]{64}", str(record.get("response_sha256")))
+                or type(record.get("response_bytes")) is not int or record["response_bytes"] <= 0):
+            raise ValueError("terminal response is not bound to this send guard and original inputs")
+        if review_evidence.timestamp(record["created_at"]) < review_evidence.timestamp(guard["created_at"]):
+            raise ValueError("terminal response predates its send guard")
+        changed = []
+        for row in [dict(path=str(original_pack), sha256=binding["pack_sha256"]), *binding["files"]]:
+            try:
+                if hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest() == row["sha256"]:
+                    continue
+                reason = "bytes_changed"
+            except OSError as exc:
+                reason = type(exc).__name__
+            changed.append({"path": row["path"], "reason": reason})
+        state.update(state="received_unreconciled", terminal_response=proof, response_received=True,
+                     upstream=record["upstream"], intent_id=record["intent_id"],
+                     current_inputs_match=not changed, changed_inputs=changed,
+                     next_action="reconcile_received_response_no_automatic_resubmit")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        state.update(state="unverifiable", error=str(exc),
+                     next_action="reconcile_unknown_send_no_automatic_resubmit")
+    return state
+
+
+def derive_next_action(*, rules, files, receipt, authorization, consumer, preparation=None, send_state=None):
     dimensions = dict(rules=rules, files=files, receipt=receipt,
                       authorization=authorization, consumer=consumer)
     requirements = []
@@ -84,6 +189,17 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer):
     def require(key, reason, actions=("send", "execute", "register", "finalize")):
         requirements.append({"condition": key, "reason": reason, "affected_actions": list(actions)})
 
+    if receipt.get("state") == "foreign":
+        require("receipt_identity", receipt["reason"])
+    if preparation and preparation.get("state") == "wrong_directory":
+        require("review_directory", preparation["reason"], ("prepare_review", "send"))
+        requirements[-1].update(canonical=preparation["canonical"], owner="pack_author")
+    continuation = receipt.get("continuation", {})
+    if send_state and send_state.get("state") in {"received_unreconciled", "unknown", "unverifiable"}:
+        require("unreconciled_send", "Preserve this request and guard; reconcile its local evidence before another send.",
+                ("send",))
+    if continuation.get("disposition") in {"needs_user_decision", "rejected_stop"}:
+        require("user_decision", "Preserve the verdict; only independent authorized work can continue.")
     missing = (files.get("missing_inputs") or files.get("scope_error")
                or files.get("state") in {"incomplete", "invalid", "not_checked"})
     if missing or receipt.get("state") in {"invalid", "not_checked"}:
@@ -104,16 +220,24 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer):
     if files.get("state") == "changed":
         require("current_review_binding", "Historical pass does not cover changed material.",
                 ("execute", "register", "finalize"))
-    if any(r["condition"] == "evidence" for r in requirements):
+    if receipt.get("state") == "foreign":
+        action = "select_matching_receipt"
+    elif preparation and preparation.get("state") == "wrong_directory":
+        action = "prepare_review_in_authoritative_directory"
+    elif any(r["condition"] == "evidence" for r in requirements):
         action = "recover_evidence"
     elif rules.get("state") not in {"current", "compatible"}:
         action = "establish_rules_compatibility"
     elif expired:
         action = "renew_task_authorization"
+    elif send_state and send_state.get("state") in {"received_unreconciled", "unknown", "unverifiable"}:
+        action = send_state["next_action"]
     elif receipt.get("state") == "absent":
         action = "prepare_initial_review"
     elif changed_pass:
         action = "prepare_version_review"
+    elif continuation:
+        action = continuation["next_action"]
     elif receipt.get("decision") in {"待整改", "不通过"}:
         action = "prepare_remediation"
     elif receipt.get("decision") == "未完成":
