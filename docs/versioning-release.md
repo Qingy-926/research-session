@@ -1,6 +1,6 @@
 # 版本、发布与回滚
 
-本文件说明 research-session 公共版本的版本号规则、发布流程、回滚方式、契约弃用与同步边界。当前源树为 **6.4.4 本地候选**，以下流程用于准备发布包。
+本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **7.0.0**；本机部署与公开发布分别记录，真实宿主在线调用仍未验证。
 
 ## 1. 语义化版本
 
@@ -56,9 +56,12 @@ Get-FileHash .\dist\research-session-6.3.0.zip -Algorithm SHA256
 
 脚本在写盘前后都会解包到临时目录自检：两份 `plugin.json` 版本一致、技能数为 16、必需路径齐全、无被排除文件、逐文件哈希一致；任一失败即以非零状态退出。发布包包含 `.github/`（issue/PR 模板、CODEOWNERS 与 workflow），便于接收方复现同样的检查。
 
-CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。该 workflow **尚未推送**，在线状态未验证。
+CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。GitHub Actions 状态以对应提交的运行记录为准；本机离线通过不代表在线 CI 已运行。
 
 ## 3. 回滚
+
+- 尚无新版意图、尝试或正式回执时，可恢复按目录层级备份并逐文件核 SHA 的旧源与旧安装；两份同名清单分别恢复。
+- 已有新版记录时，先在隔离项目/台账测试旧客户端的缓存复用、整改、新周期和离线回放等相关入口是否在发送前安全停止。任一入口不能安全拒绝时禁止恢复旧客户端运行，保留新版诊断入口及所有历史。不能只因旧 parser 拒绝 v2 就宣称回退安全。
 
 - 保留上一版本的发布目录与 SHA-256，回滚即切回旧目录或旧标签；不就地改写历史台账、回执或已生成的运行清单。
 - 规则摘要未知时一律拒绝续接；回滚后也必须重新核验原证据，不把旧结论当作当前通过，不重置轮次。

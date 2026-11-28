@@ -2,14 +2,213 @@
 
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). No release artifact has been
-published yet; the entries below describe the source tree only.
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Local deployment,
+offline validation and public publication are separate states. GitHub Releases
+record actual public publication dates; local-only entries label their source
+dates explicitly. Neither local acceptance nor public publication verifies real
+online calls through a host/provider.
 
 ## [Unreleased]
+
+### Changed
+
+- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`，其次 `.trae/specs/*/tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
 
 ### Planned
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
+
+## [7.0.0] - local source date: 2026-11-29
+
+### Changed
+
+- The first formal dispatch binds each project identity to one authoritative
+  ledger for the user account. Existing custom-ledger projects must keep using
+  their original directory. Reconcile existing split history before dispatch.
+- Formal dispatch reserves each package path. Use a new package for a new
+  review round and explicit version authorization for changed, passed material.
+- Dry-run and local closeout results carry `gate_passed=false`. Task termination
+  and superseded approvals are checked against the shared ledger at claim time.
+
+### Fixed
+
+- Publish packages and failed attempts atomically, and recheck lock generations
+  before registering a scan. Independent projects can register while a scan runs.
+- Recheck bound inputs and the original receipt after history scans, including
+  cached result reuse. A claim cancelled before transport leaves task budget
+  available for real requests.
+- Apply one transport deadline from DNS through response body. Report uncertain
+  sends without retrying automatically. Shared intent records account for format
+  corrections and serialize them with substantive review.
+- Use `--finish-review` or `--finish-format` to complete local registration from
+  retained evidence after an interrupted closeout. See the review documentation
+  for the required evidence and the separate path for unknown send outcomes.
+
+## [6.9.4] - local source date: 2026-11-28
+
+### Fixed
+
+- Dispatch and read-only preflight both refer second-round controlled
+  disagreements to the user.
+- Atomic send claims honor the explicit request timeout, including
+  version-only approval.
+- Complete responses are retained before report validation or input drift
+  checks, with credential redaction across SSE events and verified content
+  hashes. Metadata-only records retain their original meaning. Recovery
+  grants no authorization to unlock, resend or execute research.
+
+## [6.9.3] - local source date: 2026-11-27
+
+### Fixed
+
+- Windows recovery archive reads and existence checks now use the same extended
+  paths as archive writes. Evidence path identities, hard-link and reparse-point
+  rejection remain unchanged. Long-path recovery, reentry, interruption resume
+  and revocation have explicit offline regression coverage.
+
+## [6.9.2] - local source date: 2026-11-27
+
+### Fixed
+
+- Interrupted response reads retain the received response identity and status,
+  byte count and underlying error type without resending or logging credentials.
+  Empty completed responses also leave a bound failed attempt.
+- Compatibility text responses require a successful finish reason; truncated,
+  filtered and unfinished returns cannot produce review approval.
+- Controlled recovery accepts exact original incomplete responses and completed
+  responses without text. Completed review text must be preserved and reconciled.
+  Recovery still requires independent evidence and grants no retry or approval.
+- Align evidence guidance with the current output cap, one-request transport
+  and task-mode rules. Existing receipts, cumulative history and execution
+  authority remain unchanged. Upstream availability remains unverified.
+
+## [6.9.1] - local source date: 2026-11-27
+
+### Fixed
+
+- Read-only preflight now checks remediation consumer evidence against the next
+  round of the same material revision. Saved passes retain their original
+  target; a changed passed version still starts the next revision at round one.
+- The correction changes no transport, ledger, authorization, receipt verdict
+  or scientific execution gate. Local deployment is verified separately.
+
+## [6.9.0] - local source date: 2026-11-27
+
+### Added
+
+- Explicit task resumption binds a stopped task's original approval, final
+  adverse receipt and terminal record to a new user-approved task.
+  Review identity, cycles, material revision and cumulative request history
+  remain intact; unchanged deadlines need not be artificially extended.
+
+### Fixed
+
+- Revalidate frozen version permissions at the original initial-review time
+  when a current task approval supplies present authority. Controlled reviews
+  retain their current permission expiry.
+- Keep resumed legacy request budgets cumulative and reject missing or
+  mismatched termination evidence before transport.
+
+Local deployment, host loading and real scientific execution require their own
+acceptance; this source entry does not claim any of them.
+
+## [6.8.1] - 2026-11-26
+
+### Changed
+
+- Clarify that 6.8.0 local deployment and five-entry consistency were accepted on
+  2026-11-26, while real online calls through the host/provider remain unverified.
+- Distinguish public publication dates from local source and deployment dates.
+  No receipt-reader behavior, response contract, authorization or execution gate
+  changes are included in this documentation patch.
+
+## [6.8.0] - local source date: 2026-11-25
+
+Local deployment was accepted on 2026-11-26. This version was not separately
+published as a GitHub Release; its functionality is included in 6.8.1.
+
+### Added
+
+- Standard-library-only `review_receipt.inspect_receipt` for byte-pinned project
+  consumers, sharing the dispatcher's native parser and lossless normalization.
+  It verifies frozen package/raw-report consistency and immediate version-parent
+  hashes without reading declared scientific inputs, sending or writing state.
+- Readable historical unfinished reports remain history. Project consumers retain
+  responsibility for claim coverage, authorization, budgets and execution gates.
+
+### Changed
+
+- Existing dispatcher receipt/contract/parser entry points delegate to the shared
+  implementation; response contracts and signed historical bytes are unchanged.
+- Consumer repairs use the existing authorized material-version review route;
+  no additional package-correction sending protocol is introduced.
+
+## [6.7.0] - 2026-11-24
+
+### Added
+
+- Read-only continuity facts preserve input mismatches, original verdicts, rule compatibility,
+  authorization gaps and optional consumer evidence. Explicit next actions retain old ready/exit/gate meanings.
+- Explicit post-pass version reviews retain object ID and cumulative budget, verify changed
+  content and fresh verification, allocate revisions under the ledger lock and produce v2 receipts.
+- Append-only version permission for existing autonomous and legacy unattended tasks;
+  new initial task approvals can explicitly enable version reviews.
+- Optional project-relative reviews directory with identity/history, ignored-directory and junction guards.
+- Shared scope, stage and report-contract metadata for dispatch, offline replay and consumers.
+
+### Limits
+
+- Local validation and installation grant no experiment or model-request authorization.
+- Project consumers need v2 and version-round compatibility before version submission.
+- Rollback after new history requires isolated old-client refusal checks.
+- Offline tests do not establish improved research judgment or cross-host loading.
+
+## [6.6.0] - 2026-11-24
+
+### Added
+
+- A continuation may omit `max_requests` and `reserved_requests` to continue without
+  a request cap. Existing explicit counts cannot be changed; a capped approval keeps
+  its original allocation. New tasks were already allowed to omit both.
+
+### Fixed
+
+- Ledger scans skip `.pytest_tmp`, `pytest-regression` and `.rs-*` test artifact
+  directories, so synthetic receipts and send locks under test roots no longer block
+  formal preflight. Review scope, receipts, verdicts, send locks and scientific gates
+  are unchanged.
+
+## [6.5.2] - 2026-11-23
+
+### Changed
+
+- Mark the retired unattended entry as legacy-compatible only in current review
+  instructions. No new unattended entry, time-budget input or plan artifact is
+  introduced. Review contracts, receipts, send locks, ledger semantics, request
+  metering, scientific gates and approval scopes are unchanged.
+- Clarify in the task-approval section that `mode: unattended` is only for
+  existing, verified, still-valid legacy approvals; new tasks use `autonomous`.
+
+## [6.5.1] - 2026-11-23
+
+### Changed
+
+- Use plans and to-do items without an unattended workflow or a time budget.
+  Explicit limits in previously approved work still apply.
+
+### Fixed
+
+- Keep independent required actions eligible when another action cannot fit.
+- Use the earlier of plan deadline and approval expiry for the legacy guard.
+
+## [6.5.0] - 2026-11-23
+
+### Changed
+
+- New autonomous and in-session unattended tasks omit HTTP request caps.
+  Existing approvals retain their original allocations.
+- The in-session guard blocks failed actions and their dependents while
+  continuing independent actions that fit the approved budget.
 
 ## [6.4.4] - 2026-11-23
 

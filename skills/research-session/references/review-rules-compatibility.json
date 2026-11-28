@@ -1,6 +1,21 @@
 {
-  "current_rules_sha256": "10a19385ffb384c902d68cb757edb3325ce1a766528fcb85386ac6e21ec9abf2",
+  "current_rules_sha256": "ce9dff9e3dc05df390a7a4589408e87053b8fadd9237e48cc9a5be338046bffc",
   "compatible_previous": {
+    "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62": "Preserve frozen verdicts and evidence. Recheck package identity, current authority, history and response provenance before using a prior receipt. Compatibility does not grant a pass or another send.",
+    "b5f9f727536ce5ec4d4f192c0f38eaa5d628ae3904fdafa1075e2421cf31aa56": "6.9.4 synchronizes version declarations with the verified D01-D03 source. Revalidate original evidence and current authorization. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
+    "d3a96d9cf9ca398ea7b59e6680fb9cf5d4a409f09355352e0377a5dce2dc897b": "D03 redacts credentials across SSE answer deltas before saving the terminal response and redacts the assembled answer before formal publication. Historical artifacts and verdicts remain frozen. Revalidate original evidence and current authorization. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
+    "7c1a5ff3adcf2cbc49e1c4d79eb7a8d0f7cb259f7b82e0faea5e95e608ac366b": "D03 full-answer retention extends the local terminal record with a credential-redacted body and saved-content hashes. Metadata-only v1 records remain metadata-only; missing or corrupt v2 bodies are not reported as available. Original report contracts, verdicts, bindings, budgets and guards are unchanged. Revalidate original evidence; compatibility never grants a pass, unlock, resend or scientific authority.",
+    "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a": "D01-D03 source maintenance: local preflight and dispatch share bounded receipt actions after identity checks, the explicit send timeout reaches atomic version claim, and completed responses retain a non-authorizing local terminal summary before mutable-input checks. Existing evidence, verdicts, report contracts, model/effort, round limits, task budgets, send guards and independent recovery requirements remain in force. Revalidate bound originals; this exact pair does not inherit approval or authorize another request.",
+    "3e05e29e9b06ed9b39d326ebd4e6ae0fd2851dfa7e8830667eb12c882820676f": "6.9.3 fixes Windows long-path I/O during recovery archive checks and reads. Stored evidence path identities, hard-link and reparse-point protections, original verdicts, recovery requirements, cumulative history and authorization remain unchanged. Revalidate exact original evidence and current history. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
+    "80744732fc4bfec294eec3f33af698d509d99b49dcef448b7c7c95bc1d6ae878": "6.9.2 fixes interrupted-read diagnostics, requires successful terminal status for new responses, and records empty completed failures. Evidence-bound recovery additionally recognizes original incomplete responses and completed responses without text; completed text remains preserved. Existing receipt interpretation, original verdicts, object identity, cumulative requests, authorization, scientific gates and unknown-send protection remain intact. Revalidate exact original evidence and current history. Compatibility never inherits a pass, clears a lock, authorizes a resend or reinterprets a historical upstream outcome.",
+    "7c4353894d549cfd4fd0a7c7f9fad0333b5fec256ff15984a16f0a9207b4e4a0": "6.9.1 corrects only the read-only preflight consumer target for remediation to the next round of the same material revision. A saved pass keeps its target, and changed passed evidence requires the next material revision at round one. Runtime version declarations are synchronized. Native receipt interpretation, original evidence and decisions, task authorization, cumulative metering, transport, ledger and scientific execution gates are unchanged. Revalidate exact original evidence and current project coverage; this compatibility grants no pass, send or execution authority.",
+    "d27769b232e2d3f1195ff34d987361c8e98d4877d02517b03ae4044b0b047adb": "The locally tested unpublished preflight fix has the same review semantics as 6.9.1; the release adds synchronized version declarations. Original verdicts, evidence, current authorization and execution gates still require validation. No inherited pass or send permission.",
+    "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10": "6.9.0 adds optional, explicitly authorized resumption of a stopped task, binding its original approval, final adverse receipt and terminal record. Historical approvals remain evidence and current authority comes from the new task. Object, point, cycle, material revision, original verdicts, unknown-send locks and cumulative request metering remain unchanged. Frozen version permissions are verified at their initial review time; current task time, scope, evidence and scientific execution gates remain required. Compatibility never inherits a pass, clears history or authorizes a new request.",
+    "1511296b6c6f2d106960b2cef0012b3892c6876a5821f6bca8f5cf8fd49c09e5": "6.8.1 changes only public release wording, package version declarations and the SKILL.md version/date line. Native receipt interpretation, response contracts, original evidence, verdicts, send locks, authorization windows, budgets and execution gates retain their 6.8.0 semantics. Revalidate original evidence and project claim coverage; compatibility grants no pass, new request or execution authority.",
+    "ad1f501178ca27033cedb87aaf422e490b0e0caa06efb389f4a999c080c07f82": "6.8.0 mechanically extracts the existing native contract, parser and receipt loader into a shared standard-library module, retaining public dispatcher wrappers. The added read-only inspection API validates frozen raw/parsed consistency and never grants execution permission. Existing response contracts, original decisions, evidence, send locks, approval windows and budgets are unchanged. Revalidate original evidence and project-owned claim coverage; compatibility does not inherit a pass or authorize sending.",
+    "5ac1649754d3ea23188edfe5a21313b3f61c5180235127013fe26f6ba813cfd7": "6.5.2 marks the retired unattended entry as legacy-compatible only in current review instructions and limits mode: unattended to existing, verified, still-valid legacy approvals. No new unattended entry, time-budget input or plan artifact is introduced. Review contracts, receipts, send locks, ledger semantics, request metering, scientific gates and approval scopes are unchanged. Revalidate original evidence before bounded continuation.",
+    "7ef26f3ff8ef043856dad5901647fdc1417b9115c44d3d5b176c33b4082df085": "6.5.1 separates plans and to-do lists from the retired unattended entry. Prior approvals retain their original scope, expiry, and explicit request allocations. Reports, scientific gates and unknown-send protections are unchanged. Revalidate original evidence before continuation.",
+    "10a19385ffb384c902d68cb757edb3325ce1a766528fcb85386ac6e21ec9abf2": "6.5.0 accepts new approvals without request count fields and keeps legacy allocations and continuation bindings intact. The in-session guard continues independent actions after a branch fails. Revalidate original evidence, prior decisions and approval scope before continuation. Scientific gates and unknown-send protections still apply.",
     "ece27c4f5df21f10e2cd986954f35f7dcc616eff1c56948faa0df45dedfc26f6": "6.4.4 switches GitHub Actions to Node.js 24. The rules digest changes only because of the SKILL.md version line. Existing receipts, send locks, scientific gates and budgets retain their meaning. Revalidate original evidence before bounded continuation.",
     "217c82ec0306049f139ddbc86c37092808eabcb3ee1020c42c149ca6ae2b10b4": "6.4.3 compares input modification times at the verification record's microsecond precision. Existing receipts, send locks, scientific gates and budgets retain their meaning. Revalidate original evidence before bounded continuation.",
     "bc8113e83bbb0e423124ad947ad0aed30692c633e89f765f3a143c91d0a553d7": "6.4.2 supersedes the local-only 6.4.1 candidate. The digest changes only with the version line and the 6.4.1 fixes (centralized rule binding, canonical path/line-ending digest, Python 3.10 runtime compatibility). Review contracts, original receipts, verdicts and blockers, model/effort, scientific gates, send locks, round limits and cumulative task budgets are unchanged. Revalidate original evidence before bounded continuation.",
@@ -47,6 +62,63 @@
     "f9c2866ffcfa4fe01d0da2ce67499e80708ed84d6d84b1a260349c193c865560": "v4.0.1 复核等待期规则：送审后请求方保持静默，不重复催问/送审/空转；可推进不依赖该门的工作，不把未复核写成通过。复核合同、模型/effort、三个科研门、原判词/阻断和轮次上限不变。",
     "f503fafd9a8a6da2543201e347ec1073528c3a6a19737000772c89651d790768": "5.3.0 adds an explicit separately authorized format-only correction sidecar, preserving all adverse decisions, findings and evidence with type-sensitive comparison. Original round0 receipts remain immutable; correction only supplies an effective round1 baseline for the ordinary bounded round2. Exact provider/model/credential route, xhigh, scientific gates, authorization and budget are unchanged. Shared atomic request claims prohibit duplicate copies, concurrency and automatic retries. No inherited pass or new cycle.",
     "d2033a26e563685d060b699c254ae94e5a13f6e03a49e73ee925f3332064f2a0": "6.0.1 adds explicit independently reviewed native-fixture provenance, append-only correction and revocation. Producer/runtime/original/preserved hashes and send history are rechecked under existing ledger semantics. Review contracts, original verdicts, scientific gates, desktop modes, model/xhigh and ordinary two-round limit are unchanged. 5.3.0 format correction remains single-use and restores only effective round1 for round2. No inherited pass, reset, new send budget or experimental authorization.",
-    "c72880b11aa80879d6061298bd51de15aec19263e7cfda104e7c550b1c577374": "6.1.0 adds optional task-bound continuation with unchanged object ID, point, cycle and cumulative rounds. Controlled reviews retain two rounds. Original reports, recovered-format provenance, scientific gates, explicit provider/xhigh and unknown-send locks remain required. Each continued send needs the existing user task approval, changed evidence, fresh verification and remaining time/request allocation. Compatibility preserves history and does not expand an old approval, inherit a pass or authorize research execution."
+    "c72880b11aa80879d6061298bd51de15aec19263e7cfda104e7c550b1c577374": "6.1.0 adds optional task-bound continuation with unchanged object ID, point, cycle and cumulative rounds. Controlled reviews retain two rounds. Original reports, recovered-format provenance, scientific gates, explicit provider/xhigh and unknown-send locks remain required. Each continued send needs the existing user task approval, changed evidence, fresh verification and remaining time/request allocation. Compatibility preserves history and does not expand an old approval, inherit a pass or authorize research execution.",
+    "909b9fad03fc395d9926421b91b57a32b81465bc9bb0d0339baa15032f56883f": "6.6.0 allows a continuation to omit max_requests and reserved_requests, continuing without a request cap; existing explicit counts cannot be changed. Ledger scans skip .pytest_tmp, pytest-regression and .rs-* test artifact directories. Task scope, windows, closeout, receipts, verdicts, send locks and scientific gates are unchanged. Revalidate original evidence before continuation.",
+    "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": "6.7.0 candidate preserves immutable v1 receipts and strict binding validation; new offline continuity diagnosis preserves all file changes and authorization gaps. Only verified action pairs may continue; no inherited pass or execution permission."
+  },
+  "verified_actions": {
+    "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "b5f9f727536ce5ec4d4f192c0f38eaa5d628ae3904fdafa1075e2421cf31aa56": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "d3a96d9cf9ca398ea7b59e6680fb9cf5d4a409f09355352e0377a5dce2dc897b": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "7c1a5ff3adcf2cbc49e1c4d79eb7a8d0f7cb259f7b82e0faea5e95e608ac366b": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "9eab21bb7ab67a224661153f7128e555e43cace012749d48d4c07df0fe139d10": [
+      "historical_read",
+      "local_preflight",
+      "remediation"
+    ],
+    "1511296b6c6f2d106960b2cef0012b3892c6876a5821f6bca8f5cf8fd49c09e5": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "ad1f501178ca27033cedb87aaf422e490b0e0caa06efb389f4a999c080c07f82": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
+    "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ]
   }
 }

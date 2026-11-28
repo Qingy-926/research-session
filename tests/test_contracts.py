@@ -100,7 +100,9 @@ def test_run_manifest_build_validates_and_round_trips(manifest_module, tmp_path)
 def test_recovery_enums_match_the_scripts_real_output():
     recovery = contract("recovery.v1.json")
     dispatch_text = (SCRIPTS / "audit_dispatch.py").read_text(encoding="utf-8")
-    stages = set(re.findall(r'"stage":\s*"([a-z_]+)"', dispatch_text))
+    # Receipt context stages describe the review, not CLI/error stages.
+    context_stages = set(contract("review-context.v1.json")["review_stages"])
+    stages = set(re.findall(r'"stage":\s*"([a-z_]+)"', dispatch_text)) - context_stages
     assert stages == set(recovery["dispatch_stages"])
     ledger_text = (SCRIPTS / "review_ledger.py").read_text(encoding="utf-8")
     ledger_stages = set(re.findall(r'return\s+\("([a-z_]+)",', ledger_text))
@@ -110,8 +112,10 @@ def test_recovery_enums_match_the_scripts_real_output():
     assert set(recovery["fixture_stages"]) <= stages
     for code in recovery["provider_error_codes"]:
         assert '"%s"' % code in dispatch_text
+    continuity_text = (SCRIPTS / "review_continuity.py").read_text(encoding="utf-8")
     for disposition in recovery["receipt_dispositions"]:
-        assert '"%s"' % disposition in dispatch_text, disposition
+        literal = '"%s"' % disposition
+        assert literal in dispatch_text or literal in continuity_text, disposition
     autonomy_text = (SCRIPTS / "autonomy_run.py").read_text(encoding="utf-8")
     for state in recovery["run_states"] + recovery["action_states"] + [recovery["blocked_state"]]:
         assert '"%s"' % state in autonomy_text, state

@@ -13,3 +13,4 @@ _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
 offline_network_guard = _module.offline_network_guard
+isolate_review_authority = _module.isolate_review_authority

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 STATUSES = ("verified_local", "verified_external", "unverified", "absent")
@@ -256,6 +257,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source")
     mode.add_argument("--verify")
+    mode.add_argument("--prepare-pack", metavar="DRAFT")
     parser.add_argument("--lines", nargs=2, type=int)
     parser.add_argument("--output", help="new UTF-8 source-block file; avoids shell redirection changing bytes")
     parser.add_argument("--input", action="append", default=[])
@@ -263,7 +265,23 @@ def main():
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        if args.source:
+        if args.prepare_pack:
+            if not args.output:
+                raise ValueError("--prepare-pack requires a new --output path")
+            raw = Path(args.prepare_pack).read_bytes()
+            if not raw.decode("utf-8").strip():
+                raise ValueError("review package draft is empty")
+            target = Path(args.output).absolute()
+            fd, pending = tempfile.mkstemp(prefix=".review-pack-", suffix=".pending", dir=target.parent)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.link(pending, target)
+            finally:
+                os.unlink(pending)
+        elif args.source:
             text = render_source(args.source, *(args.lines or (None, None)))
             if args.output:
                 with Path(args.output).open("xb") as fh:

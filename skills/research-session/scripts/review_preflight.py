@@ -12,6 +12,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_dispatch as dispatch
 import run_manifest
+from review_continuity import (
+    compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer, receipt_action,
+    inspect_send_state,
+)
 
 LAST_RESULT: dict = {}
 
@@ -67,11 +71,13 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--receipt")
     parser.add_argument("--model")
     parser.add_argument("--task-approval")
+    parser.add_argument("--version-approval")
+    parser.add_argument("--consumer-check")
     parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_args(argv)
     result = {"schema": "research-session/local-preflight/v1", "local_only": True,
               "ready": False, "review_completed": False, "gate_passed": False,
-              "receipt_current": False, "compatible_for_continuation": False,
+              "receipt_current": False, "compatible_for_continuation": False, "inspection_complete": False,
               "current_route_verified": False, "route_validation": "not_checked",
               "blocked_steps": ["register", "finalize", "automatic_rerun"],
               "available_work": ["inspect_evidence_with_existing_authorization",
@@ -79,18 +85,99 @@ def _main(argv: list[str] | None = None) -> int:
                                  "draft_with_explicit_uncertainty"],
               "limitations": ["No provider, current route, ledger coverage, authorization or review gate is established.",
                               "This inspection does not grant send, registration, finalization or rerun permission."]}
+    dimensions = {"rules": {"state": "not_checked"}, "files": {"state": "not_checked"},
+                  "receipt": {"state": "absent"}, "authorization": {"state": "not_checked"},
+                  "consumer": inspect_consumer(args.consumer_check), "preparation": {"state": "not_checked"}}
+    receipt = None
     try:
         result["runtime"] = runtime_context()
+        dimensions["rules"] = {"state": "current", "current_sha256": result["runtime"]["rules_sha256"]}
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        result["error"] = str(exc)
+        dimensions["rules"] = {"state": "unknown", "reason": str(exc)}
+    try:
+        if args.receipt:
+            _, checks = dispatch.load_checklist(args.point, dispatch.REFERENCE_MD)
+            receipt = dispatch.load_receipt(args.receipt, len(checks))
+            context = dispatch.receipt_context(receipt)
+            dimensions["receipt"] = {
+                "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
+                "round": receipt["round"], "revision": receipt.get("revision", 1),
+                "point": receipt["binding"]["point"],
+                "sha256": hashlib.sha256(Path(args.receipt).read_bytes()).hexdigest(),
+                "report_contract": context["report_contract"],
+                "plugin_version": context["plugin_version"], "stage": context["stage"],
+                "schema": receipt["schema"],
+            }
+            if "runtime" in result:
+                old_rules = receipt["binding"]["rules_sha256"]
+                if old_rules != result["runtime"]["rules_sha256"]:
+                    try:
+                        transition = dispatch.compatible_rules_transition(old_rules, result["runtime"], action="local_preflight")
+                        dimensions["rules"] = {"state": "compatible", **transition}
+                    except (ValueError, KeyError, TypeError) as exc:
+                        dimensions["rules"] = {"state": "unknown", "previous_rules_sha256": old_rules,
+                                               "reason": str(exc)}
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        dimensions["receipt"] = {"state": "invalid", "error": str(exc)}
+    try:
+        candidate = json.loads(Path(args.inputs).read_bytes())
+        rows = [{**row, "path": str((Path(args.inputs).parent / row["path"]).resolve())}
+                for row in candidate["files"]]
+        dimensions["files"] = compare_file_bindings(rows, (receipt or {}).get("binding", {}).get("files", []),
+                                                    renames=candidate.get("renames", []))
+        if receipt:
+            mismatches = [key for key, value in (("review_id", candidate["review_id"]), ("point", args.point))
+                          if value != receipt["binding"].get(key)]
+            if Path(args.pack).resolve() != Path(receipt["pack"]["path"]).resolve():
+                mismatches.append("pack")
+            if mismatches:
+                dimensions["receipt"].update(state="foreign", identity_mismatches=mismatches,
+                    reason="Receipt belongs to another identity: " + ", ".join(mismatches))
+        if args.consumer_check and receipt:
+            decision = (receipt.get("report") or {}).get("decision")
+            next_version = (decision == "通过"
+                            and dimensions["files"]["state"] == "changed")
+            # Remediation consumes the next round; a saved pass keeps its own target.
+            target = {"receipt_schema": "research-session/review/v2" if next_version else receipt["schema"],
+                      "revision": receipt.get("revision", 1) + int(next_version),
+                       "round": 1 if next_version else receipt["round"] + int(decision != "通过")}
+            dimensions["consumer"] = inspect_consumer(args.consumer_check, expected_target=target)
+        root = dispatch.review_ledger.project_root_for_path(args.pack)
+        canonical = dispatch.review_ledger.canonical_reviews(root) if root else None
+        if canonical and dispatch.review_ledger.norm_path(Path(args.pack).parent) != canonical:
+            dimensions["preparation"] = {"state": "wrong_directory", "canonical": canonical,
+                                        "reason": "Prepare the review package in " + canonical}
+        scope = dispatch.review_ledger.validate_scope(args.pack, {"files": rows})
+        dimensions["preparation"] = {"state": "ready", "canonical": scope["canonical"]}
+        dimensions["authorization"] = inspect_authorization(
+            args.task_approval, {"files": rows, "review_id": candidate["review_id"], "point": args.point},
+            scope, version_approval=args.version_approval, previous=receipt, previous_path=args.receipt)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        dimensions["files"].update(error=str(exc))
+        if dimensions["files"]["state"] == "not_checked":
+            dimensions["files"]["state"] = "invalid"
+        elif "scope" not in locals() and dimensions["preparation"]["state"] != "wrong_directory":
+            dimensions["files"]["scope_error"] = str(exc)
+    try:
+        if "runtime" not in result:
+            raise ValueError("loaded runtime integrity is unknown")
         args.reference = dispatch.REFERENCE_MD
         args.transport = "responses"
         args.local_only = True
         model = args.model or dispatch.POINT_MODEL[args.point]
         _, items = dispatch.load_checklist(args.point, args.reference)
         if args.receipt:
-            receipt = dispatch.load_receipt(args.receipt, len(items))
+            if receipt is None or dimensions["receipt"]["state"] == "foreign":
+                raise ValueError(dimensions["receipt"].get("reason", "receipt could not be inspected"))
             if receipt.get("unattended"):
                 raise ValueError("offline fixture receipts are not eligible for ordinary review continuity")
-            binding = dispatch.make_binding(args, model, receipt["binding"]["pack_sha256"])
+            if receipt["schema"] == dispatch.review_version.V2_SCHEMA:
+                args.previous = receipt["previous"]
+                args.version_review = receipt["round"] == 1
+                args.version_approval = receipt["binding"]["version"]["authorization"].get("path")
+                args.consumer_check = args.consumer_check or receipt["binding"]["consumer_check"]["path"]
+            binding = dispatch.make_binding(args, model, receipt["binding"]["pack_sha256"], for_send=False)
             if "route" in receipt["binding"]:
                 route = receipt["binding"]["route"]
                 legacy = (isinstance(route, dict)
@@ -124,14 +211,26 @@ def _main(argv: list[str] | None = None) -> int:
                 result["compatible_for_continuation"] = same_evidence
             if not result["receipt_current"]:
                 result["error"] = "receipt is historical for this binding; no inherited approval or automatic resend"
+            if result["receipt_current"] or result["compatible_for_continuation"]:
+                dimensions["receipt"]["continuation"] = receipt_action(receipt)
         else:
             data = Path(args.pack).read_bytes()
             if not data.strip():
                 raise ValueError("review pack is empty")
-            result["binding"] = dispatch.make_binding(args, model, hashlib.sha256(data).hexdigest())
+            result["binding"] = dispatch.make_binding(args, model, hashlib.sha256(data).hexdigest(), for_send=False)
             result["ready"] = True
     except (ValueError, OSError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
+    result["send_state"] = (inspect_send_state(args.pack, candidate["review_id"], args.point)
+                            if "candidate" in locals() and isinstance(candidate, dict)
+                            and isinstance(candidate.get("review_id"), str) else {"state": "not_checked"})
+    diagnostic = derive_next_action(**dimensions, send_state=result["send_state"])
+    result.update({key: value for key, value in diagnostic.items()
+                   if key not in {"ready", "blocked_steps"}})
+    result["blocked_conditions"] = diagnostic["blocked_steps"]
+    if "unreconciled_send" in result["blocked_conditions"]:
+        result["ready"] = False
+    result["inspection_complete"] = "runtime" in result and dimensions["files"]["state"] != "not_checked"
     LAST_RESULT.update(result)
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result["ready"] else 2

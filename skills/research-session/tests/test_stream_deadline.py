@@ -96,6 +96,27 @@ class StreamDeadlineTest(unittest.TestCase):
             self.send(0.5)
         self.assertLess(time.monotonic() - start, 1.2)
 
+    def test_slow_dns_returns_at_deadline_without_sending_later(self):
+        getaddrinfo = dispatch.socket.getaddrinfo
+        entered = threading.Event()
+        resume = threading.Event()
+        before = StreamHandler.requests
+
+        def resolve(*args, **kwargs):
+            entered.set()
+            resume.wait(2)
+            return getaddrinfo(*args, **kwargs)
+
+        with patch.object(dispatch.socket, "getaddrinfo", resolve):
+            try:
+                start = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    self.send(0.2)
+                self.assertTrue(entered.is_set())
+                self.assertLess(time.monotonic() - start, 0.8)
+            finally:
+                resume.set()
+        self.assertEqual(before, StreamHandler.requests)
 
     def test_responses_transport_does_not_follow_redirect_to_another_service(self):
         class Target(http.server.BaseHTTPRequestHandler):
@@ -145,6 +166,53 @@ class StreamDeadlineTest(unittest.TestCase):
                  'wire_model': 'fixture', 'transport': 'responses', 'provider': 'fixture', 'api_key_env': None}
         with self.assertRaises(TimeoutError):
             dispatch.responses_post(route, 'test-token', 0.5, 'fixture', 100, True, 'xhigh')
+
+    def test_slow_dns_leaves_only_the_remaining_time_for_tls_handshake(self):
+        import socket
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(2)
+            port = listener.getsockname()[1]
+            connected, stop = threading.Event(), threading.Event()
+
+            def stall_tls():
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(2)
+                    if connection.recv(4096):
+                        connected.set()
+                    stop.wait(2)
+
+            worker = threading.Thread(target=stall_tls)
+            worker.start()
+            choose = dispatch.socket.getaddrinfo
+            observed = []
+            wrap = ssl.SSLContext.wrap_socket
+
+            def slow_dns(*args, **kwargs):
+                time.sleep(0.25)
+                return choose(*args, **kwargs)
+
+            def record_tls(context, sock, **kwargs):
+                observed.append(sock.gettimeout())
+                return wrap(context, sock, **kwargs)
+
+            route = {"url": f"https://127.0.0.1:{port}/responses", "wire_model": "fixture"}
+            try:
+                with (patch.object(dispatch.socket, "getaddrinfo", slow_dns),
+                      patch.object(ssl.SSLContext, "wrap_socket", record_tls)):
+                    start = time.monotonic()
+                    with self.assertRaises(TimeoutError):
+                        dispatch.responses_post(route, None, 0.75, "fixture", 100, True)
+                    self.assertLess(time.monotonic() - start, 1.2)
+                self.assertTrue(connected.wait(1))
+                self.assertEqual(len(observed), 1)
+                self.assertLess(observed[0], 0.55)
+            finally:
+                stop.set()
+                worker.join(3)
 
     def test_https_handler_bounds_header_and_body_waits(self):
         route = {'url': 'https://127.0.0.1:%d/responses' % self.server.server_port,

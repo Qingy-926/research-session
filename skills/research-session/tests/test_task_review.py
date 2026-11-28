@@ -48,24 +48,26 @@ class TaskReviewTest(unittest.TestCase):
         self.approval_files = [path, source]
         return path
 
-    def progress(self, index):
-        self.source.write_text("threshold = %d\n" % index, encoding="utf-8")
+    def progress(self, index, *, evidence=None):
+        target = evidence or self.source
+        target.write_text("threshold = %d\n" % index, encoding="utf-8")
         self.check_serial = getattr(self, "check_serial", 0) + 1
         verification = self.project / ("check-%d-%d.json" % (index, self.check_serial))
         run = subprocess.run([
             sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
-            "--verify", str(verification), "--input", str(self.source), "--cwd", str(self.project),
+            "--verify", str(verification), "--input", str(target), "--cwd", str(self.project),
             "--", sys.executable, "-c",
             "from pathlib import Path; assert Path(%r).read_text().strip() == %r"
-            % (str(self.source), "threshold = %d" % index),
+            % (str(target), "threshold = %d" % index),
         ], capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         result = json.loads(run.stdout)
-        self.update_manifest(extra=[*self.approval_files, verification, result["log"]])
+        self.update_manifest(extra=[*self.approval_files, verification, result["log"],
+                                    *([evidence] if evidence else [])])
         data = json.loads(self.manifest.read_text())
         data["verifications"] = [str(verification)]
         data["remediation_progress"] = [
-            {"finding_id": "B1", "path": str(self.source), "verification": str(verification)}
+            {"finding_id": "B1", "path": str(target), "verification": str(verification)}
         ]
         self.manifest.write_text(json.dumps(data), encoding="utf-8")
 
@@ -150,28 +152,37 @@ class TaskReviewTest(unittest.TestCase):
                     self.doCleanups()
                     self.setUp()
                 approval = self.approval(mode)
+                task = json.loads(approval.read_text(encoding="utf-8"))
+                task.pop("max_requests")
+                task.pop("reserved_requests")
+                approval.write_text(json.dumps(task), encoding="utf-8")
                 self.update_manifest(extra=self.approval_files)
                 options = ("--task-approval", str(approval), "--timeout", "5")
                 self.adverse()
                 run, first = self.invoke(self.pack(), extra=options)
                 self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
                 self.assertEqual(first["disposition"], "task_revise")
-                self.progress(1)
-                self.adverse(previous=True)
-                run, second = self.invoke(self.pack("second.md"), first["receipt"], extra=options)
-                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-                self.assertEqual(second["round"], 2)
-                self.progress(2)
+                previous = first["receipt"]
+                for round_number in range(2, 7):
+                    self.progress(round_number)
+                    self.adverse(previous=True)
+                    run, result = self.invoke(self.pack(f"round-{round_number}.md"),
+                                              previous, extra=options)
+                    self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                    self.assertEqual(result["round"], round_number)
+                    self.assertEqual(result["disposition"], "task_revise")
+                    previous = result["receipt"]
+                self.progress(7)
                 closure.Proxy.response = closure.report()
                 closure.Proxy.response["closed_findings"] = [
                     {"id": "B1", "status": "已解决", "evidence": "The current threshold and independent checks are explicit."}
                 ]
-                run, third = self.invoke(self.pack("third.md"), second["receipt"], extra=options)
+                run, final = self.invoke(self.pack("round-7.md"), previous, extra=options)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(third["round"], 3)
-                self.assertEqual(third["binding"]["review_id"], self.review_id)
-                self.assertEqual(third["cycle"], 1)
-                self.assertEqual(len(closure.Proxy.requests), 3)
+                self.assertEqual(final["round"], 7)
+                self.assertEqual(final["binding"]["review_id"], self.review_id)
+                self.assertEqual(final["cycle"], 1)
+                self.assertEqual(len(closure.Proxy.requests), 7)
 
     def test_task_rejects_no_progress_and_expired_or_wrong_project_approval(self):
         approval = self.approval()
@@ -255,6 +266,33 @@ class TaskReviewTest(unittest.TestCase):
         self.assertIn("task request budget exhausted", stopped["error"])
         self.assertEqual(len(closure.Proxy.requests), 4)
 
+    def test_continuation_may_omit_request_budget(self):
+        approval = self.approval(max_requests=1)
+        self.update_manifest(extra=self.approval_files)
+        self.adverse()
+        run, first = self.invoke(self.pack(), extra=("--task-approval", str(approval), "--timeout", "5"))
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(len(closure.Proxy.requests), 1)
+        old = json.loads(approval.read_bytes())
+        now = dt.datetime.now(dt.timezone.utc)
+        decision = self.project / "uncapped.md"
+        decision.write_text("Approved: continue without a request cap.", encoding="utf-8")
+        renewed = self.project / "uncapped.json"
+        new = {key: value for key, value in old.items() if key not in ("max_requests", "reserved_requests")}
+        new.update(deadline=(now + dt.timedelta(hours=2)).isoformat(),
+                   approval_source={"path": str(decision), "sha256": hashlib.sha256(decision.read_bytes()).hexdigest()},
+                   continuation={"previous": {"path": str(approval), "sha256": hashlib.sha256(approval.read_bytes()).hexdigest()},
+                                 "effective_at": now.isoformat()})
+        renewed.write_text(json.dumps(new), encoding="utf-8")
+        self.approval_files.extend([renewed, decision])
+        self.progress(1)
+        self.adverse(previous=True)
+        run, second = self.invoke(self.pack("uncapped-round.md"), first["receipt"],
+                                  extra=("--task-approval", str(renewed), "--timeout", "5"))
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(second["round"], 2)
+        self.assertEqual(len(closure.Proxy.requests), 2)
+
     def test_renewal_after_expiry_checks_receipts_in_their_own_windows(self):
         sys.path.insert(0, str(closure.ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(closure.ROOT / "scripts"))
@@ -333,6 +371,16 @@ class TaskReviewTest(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("repeats", stopped["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
+        renamed = self.project / "repackaged-evidence.txt"
+        self.progress(1, evidence=renamed)
+        run, stopped = self.invoke(self.pack("repackaged.md"), third["receipt"], extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertEqual(len(closure.Proxy.requests), before)
+        self.progress(3, evidence=self.project / "new-evidence.txt")
+        run, fourth = self.invoke(self.pack("new-evidence.md"), third["receipt"], extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(fourth["round"], 4)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
 
     def test_task_request_allocation_is_atomic_across_review_objects(self):
         approval = self.approval(max_requests=1, review_ids=[self.review_id, "second-object"])
@@ -354,6 +402,34 @@ class TaskReviewTest(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             runs = list(executor.map(send, zip(packs, [self.manifest, other_manifest])))
         self.assertEqual(sum(run.returncode == 0 for run in runs), 1, [r.stdout + r.stderr for r in runs])
+        self.assertEqual(len(closure.Proxy.requests), 1)
+
+    def test_cancelled_claim_does_not_spend_task_request_budget(self):
+        sys.path.insert(0, str(closure.ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(closure.ROOT / "scripts"))
+        import audit_dispatch
+
+        approval = self.approval(max_requests=1)
+        self.update_manifest(extra=self.approval_files)
+        pack = self.pack()
+        original = pack.read_bytes()
+        claim_send = audit_dispatch.review_ledger.claim_send
+
+        def claim_then_change(*args, **kwargs):
+            result = claim_send(*args, **kwargs)
+            if result["claimed"]:
+                pack.write_bytes(original + b"\nConcurrent edit.\n")
+            return result
+
+        with patch.object(audit_dispatch.review_ledger, "claim_send", side_effect=claim_then_change):
+            code, stopped = self.invoke_with_clock(
+                pack, approval, [dt.datetime.now(dt.timezone.utc)], dt.datetime.now(dt.timezone.utc))
+        self.assertEqual((code, stopped["stage"]), (2, "verify_binding"), stopped)
+        self.assertEqual(len(closure.Proxy.requests), 0)
+        pack.write_bytes(original)
+        run, result = self.invoke(pack, extra=("--task-approval", str(approval), "--timeout", "5"))
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertTrue(result["gate_passed"])
         self.assertEqual(len(closure.Proxy.requests), 1)
 
     def test_task_budget_uses_the_approved_request_count(self):
@@ -385,8 +461,52 @@ class TaskReviewTest(unittest.TestCase):
             self.assertIn("task request budget exhausted", stopped["error"])
             self.assertEqual(limit, len(closure.Proxy.requests))
 
+    def test_competing_continuations_cannot_split_authority_across_objects(self):
+        approval = self.approval(review_ids=[self.review_id, "second-object", "third-object"])
+        original = json.loads(approval.read_bytes())
+        now = dt.datetime.now(dt.timezone.utc)
+        inputs = []
+        successors = []
+        for index, review_id in enumerate(original["review_ids"][:2]):
+            decision = self.project / ("continue-%d.md" % index)
+            decision.write_text("Fixture approval %d" % index, encoding="utf-8")
+            successor = self.project / ("continue-%d.json" % index)
+            successor.write_text(json.dumps(dict(original,
+                deadline=(now + dt.timedelta(hours=2)).isoformat(),
+                approval_source={"path": str(decision), "sha256": hashlib.sha256(decision.read_bytes()).hexdigest()},
+                continuation={"effective_at": now.isoformat(),
+                              "previous": {"path": str(approval), "sha256": hashlib.sha256(approval.read_bytes()).hexdigest()}}
+            )), encoding="utf-8")
+            self.update_manifest(extra=[*self.approval_files, successor, decision])
+            manifest = self.directory / ("continue-%d.inputs.json" % index)
+            manifest.write_text(json.dumps(dict(json.loads(self.manifest.read_bytes()), review_id=review_id)),
+                                encoding="utf-8")
+            inputs.append(manifest)
+            successors.append(successor)
+
+        def send(index):
+            return subprocess.run([
+                sys.executable, "-B", str(closure.SCRIPT), "--pack", str(self.pack("claim-%d.md" % index)),
+                "--point", "1", "--inputs", str(inputs[index]), "--port", str(self.server.server_port),
+                "--no-stream", "--task-approval", str(successors[index]), "--timeout", "5",
+            ], capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            runs = list(executor.map(send, range(2)))
+        self.assertEqual(sorted(run.returncode for run in runs), [0, 2], [r.stdout for r in runs])
+        self.update_manifest(extra=self.approval_files)
+        self.manifest.write_text(json.dumps(dict(json.loads(self.manifest.read_bytes()), review_id="third-object")),
+                                 encoding="utf-8")
+        run, refused = self.invoke(self.pack("stale.md"), extra=("--task-approval", str(approval), "--timeout", "5"))
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertRegex(refused["error"], "stale or conflicts|without a bound continuation")
+        self.assertEqual(len(closure.Proxy.requests), 1)
+
     def test_task_unknown_send_never_retries_on_another_package(self):
         approval = self.approval()
+        task = json.loads(approval.read_text(encoding="utf-8"))
+        del task["max_requests"], task["reserved_requests"]
+        approval.write_text(json.dumps(task), encoding="utf-8")
         self.update_manifest(extra=self.approval_files)
         options = ("--task-approval", str(approval), "--timeout", "5")
         closure.Proxy.response_status = "incomplete"
@@ -423,6 +543,7 @@ class TaskReviewTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         path = self.directory / "first.md.review.json"
         original = json.loads(path.read_text(encoding="utf-8"))
+        original.pop("terminal_response", None)
         original.update(round=0, review_counted=False, report=None,
                         error="裁决合同未通过: repair补丁缺少patch/test_case")
         original["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"

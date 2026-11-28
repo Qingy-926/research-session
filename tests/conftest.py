@@ -16,6 +16,13 @@ ALLOW_LIVE_ENV = "RESEARCH_SESSION_ALLOW_LIVE"
 LOOPBACK_NAMES = {"localhost"}
 
 
+@pytest.fixture(autouse=True)
+def isolate_review_authority(monkeypatch, tmp_path):
+    profile = str(tmp_path / "profile")
+    monkeypatch.setenv("HOME", profile)
+    monkeypatch.setenv("USERPROFILE", profile)
+
+
 def _is_local(address):
     """Return True for loopback, localhost and non-IP (AF_UNIX) addresses."""
     if not isinstance(address, tuple) or not address:

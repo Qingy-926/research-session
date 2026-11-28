@@ -13,7 +13,7 @@
 
 脚本命令先按 [调用入口](plugin-invocation.md#independent-review-entry-and-read-only-continuity-check) 设置 `RS_SKILL_ROOT` 为本会话实际加载的技能根；不凭同名跨副本调用。
 
-自主推进和无人值守使用[任务内连续整改](independent-review.md#任务内连续整改)的 `--task-approval`，保持同一 ID 与累计轮次，不要求新周期。下文新周期模板仅适用于开发者受控模式；报告合同与三个必查点共用。
+自主推进，以及持有经核验仍有效的旧无人值守批准的兼容复核，使用[任务内连续整改](independent-review.md#任务内连续整改)的 `--task-approval`，保持同一 ID 与累计轮次，不要求新周期。下文新周期模板仅适用于开发者受控模式；报告合同与三个必查点共用。
 
 ## 一、各复核点必查项
 
@@ -144,6 +144,8 @@ python "$RS_SKILL_ROOT/scripts/review_format.py" \
 
 正式调用仅移除 `--dry-run`；仍固定 `xhigh`、cap ≤32768 和一次 HTTP。不发整包，只传已保存报告与合同。原判词必须为待整改/不通过/未完成；只修 coverage 状态/关联与无损 locator，不能删改问题、理由、原证、修复、缺证或数值。原件、规则未知、输入漂移、未闭合发送、缺终态、非 JSON 或纠正不合格均停止；marker 保留，不换文件或新周期重发。旁证仍不是正式通过；新增量包用 `--corrected-previous`，原 round0 不改，内存基线 effective round1。详见[独立复核](independent-review.md#首审报告的受控格式纠正)。
 
+原复核指定 `--ledger-dir` 时，格式纠正及收尾沿用同一目录。若已保存完整响应，但旁证发布或台账登记中断，使用相同原回执、摘要和输出路径运行 `review_format.py --finish-format`，可补完本地收尾。缺少完整响应时保留认领，停止重试。
+
 **人工兜底**（脚本 exit 2 且用户要求时）：
 
 > 请读取文件 `<绝对路径>\01-资料\reviews\<文件名>.md`，按本复核点和上述 JSON 合同审查；不要修改科研原件。
@@ -189,7 +191,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
 
 第二轮 `closed_findings` 必须覆盖上一轮全部 `blocking` ID，每项有 `id/status/evidence`，`status` 只用已解决/未解决；未解决仍列为阻断。新增阻断须指出新证据或与修改的关联，不能借复核扩展目标。
 
-开发者受控模式仅主审一轮、整改复核一轮；第二轮仍未关闭则 README 留清分歧，返回 `needs_user_decision`。自主/无人值守带 `--task-approval` 沿原 ID 累计整改复核，不另问新周期；有效非通过返回 `task_revise`，每次先核真实进展与预算。任何模式都不以未通过伪装放行。可继续的普通修复与被阻断的科研动作分开；用户选择停止、缩小主张或变更方案时分别记录。同一对象/点的包与回执放在项目权威 `01-资料/reviews`；不得移走证据、换包名或换 `review_id` 重置次数。台账按项目身份拦截备份目录、搬迁回执和同号项目副本；历史记录只用 `--ledger-backfill` 只读登记，不迁移、不改写旧回执。
+开发者受控模式仅主审一轮、整改复核一轮；第二轮仍未关闭则 README 留清分歧，返回 `needs_user_decision`。自主推进（含经核验仍有效的旧无人值守批准）带 `--task-approval` 沿原 ID 累计整改复核，不另问新周期；有效非通过返回 `task_revise`，每次先核真实进展与预算。任何模式都不以未通过伪装放行。可继续的普通修复与被阻断的科研动作分开；用户选择停止、缩小主张或变更方案时分别记录。同一对象/点的包与回执放在项目权威 `01-资料/reviews`；不得移走证据、换包名或换 `review_id` 重置次数。台账按项目身份拦截备份目录、搬迁回执和同号项目副本；历史记录只用 `--ledger-backfill` 只读登记，不迁移、不改写旧回执。
 
 ### 用户决定的新周期（显式入口）
 

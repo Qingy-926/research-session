@@ -6,13 +6,83 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_ledger as ledger
+
+
+def test_slow_project_discovery_does_not_hold_user_ledger_lock(tmp_path, monkeypatch):
+    home = str(tmp_path / "ledger")
+    project = tmp_path / "project-991"
+    other = tmp_path / "project-992"
+    scope = {"project_id": "first", "project_root": str(project),
+             "canonical": str(project / "01-资料" / "reviews")}
+    for root in (project, other):
+        root.mkdir()
+    scanning, resume = threading.Event(), threading.Event()
+    scan = ledger.scan_project
+
+    def slow_scan(root, *args):
+        if ledger.norm_path(root) == ledger.norm_path(project):
+            scanning.set()
+            assert resume.wait(10)
+        return scan(root, *args)
+
+    monkeypatch.setattr(ledger, "scan_project", slow_scan)
+    binding = {"review_id": "first", "point": 1, "pack_sha256": "a" * 64}
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        claiming = threads.submit(ledger.claim_send, home, scope, binding, project / "pack.md", 1)
+        try:
+            assert scanning.wait(5)
+            registering = threads.submit(ledger.append_entries, home, [entry("coverage", other)])
+            assert registering.result(timeout=2)
+        finally:
+            resume.set()
+        assert claiming.result(timeout=5)["claimed"]
+
+
+def test_backfill_does_not_register_a_guard_released_after_scan(tmp_path, monkeypatch):
+    project = tmp_path / "project-991"
+    directory = project / "01-资料" / "reviews"
+    directory.mkdir(parents=True)
+    pack = directory / "fixture.md"
+    pack.write_text("fixture", encoding="utf-8")
+    project_id = ledger.project_identity(project)
+    scope = {"project_root": str(project), "project_id": project_id,
+             "canonical": str(directory)}
+    ledger_home = str(tmp_path / "ledger")
+    guard_path = str(directory / ".review-send-fixture.lock")
+    guard = ledger.create_send_guard(ledger_home, scope, guard_path, {
+        "pack": str(pack), "pid": os.getpid(), "review_id": "fixture-review", "point": 1})
+    original_scan = ledger.scan_project
+    scanned, resume = threading.Event(), threading.Event()
+
+    def pause_after_scan(*args, **kwargs):
+        result = original_scan(*args, **kwargs)
+        assert any(row["kind"] == "lock" for row in result[0])
+        scanned.set()
+        assert resume.wait(5)
+        return result
+
+    monkeypatch.setattr(ledger, "scan_project", pause_after_scan)
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        backfill = threads.submit(ledger.backfill, str(project), ledger_home)
+        try:
+            assert scanned.wait(5)
+            ledger.release_send_guard(ledger_home, guard_path, guard["guard_id"])
+        finally:
+            resume.set()
+        backfill.result(timeout=5)
+    summary = ledger.summarize(ledger.read_entries(ledger_home), project_id,
+                               "fixture-review", 1, str(directory))
+    assert ledger.blocking_reason(summary) is None
 
 
 def entry(kind, root, review_id="fixture-review", point=1, **extra):
@@ -29,6 +99,105 @@ def entry(kind, root, review_id="fixture-review", point=1, **extra):
 
 
 class ProjectIdentityTest(unittest.TestCase):
+    def test_changed_marker_identity_cannot_start_a_fresh_ledger_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            project = root / "project-991"
+            (project / "01-资料/reviews").mkdir(parents=True)
+            source = project / "source.txt"
+            source.write_text("fixture")
+            before = ledger.validate_scope(project / "01-资料/reviews/first.md",
+                                           {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            home = str(root / "ledger")
+            ledger.preflight(home, before, "object", 1)
+            (project / ".review-project.json").write_text(json.dumps({"project_id": "new/identity"}))
+            after = ledger.validate_scope(project / "01-资料/reviews/next.md",
+                                          {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            with self.assertRaisesRegex(ValueError, "migration"):
+                ledger.preflight(home, after, "object", 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction behavior")
+    def test_reviews_directory_cannot_escape_through_windows_junction(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            project = root / "project-991"
+            project.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            linked = project / "linked"
+            command = subprocess.run(["cmd", "/c", "mklink", "/J", str(linked), str(outside)],
+                                     capture_output=True, text=True)
+            self.assertEqual(command.returncode, 0, command.stdout + command.stderr)
+            (project / ".review-project.json").write_text(
+                json.dumps({"project_id": "study", "reviews_dir": "linked/reviews"}))
+            with self.assertRaises(ValueError):
+                ledger.canonical_reviews(str(project))
+
+    def test_custom_reviews_directory_keeps_marker_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            (project / ".review-project.json").write_text(
+                json.dumps({"project_id": "TEAM/STUDY", "reviews_dir": "evidence/review"}),
+                encoding="utf-8")
+            canonical = project / "evidence" / "review"
+            canonical.mkdir(parents=True)
+            source = project / "source.py"
+            source.write_text("value = 1\n", encoding="utf-8")
+
+            scope = ledger.validate_scope(canonical / "pack.md",
+                                          {"files": [{"path": str(source), "sha256": "a" * 64}]})
+
+            self.assertEqual(scope["project_id"], "team/study")
+            self.assertEqual(scope["canonical"], ledger.norm_path(canonical))
+
+    def test_custom_reviews_directory_at_arbitrary_depth_has_complete_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            (project / ".review-project.json").write_text(json.dumps(
+                {"project_id": "team/study", "reviews_dir": "evidence/archive/current/reviews"}))
+            canonical = project / "evidence/archive/current/reviews"
+            canonical.mkdir(parents=True)
+            source = project / "source.py"
+            source.write_text("value = 1\n")
+            scope = ledger.validate_scope(canonical / "pack.md",
+                {"files": [{"path": str(source), "sha256": "a" * 64}]})
+            summary = ledger.preflight(str(pathlib.Path(td) / "ledger"), scope, "object", 1)
+            self.assertIsNone(ledger.blocking_reason(summary))
+            self.assertTrue(summary["coverage_review_complete"])
+
+    def test_changing_authority_directory_requires_explicit_migration(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "example-study"
+            project.mkdir()
+            marker = project / ".review-project.json"
+            marker.write_text(json.dumps({"project_id": "team/study"}))
+            source = project / "source.py"
+            source.write_text("value = 1\n")
+            binding = {"files": [{"path": str(source), "sha256": "a" * 64}]}
+            home = str(pathlib.Path(td) / "ledger")
+            before = ledger.validate_scope(project / "01-资料/reviews/first.md", binding)
+            ledger.preflight(home, before, "object", 1)
+            marker.write_text(json.dumps({"project_id": "team/study", "reviews_dir": "evidence/reviews"}))
+            after = ledger.validate_scope(project / "evidence/reviews/next.md", binding)
+            with self.assertRaisesRegex(ValueError, "migration"):
+                ledger.preflight(home, after, "object", 1)
+
+    def test_custom_reviews_directory_rejects_escaping_or_ignored_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = pathlib.Path(td) / "project-991"
+            project.mkdir()
+            marker = project / ".review-project.json"
+            for relative in ("../outside", ".pytest_tmp/reviews", ".rs-private/reviews",
+                             "pytest-regression/reviews", ".git/reviews",
+                             "node_modules/reviews", "__pycache__/reviews", ".venv/reviews"):
+                with self.subTest(relative=relative):
+                    marker.write_text(json.dumps({"project_id": "test/study",
+                                                   "reviews_dir": relative}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        ledger.canonical_reviews(str(project))
+
     def test_number_is_stable_across_copy_suffix(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td) / "科研"
@@ -213,6 +382,17 @@ class LedgerHistoryTest(unittest.TestCase):
                                           str(self.canonical))
         self.assertFalse(coverage["complete"])
         self.assertFalse(coverage["review_complete"])
+
+    def test_test_artifact_directories_are_excluded_from_scan(self):
+        for name in (".pytest_tmp", "pytest-regression", ".rs-fixture"):
+            folder = self.project / name / "01-资料" / "reviews"
+            folder.mkdir(parents=True)
+            (folder / "fixture.review.json").write_text("{}", encoding="utf-8")
+        records, coverage = ledger.scan_project(
+            str(self.project), ledger.project_identity(self.project), str(self.canonical))
+        self.assertEqual([row for row in records if row.get("kind") == "receipt"], [])
+        self.assertTrue(coverage["complete"])
+        self.assertTrue(coverage["review_complete"])
 
     def test_non_review_scan_failure_is_recorded_and_blocked(self):
         blocked = self.project / "04-验证" / "artifact"

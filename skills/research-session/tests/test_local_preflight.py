@@ -210,6 +210,62 @@ def test_unknown_old_rules_cannot_be_whitelisted_by_version_name(fixture):
     assert result["receipt_current"] is False
 
 
+@pytest.mark.parametrize(
+    "decision,changed,target,want",
+    [
+        ("待整改", False, ("research-session/review/v1", 1, 2), "incompatible"),
+        ("未完成", True, ("research-session/review/v1", 1, 2), "incompatible"),
+        ("未完成", False, ("research-session/review/v1", 1, 1), "not_checked"),
+        ("未完成", False, ("research-session/review/v2", 2, 2), "not_checked"),
+        ("通过", False, ("research-session/review/v1", 1, 1), "incompatible"),
+        ("通过", True, ("research-session/review/v2", 2, 1), "incompatible"),
+    ],
+)
+def test_consumer_target_distinguishes_remediation_version_and_saved_receipt(
+    fixture, decision, changed, target, want
+):
+    receipt = json.loads(fixture["receipt"].read_bytes())
+    receipt["report"]["decision"] = decision
+    if decision != "通过":
+        receipt["report"]["findings"] = [{
+            "id": "B1", "kind": "blocking", "location": "fixture::source",
+            "evidence": "Static fixture: a required source field is absent.",
+            "impact": "Cannot verify the declared source.",
+            "change": "Supply the field before another review.",
+            "acceptance": "The field is shown in the bound pack.",
+        }]
+    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    if changed:
+        fixture["source"].write_text('{"metric":0.2}\n', encoding="utf-8")
+    check = fixture["root"] / "consumer-check.json"
+    check.write_text(json.dumps({
+        "schema": "research-session/consumer-check/v1",
+        "compatible": False, "basis": "static_counterexample",
+        "reason": "The fixture consumer rejects this target for an independent reason.",
+        "target": dict(zip(("receipt_schema", "revision", "round"), target)),
+        "evidence": [{
+            "path": str(fixture["source"]),
+            "sha256": hashlib.sha256(fixture["source"].read_bytes()).hexdigest(),
+        }],
+    }), encoding="utf-8")
+    command = [
+        sys.executable, "-B", str(SCRIPT), "--pack", str(fixture["pack"]),
+        "--point", "2", "--inputs", str(fixture["inputs"]),
+        "--receipt", str(fixture["receipt"]), "--consumer-check", str(check),
+    ]
+    run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+    result = json.loads(run.stdout)
+    assert result["receipt"]["state"] == "valid", result
+    assert result["consumer"]["state"] == want, result["consumer"]
+    if want == "incompatible":
+        assert result["consumer"]["target"] == dict(zip(("receipt_schema", "revision", "round"), target))
+        assert "error" not in result["consumer"]
+    else:
+        assert "different receipt revision or round" in result["consumer"]["error"]
+    assert result["gate_passed"] is False
+    assert result["review_completed"] is False
+
+
 def test_exact_known_rules_transition_is_not_inherited_approval(fixture):
     receipt = json.loads(fixture["receipt"].read_bytes())
     manifest = json.loads((ROOT / "references/review-rules-compatibility.json").read_bytes())

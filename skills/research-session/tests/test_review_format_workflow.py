@@ -1,5 +1,6 @@
 """Published failure -> one format request -> one ordinary bounded recheck."""
 import copy
+import http.client
 import importlib.util
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 import pytest
 
@@ -184,6 +186,72 @@ def test_transport_exception_is_recorded_without_retry(workflow):
     assert not w["output"].exists()
 
 
+def test_format_transport_failure_keeps_received_response_identity(workflow):
+    partial = ('data: {"type":"response.created","response":'
+               '{"id":"resp-format-partial","status":"in_progress"}}\n\n')
+
+    def fail(*_):
+        error = ConnectionResetError("synthetic broken response")
+        error.partial_response = partial
+        error.received_bytes = len(partial.encode())
+        raise error
+
+    w = workflow
+    assert review_format.main(w["args"], transport=fail) == 2
+    response = json.loads(Path(str(w["receipt"]) + ".format-request.json.response.json").read_bytes())
+    assert response.get("upstream", {}).get("response_id") == "resp-format-partial"
+    assert response.get("received_bytes") == len(partial.encode())
+    assert not w["output"].exists()
+    assert review_format.main(w["args"], transport=lambda *_: pytest.fail("retried")) == 2
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", None, "stop"])
+def test_sse_format_completion_checks_nested_finish_reason(workflow, reason):
+    w = workflow
+    response = {
+        "id": "resp-format-finish", "status": "completed",
+        "choices": [{"message": {"content": json.dumps(w["candidate"])}, "finish_reason": reason}],
+    }
+    raw = ("event: response.completed\ndata: " +
+           json.dumps({"type": "response.completed", "response": response}) + "\n\n")
+    calls = []
+
+    def send(*_):
+        calls.append(1)
+        return 200, raw
+
+    result = review_format.main(w["args"], transport=send)
+    assert result == (0 if reason == "stop" else 2)
+    assert w["output"].exists() is (reason == "stop")
+    assert len(calls) == 1
+    assert review_format.main(w["args"], transport=lambda *_: pytest.fail("retried")) == result
+
+
+@pytest.mark.parametrize("with_prefix", [False, True])
+def test_format_native_transport_partial_is_redacted_and_counted_once(workflow, monkeypatch, with_prefix):
+    from test_stream_failure_evidence import MemoryResponse, event
+    w = workflow
+    body = event("response.created", {
+        "id": "resp-format-body", "status": "in_progress",
+        "error": {"message": "format-private-fixture-token"},
+    })
+    prefix = b": received once\n\n" if with_prefix else b""
+    pieces = [prefix, http.client.IncompleteRead(body)] if prefix else [http.client.IncompleteRead(body)]
+    opener = mock.Mock()
+    opener.open.return_value = MemoryResponse(pieces)
+    monkeypatch.setenv("RESEARCH_SESSION_API_KEY", "format-private-fixture-token")
+    with mock.patch.object(audit.urllib.request, "build_opener", return_value=opener):
+        assert review_format.main(w["args"]) == 2
+    response_path = Path(str(w["receipt"]) + ".format-request.json.response.json")
+    raw = response_path.read_text(encoding="utf-8")
+    assert "format-private-fixture-token" not in raw
+    response = json.loads(raw)
+    assert response["upstream"]["response_id"] == "resp-format-body"
+    assert response["received_bytes"] == len(prefix) + len(body)
+    assert opener.open.call_count == 1
+    assert not w["output"].exists()
+
+
 @pytest.mark.parametrize("status", [None, "in_progress", "failed", "incomplete"])
 def test_absent_or_unsuccessful_terminal_never_creates_correction(workflow, status):
     w = workflow
@@ -239,6 +307,64 @@ def test_unresolved_regular_send_blocks_format_request(workflow):
     entry = ledger.send_intent(scope, receipt["binding"], receipt["pack"]["path"], 1)
     ledger.append_entries(None, [entry])
     assert review_format.main(w["args"], transport=lambda *_: pytest.fail("pending regular send")) == 2
+
+
+@pytest.mark.parametrize("interruption", ["publish", "register"])
+def test_format_closeout_reuses_saved_response_and_resolves_intent(workflow, monkeypatch, interruption):
+    w = workflow
+    if interruption == "publish":
+        original_save = review_format.save
+
+        def fail_save(path, value):
+            if Path(path) == w["output"]:
+                raise OSError("fixture output write failed")
+            return original_save(path, value)
+
+        target, attribute, failure = review_format, "save", fail_save
+    else:
+        original_append = audit.review_ledger._append_locked
+
+        def fail_append(home, path, values):
+            if any(row["kind"] == "resolution" for row in values):
+                raise OSError("fixture ledger write failed")
+            return original_append(home, path, values)
+
+        target, attribute, failure = audit.review_ledger, "_append_locked", fail_append
+    with monkeypatch.context() as faults:
+        faults.setattr(target, attribute, failure)
+        assert correction(w) == 2
+    args = [*w["args"], "--finish-format"]
+    no_send = lambda *_: pytest.fail("local closeout retried provider")
+    assert review_format.main(args, transport=no_send) == 0
+    assert review_format.main(args, transport=no_send) == 0
+    receipt = json.loads(w["receipt"].read_bytes())
+    assert review_format.history(receipt, w["receipt"], audit, read_only=True)
+    ledger = audit.review_ledger.read_entries()
+    [intent] = [row for row in ledger if row.get("request_type") == "format_correction"]
+    [resolution] = [row for row in ledger if row.get("resolves") == intent["entry_id"]]
+    assert resolution["resolution_type"] == "format_correction_published"
+
+
+def test_pending_format_request_blocks_regular_claim_and_consumes_budget(workflow, monkeypatch):
+    w = workflow
+    ledger = audit.review_ledger
+    import review_task
+    receipt = json.loads(w["receipt"].read_bytes())
+    binding = receipt["binding"]
+    scope = ledger.validate_scope(receipt["pack"]["path"], binding)
+    start = review_task.timestamp(receipt["created_at"])
+
+    def send(route, prompt):
+        next_pack = w["reviews"] / "next.md"
+        next_pack.write_text("Parallel review pack")
+        claim = ledger.claim_send(None, scope, binding, next_pack, 1, True, str(w["receipt"]), True)
+        assert not claim["claimed"]
+        assert "未完成的发送意图" in claim["reason"][1]
+        return transport(w["candidate"])(route, prompt)
+
+    assert review_format.main(w["args"], transport=send) == 0
+    entries = ledger.read_entries()
+    assert review_task.request_count(entries, scope, start) == 2
 
 
 def test_dynamic_dispatch_import_can_recover(workflow):

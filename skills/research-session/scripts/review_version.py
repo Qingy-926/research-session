@@ -1,0 +1,270 @@
+"""Evidence and authorization for explicitly requested post-pass version reviews."""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import json
+import os
+from pathlib import Path
+
+import review_evidence as evidence
+import review_task
+
+V2_SCHEMA = "research-session/review/v2"
+
+
+def revision(receipt):
+    value = receipt.get("revision", 1)
+    if type(value) is not int or value < 1:
+        raise ValueError("invalid material revision")
+    if receipt.get("schema") == V2_SCHEMA:
+        if value < 2:
+            raise ValueError("v2 version receipt requires revision >= 2")
+    elif value != 1:
+        raise ValueError("v1 historical receipts always have revision 1")
+    return value
+
+
+def file_map(binding):
+    return {evidence.identity(row["path"]): row for row in binding["files"]}
+
+
+def validate_consumer(path, binding, target):
+    from review_continuity import inspect_consumer
+    if not path:
+        raise ValueError("version sends require verified consumer compatibility via --consumer-check")
+    files = file_map(binding)
+    raw = evidence.bound_file(path, files)
+    checked = inspect_consumer(path, expected_target=target)
+    if checked["state"] != "compatible":
+        raise ValueError("consumer compatibility is not established: " +
+                         checked.get("error", checked.get("reason", "unchecked")))
+    record = json.loads(raw)
+    for row in [*record["evidence"], record["verification"]]:
+        evidence.bound_file(row["path"], files, row["sha256"])
+    return {"path": os.path.realpath(path), "sha256": evidence.sha(raw), "target": target}
+
+
+def validate_authorization(path, previous_path, previous, binding, scope, timeout, *, for_send=True,
+                           historical_receipt=None):
+    files = file_map(binding)
+    if previous["binding"].get("task_approval") and not binding.get("task_approval"):
+        raise ValueError("task-bound version reviews must retain the current task approval and cumulative budget")
+    chain = review_task.approval_chain(binding["task_approval"]["path"], binding["files"]) if binding.get("task_approval") else {}
+    if not chain:
+        historical_receipt = None
+    if chain:
+        current_task = chain[review_task.identity(binding["task_approval"]["path"])][0]
+        if current_task.get("allow_version_rechecks") is True and not path:
+            return {"kind": "initial_task_permission",
+                    "task_approval": binding["task_approval"],
+                    "previous_sha256": evidence.sha(Path(previous_path).read_bytes())}
+    if not path:
+        raise ValueError("version review authorization is required")
+    raw = evidence.bound_file(path, files)
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get("schema") != "research-session/version-approval/v1"
+            or data.get("revoked") is not False or data.get("project_id") != scope["project_id"]
+            or data.get("review_id") != binding["review_id"] or type(data.get("point")) is not int
+            or data["point"] != binding["point"]):
+        raise ValueError("version authorization is revoked or covers another project/object/point")
+    predecessor = data["previous"]
+    if evidence.identity(predecessor["path"]) != evidence.identity(previous_path):
+        raise ValueError("version authorization binds another previous receipt")
+    old_raw = evidence.bound_file(previous_path, files, predecessor["sha256"])
+    source = data["approval_source"]
+    if evidence.identity(source["path"]) in {evidence.identity(path), evidence.identity(previous_path)}:
+        raise ValueError("version approval source must be a separate user decision")
+    if not evidence.bound_file(source["path"], files, source["sha256"]).strip():
+        raise ValueError("empty version approval source")
+    effective, deadline = evidence.timestamp(data["effective_at"]), evidence.timestamp(data["deadline"])
+    now = dt.datetime.now(dt.timezone.utc)
+    if historical_receipt is not None:
+        # A frozen version permission proves its initial review, not current task authority.
+        original = historical_receipt
+        while original["round"] > 1:
+            baseline = json.loads(evidence.bound_file(original["previous"], files))
+            if (baseline.get("revision") != original.get("revision")
+                    or baseline.get("round") != original["round"] - 1
+                    or baseline["binding"].get("version") != original["binding"].get("version")):
+                raise ValueError("historical version authorization requires an adjacent immutable chain")
+            original = baseline
+        now = evidence.timestamp(original["created_at"])
+    if (not effective <= now < deadline
+            or effective < evidence.timestamp(previous["created_at"])
+            or (for_send and historical_receipt is None
+                and (deadline - now).total_seconds() < timeout)):
+        raise ValueError("version authorization has expired or is outside its effective window")
+    if chain:
+        expected = data.get("task_approval")
+        current_key = (evidence.identity(expected["path"])
+                       if historical_receipt is not None and isinstance(expected, dict)
+                       else evidence.identity(binding["task_approval"]["path"]))
+        if current_key not in chain:
+            raise ValueError("historical version permission is not linked to the current task")
+        task, task_sha, start, task_deadline = chain[current_key]
+        if historical_receipt is not None:
+            task_deadline = review_task.timestamp(task["deadline"])
+        if (not isinstance(expected, dict) or evidence.identity(expected["path"]) != current_key
+                or expected.get("sha256") != task_sha or expected.get("task_id") != task["task_id"]
+                or effective < start or deadline > task_deadline):
+            raise ValueError("version authorization must bind the current task chain and remaining window")
+        review_task.validate_receipt(previous, chain)
+        if historical_receipt is not None:
+            review_task.validate_receipt(historical_receipt, chain)
+    elif data.get("task_approval") is not None:
+        raise ValueError("task-bound version authorization cannot become a controlled approval")
+    return {"kind": "explicit_version_permission", "path": os.path.realpath(path),
+            "sha256": evidence.sha(raw), "approval_source": source,
+            "previous_sha256": evidence.sha(old_raw), "deadline": deadline.isoformat()}
+
+
+def validate_changes(binding, previous, previous_path, authorization):
+    files, old = file_map(binding), file_map(previous["binding"])
+    rows = binding.get("version_changes")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("version review requires substantive version_changes")
+    support = {evidence.identity(previous_path)}
+    support.add(evidence.identity(previous["pack"]["path"]))
+    for item in list(old.values()) + list(files.values()):
+        if str(item["path"]).endswith(".review.json"):
+            support.add(evidence.identity(item["path"]))
+    for value in (authorization, (previous["binding"].get("version") or {}).get("authorization", {})):
+        if value.get("path"):
+            support.add(evidence.identity(value["path"]))
+        if value.get("approval_source"):
+            support.add(evidence.identity(value["approval_source"]["path"]))
+    for owner in (binding, previous["binding"]):
+        consumer = owner.get("consumer_check")
+        if consumer:
+            raw = Path(consumer["path"]).read_bytes()
+            if evidence.sha(raw) != consumer["sha256"]:
+                raise ValueError("consumer evidence changed; recover the original record")
+            record = json.loads(raw)
+            support.add(evidence.identity(consumer["path"]))
+            verification = record["verification"]
+            raw_verification = Path(verification["path"]).read_bytes()
+            if evidence.sha(raw_verification) != verification["sha256"]:
+                raise ValueError("consumer verification changed; recover the original record")
+            support.add(evidence.identity(verification["path"]))
+            support.update(evidence.identity(row["path"]) for row in
+                           json.loads(raw_verification)["artifacts"])
+    for prior_change in previous["binding"].get("version_changes", []):
+        for artifact in ((prior_change.get("old") or {}).get("snapshot"), prior_change.get("diff")):
+            if artifact:
+                support.add(evidence.identity(artifact["path"]))
+    for record_path in previous["binding"].get("verifications", []):
+        support.add(evidence.identity(record_path))
+        if evidence.identity(record_path) in old:
+            raw = Path(record_path).read_bytes()
+            if evidence.sha(raw) != old[evidence.identity(record_path)]["sha256"]:
+                raise ValueError("historical verification changed; recover the prior evidence bytes")
+            support.update(evidence.identity(row["path"]) for row in json.loads(raw).get("artifacts", []))
+    if binding.get("task_approval"):
+        for key, (task, *_rest) in review_task.approval_chain(
+                binding["task_approval"]["path"], binding["files"]).items():
+            support.update((key, evidence.identity(task["approval_source"]["path"])))
+    verifications = {}
+    for path in binding.get("verifications", []):
+        checked = evidence.validate_verification(path, files)
+        record = json.loads(evidence.bound_file(path, files))
+        if checked["exit_code"] != 0 or evidence.timestamp(checked["started_at"]) <= evidence.timestamp(previous["created_at"]):
+            raise ValueError("version verification must be successful and newer than the previous receipt")
+        verifications[evidence.identity(path)] = record
+        support.add(evidence.identity(path))
+        support.update(evidence.identity(row["path"]) for row in record["artifacts"])
+    affected_old, affected_new = set(), set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("version change must be an object")
+        if row.get("old") and isinstance(row["old"].get("snapshot"), dict):
+            support.add(evidence.identity(row["old"]["snapshot"]["path"]))
+        if row.get("diff"):
+            support.add(evidence.identity(row["diff"]["path"]))
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") not in {"modified", "added", "deleted", "renamed"}:
+            raise ValueError("invalid version change kind")
+        before, after = row.get("old"), row.get("new")
+        before_key = evidence.identity(before["path"]) if before else None
+        after_key = evidence.identity(after["path"]) if after else None
+        kind = row["kind"]
+        if ((kind == "added" and (before is not None or after is None))
+                or (kind == "deleted" and (before is None or after is not None))
+                or (kind in {"modified", "renamed"} and (before is None or after is None))
+                or (kind == "modified" and before_key != after_key)
+                or (kind == "renamed" and before_key == after_key)
+                or before_key in affected_old or after_key in affected_new):
+            raise ValueError("invalid or duplicated old/new file mapping")
+        old_bytes, new_bytes = b"", b""
+        if before:
+            if before_key not in old or old[before_key]["sha256"] != before["sha256"]:
+                raise ValueError("old file SHA is not in the previous receipt")
+            snapshot = before["snapshot"]
+            old_bytes = evidence.bound_file(snapshot["path"], files, before["sha256"])
+            if snapshot.get("sha256") != before["sha256"]:
+                raise ValueError("old snapshot SHA differs from the reviewed bytes")
+            support.add(evidence.identity(snapshot["path"]))
+            affected_old.add(before_key)
+            if row["kind"] in {"deleted", "renamed"} and before_key in files:
+                raise ValueError("removed or renamed old path remains a controlled current input")
+        if after:
+            if after_key not in files:
+                raise ValueError("new changed file is not a current input")
+            new_bytes = evidence.bound_file(after["path"], files, after["sha256"])
+            affected_new.add(after_key)
+        if kind == "modified" and old_bytes == new_bytes:
+            raise ValueError("same source bytes cannot open a new version")
+        if before_key in support or after_key in support:
+            raise ValueError("approval, receipt, snapshot or verification artifacts are not substantive progress")
+        if (after_key and str(after["path"]).endswith(".review.json")) or (before_key and str(before["path"]).endswith(".review.json")):
+            raise ValueError("receipt changes are not substantive version content")
+        patch = row.get("diff")
+        if patch is not None:
+            delta = json.loads(evidence.bound_file(patch["path"], files, patch["sha256"]))
+            lines = delta.get("lines")
+            if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+                raise ValueError("text difference must contain ndiff lines")
+            if ("".join(difflib.restore(lines, 1)).encode("utf-8") != old_bytes
+                    or "".join(difflib.restore(lines, 2)).encode("utf-8") != new_bytes):
+                raise ValueError("text difference does not reconstruct both byte-bound versions")
+            support.add(evidence.identity(patch["path"]))
+        elif row.get("format") != "binary":
+            raise ValueError("text changes require byte-reconstructible difference evidence")
+        verification = verifications.get(evidence.identity(row["verification"]))
+        if verification is None:
+            raise ValueError("version change lacks a declared successful verification")
+        verified_inputs = {evidence.identity(item["path"]) for item in verification["inputs"]}
+        if after_key and after_key not in verified_inputs:
+            raise ValueError("fresh verification does not cover the submitted new file")
+        if not after_key and not (verified_inputs & (files.keys() - support)):
+            raise ValueError("deletion verification must bind affected current material")
+    actual_old = {key for key in old if key not in files or old[key]["sha256"] != files[key]["sha256"]}
+    actual_new = {key for key in files if key not in old or old[key]["sha256"] != files[key]["sha256"]}
+    if (actual_old - support != affected_old or actual_new - support != affected_new):
+        raise ValueError("version_changes must account for every added, removed, renamed or modified controlled file")
+    if not affected_old and not affected_new:
+        raise ValueError("no substantive reviewed material changed")
+    return {"changed_old": len(affected_old), "changed_new": len(affected_new)}
+
+
+def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, for_send=True):
+    import review_ledger
+    prior_scope = review_ledger.validate_scope(previous["pack"]["path"], previous["binding"])
+    if prior_scope != scope:
+        raise ValueError("version predecessor belongs to another project root, identity or authority directory")
+    if ((previous.get("report") or {}).get("decision") != "通过"
+            or previous.get("review_counted") is not True or previous.get("error") is not None
+            or "unattended" in previous):
+        raise ValueError("version review requires a valid passed previous receipt")
+    for key in ("review_id", "point", "model", "reasoning_effort_requested"):
+        if binding.get(key) != previous["binding"].get(key):
+            raise ValueError("version review changes the object, point or reviewer binding")
+    files = file_map(binding)
+    old_raw = evidence.bound_file(previous_path, files)
+    approval = validate_authorization(approval_path, previous_path, previous, binding, scope,
+                                      timeout, for_send=for_send)
+    changes = validate_changes(binding, previous, previous_path, approval)
+    return {"parent": {"path": os.path.realpath(previous_path), "sha256": evidence.sha(old_raw),
+                        "revision": revision(previous), "cycle": previous.get("cycle", 1)},
+            "authorization": approval, "changes": changes}

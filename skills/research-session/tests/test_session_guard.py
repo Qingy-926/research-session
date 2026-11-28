@@ -300,23 +300,97 @@ def test_complete_requires_claim_and_nonempty_evidence(tmp_path):
     assert "nonempty" in output["error"]
 
 
-def test_failed_action_marks_unknown_outcome_and_stops_the_session(tmp_path):
+def test_plan_without_request_counts_can_start(tmp_path):
     record = build(tmp_path)
+
+    def omit_counts(plan):
+        del plan["max_requests"], plan["reserved_requests"]
+
+    rewrite(record, mutate_plan=omit_counts)
+    code, output = start(record)
+    assert code == 0, output
+    assert output["status"] == "started"
+
+
+def test_failed_action_blocks_only_its_dependency_chain(tmp_path):
+    actions = default_actions()
+    actions.append({"id": "independent", "kind": "summary", "description": "Summarize other evidence",
+                    "seconds": 120, "requires": [], "phase": "extension"})
+    record = build(tmp_path, actions, deadline_seconds=240)
     assert start(record)[0] == 0
     assert invoke("claim", "--state", record["state"], "--action", "inspect")[0] == 0
     code, output = invoke("fail", "--state", record["state"], "--action", "inspect",
                           "--reason", "watchdog expired with no result")
     assert code == 0, output
-    assert output["status"] == "stop"
-    assert "action_failed" in output["reason"]
-
-    code, output = invoke("next", "--state", record["state"])
-    assert code == 2
-    assert "not running" in output["error"]
+    assert output["status"] == "failed"
+    assert output["action"]["status"] == "failed"
+    assert output["blocked"] == ["verify", "draft"]
+    assert invoke("claim", "--state", record["state"], "--action", "inspect")[0] == 2
+    assert invoke("claim", "--state", record["state"], "--action", "verify")[0] == 2
+    assert invoke("claim", "--state", record["state"], "--action", "draft")[0] == 2
+    code, step = invoke("next", "--state", record["state"])
+    assert code == 0, step
+    assert step["action"]["id"] == "independent"
+    assert invoke("claim", "--state", record["state"], "--action", "independent")[0] == 0
+    assert invoke("complete", "--state", record["state"], "--action", "independent",
+                  "--evidence", "Saved the summary.")[0] == 0
+    code, next_step = invoke("next", "--state", record["state"])
+    assert code == 0, next_step
+    assert next_step["reason"] == "no_ready_action"
+    assert next_step["pending"] == []
+    assert next_step["blocked"] == ["verify", "draft"]
+    assert next_step["failed"] == ["inspect"]
     code, status = invoke("status", "--state", record["state"])
     assert code == 0
-    assert status["state"] == "stopped"
+    assert status["state"] == "running"
     assert status["counts"]["failed"] == 1
+
+
+def test_next_can_skip_an_independent_extension_that_cannot_fit(tmp_path):
+    actions = [
+        {"id": "long", "kind": "test", "description": "Run a long optional check",
+         "seconds": 600, "requires": [], "phase": "extension"},
+        {"id": "short", "kind": "inspect", "description": "Read the existing check",
+         "seconds": 10, "requires": [], "phase": "extension"},
+    ]
+    record = build(tmp_path, actions, deadline_seconds=240)
+    assert start(record)[0] == 0
+    code, step = invoke("next", "--state", record["state"])
+    assert code == 0, step
+    assert step["action"]["id"] == "short"
+    assert invoke("claim", "--state", record["state"], "--action", "long")[0] == 2
+    assert invoke("claim", "--state", record["state"], "--action", "short")[0] == 0
+
+
+def test_next_and_claim_can_use_time_left_for_an_independent_required_action(tmp_path):
+    actions = [
+        {"id": key, "kind": "inspect", "description": key, "seconds": seconds,
+         "requires": [], "phase": "required"}
+        for key, seconds in (("long", 120), ("short", 10))
+    ]
+    record = build(tmp_path, actions)
+    assert start(record)[0] == 0
+    state = json.loads(record["state"].read_text(encoding="utf-8"))
+    state["deadline"] = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=100)).isoformat()
+    record["state"].write_text(json.dumps(state), encoding="utf-8")
+
+    code, step = invoke("next", "--state", record["state"])
+    assert code == 0, step
+    assert step["action"]["id"] == "short"
+    assert invoke("claim", "--state", record["state"], "--action", "long")[0] == 2
+    assert invoke("claim", "--state", record["state"], "--action", "short")[0] == 0
+
+
+@pytest.mark.parametrize("command,arguments", [("next", ()), ("claim", ("--action", "inspect"))])
+def test_actions_must_fit_before_approval_expiry(tmp_path, command, arguments):
+    record = build(tmp_path)
+    assert start(record)[0] == 0
+    expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=45)).isoformat()
+    rewrite(record, mutate_approval=lambda approval: approval.update(expires_at=expires))
+
+    code, result = invoke(command, "--state", record["state"], *arguments)
+    assert code == 2, result
+    assert "insufficient time budget" in result["error"]
 
 
 def test_pause_and_status_work_without_any_background_runtime(tmp_path):

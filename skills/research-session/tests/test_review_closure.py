@@ -150,7 +150,8 @@ class ReviewClosureTest(unittest.TestCase):
     def register_fixture_as_historical(self):
         # Tests construct historical receipts by editing a synthetic receipt. Register
         # that final fixture into a fresh ledger, just as a first backfill would.
-        os.environ["RESEARCH_SESSION_LEDGER_DIR"] = str(self.project.parent / "historical-ledger")
+        ledger = pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl"
+        ledger.rename(ledger.with_suffix(".fixture-history"))
         run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--ledger-backfill", str(self.project)],
                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -307,48 +308,26 @@ class ReviewClosureTest(unittest.TestCase):
         ]}), encoding="utf-8")
         pack = copy_reviews / "repair-b.md"
         pack.write_text("B1 fixed in the copied project.", encoding="utf-8")
-        entered = self.project.parent / "entered"
-        release = self.project.parent / "release"
-        wrapper = self.project.parent / "pause_claim.py"
-        wrapper.write_text(
-            "import pathlib,sys,time\n"
-            "sys.path.insert(0, sys.argv.pop(1))\n"
-            "entered=pathlib.Path(sys.argv.pop(1)); release=pathlib.Path(sys.argv.pop(1))\n"
-            "import audit_dispatch as dispatch\n"
-            "original=dispatch.review_ledger.claim_send\n"
-            "def paused(*args, **kwargs):\n"
-            "    entered.write_text('ready')\n"
-            "    limit=time.monotonic()+12\n"
-            "    while not release.exists() and time.monotonic()<limit: time.sleep(.02)\n"
-            "    if not release.exists(): raise RuntimeError('barrier timeout')\n"
-            "    return original(*args, **kwargs)\n"
-            "dispatch.review_ledger.claim_send=paused\n"
-            "dispatch.main()\n",
-            encoding="utf-8")
         process = subprocess.Popen(
-            [sys.executable, "-B", str(wrapper), str(ROOT / "scripts"), str(entered), str(release),
+            [sys.executable, "-B", str(SCRIPT),
              "--pack", str(pack), "--point", "1", "--port", str(self.server.server_port),
              "--no-stream", "--inputs", str(manifest), "--previous", str(previous)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
-            deadline = time.monotonic() + 10
-            while not entered.exists() and process.poll() is None and time.monotonic() < deadline:
-                time.sleep(.02)
-            self.assertTrue(entered.exists(), "second copy did not reach the claim barrier")
             self.source.write_text("threshold = 0.1\n", encoding="utf-8")
             self.update_manifest()
             Proxy.response = report()
             Proxy.response["closed_findings"] = [
                 {"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
             run, result = self.invoke(self.pack("repair-a.md", "B1 fixed."), baseline["receipt"])
-            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-            self.assertEqual(result["stage"], "review_history")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(result["round"], 2)
         finally:
-            release.write_text("go", encoding="utf-8")
             stdout, stderr = process.communicate(timeout=15)
         output = json.loads(stdout)
-        self.assertEqual(process.returncode, 0, stdout + stderr)
-        self.assertEqual(output["round"], 2)
+        self.assertEqual(process.returncode, 2, stdout + stderr)
+        self.assertEqual(output["stage"], "review_history")
+        self.assertIn("reconciliation", output["error"])
         self.assertEqual(len(Proxy.requests), 2)
 
     def test_concurrent_copies_with_same_identity_send_at_most_once(self):
@@ -1255,6 +1234,7 @@ class ReviewClosureTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         old_path = pathlib.Path(first["receipt"])
         old = json.loads(old_path.read_text(encoding="utf-8"))
+        old.pop("terminal_response", None)
         old.update(round=0, review_counted=False, report=None,
                    error="裁决合同未通过: repair补丁缺少patch/test_case")
         old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
@@ -1335,6 +1315,7 @@ class ReviewClosureTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         receipt = pathlib.Path(first["receipt"])
         old = json.loads(receipt.read_text(encoding="utf-8"))
+        old.pop("terminal_response", None)
         old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
         receipt.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
         self.register_fixture_as_historical()
