@@ -363,10 +363,11 @@ def test_terminal_record_retains_answer_with_only_credentials_redacted(case, mon
     t, state = case
     pack = t.pack()
     credential = "opaque-fixture-secret-173"
+    bearer_fixture = "bearer-fixture-secret"
     state["credential"] = credential
     monkeypatch.setattr(dispatch, "provider_api_key", lambda route: credential)
     state["report"]["summary"] = (
-        "Independent answer prefix. Bearer bearer-fixture-secret; "
+        "Independent answer prefix. Bearer " + bearer_fixture + "; "
         "sk-fixture-secret-174; " + credential + "; independent answer suffix.")
     # Encoded echo exercises decoded JSON strings, not just raw.replace(token).
     state["raw"] = json.dumps({
@@ -390,7 +391,7 @@ def test_terminal_record_retains_answer_with_only_credentials_redacted(case, mon
     else:
         envelope = json.loads(saved)
     summary = json.loads(envelope["output_text"])["summary"]
-    for secret in (credential, "bearer-fixture-secret", "sk-fixture-secret-174"):
+    for secret in (credential, bearer_fixture, "sk-fixture-secret-174"):
         assert secret not in raw and secret not in saved and secret not in summary
     assert summary.startswith("Independent answer prefix.")
     assert summary.endswith("independent answer suffix.")

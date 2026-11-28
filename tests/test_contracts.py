@@ -112,8 +112,10 @@ def test_recovery_enums_match_the_scripts_real_output():
     assert set(recovery["fixture_stages"]) <= stages
     for code in recovery["provider_error_codes"]:
         assert '"%s"' % code in dispatch_text
+    continuity_text = (SCRIPTS / "review_continuity.py").read_text(encoding="utf-8")
     for disposition in recovery["receipt_dispositions"]:
-        assert '"%s"' % disposition in dispatch_text, disposition
+        literal = '"%s"' % disposition
+        assert literal in dispatch_text or literal in continuity_text, disposition
     autonomy_text = (SCRIPTS / "autonomy_run.py").read_text(encoding="utf-8")
     for state in recovery["run_states"] + recovery["action_states"] + [recovery["blocked_state"]]:
         assert '"%s"' % state in autonomy_text, state

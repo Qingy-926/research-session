@@ -18,6 +18,19 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [6.9.4] - local source date: 2026-11-28
+
+### Fixed
+
+- Dispatch and read-only preflight both refer second-round controlled
+  disagreements to the user.
+- Atomic send claims honor the explicit request timeout, including
+  version-only approval.
+- Complete responses are retained before report validation or input drift
+  checks, with credential redaction across SSE events and verified content
+  hashes. Metadata-only records retain their original meaning. Recovery
+  grants no authorization to unlock, resend or execute research.
+
 ## [6.9.3] - local source date: 2026-11-27
 
 ### Fixed

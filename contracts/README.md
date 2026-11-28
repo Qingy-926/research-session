@@ -8,6 +8,8 @@
 
 ## 版本策略
 
+2026-11-28，6.9.4：`recovery.v1.json` 新增错误阶段 `response_evidence`，表示完整响应已收到、终态凭据未能保存。本次发送保持锁定，后续沿原对账流程处理。
+
 2026-11-24，6.7.0：新增 `review-context.v1.json`，区分复核范围/阶段、报告合同及材料 revision。普通流程保留 `research-session/review/v1`；显式版本链使用 `research-session/review/v2`，包含 `revision >= 2`、`context`、`version_parent{path,sha256,revision,cycle}`，并绑定 `binding.version`。新客户端仍读 v1，历史缺省 revision=1，不修改原件；旧客户端不得把 v2 当 v1。输入差异、追加授权与消费记录见[接口说明](../docs/continuity-version-review.md)。
 
 2026-11-22，6.1.0：`recovery.v1.json`新增可选出口`task_revise`，用于已批准任务内连续整改；受控模式已有状态保持原义。新任务绑定和CLI用法见[独立复核](../skills/research-session/references/independent-review.md#任务内连续整改)。
