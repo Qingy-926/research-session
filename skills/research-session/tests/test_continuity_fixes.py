@@ -110,6 +110,203 @@ def test_second_round_continuity_requires_user_decision(case):
     assert len(state["calls"]) == 2
 
 
+def test_dry_run_never_reuses_a_formal_pass(case):
+    t, state = case
+    receipt = t.first_pass()
+    pack = Path(json.loads(receipt.read_bytes())["pack"]["path"])
+    run, result = t.invoke(pack, extra=("--dry-run",))
+    assert run.returncode == 0, run.stdout
+    assert result["dry_run"] and not result["gate_passed"]
+    assert len(state["calls"]) == 1
+
+
+def test_current_input_is_rechecked_after_ledger_claim(case, monkeypatch):
+    t, state = case
+    claim_send = dispatch.review_ledger.claim_send
+
+    def claim_then_change(*args, **kwargs):
+        result = claim_send(*args, **kwargs)
+        if result["claimed"]:
+            t.source.write_text("threshold = 0.123\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(dispatch.review_ledger, "claim_send", claim_then_change)
+    run, result = t.invoke(t.pack())
+    assert run.returncode == 2, run.stdout
+    assert not result["gate_passed"]
+    assert not state["calls"]
+
+
+def test_ledger_failure_does_not_publish_a_pass_and_can_be_reconciled(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    append = dispatch.review_ledger.append_entries
+
+    def fail_receipt(home, rows):
+        if any(row["kind"] == "receipt" for row in rows):
+            raise OSError("injected receipt registration failure")
+        return append(home, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch.review_ledger, "append_entries", fail_receipt)
+        run, result = t.invoke(pack)
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    run, result = t.invoke(pack)
+    assert run.returncode == 0 and result["gate_passed"], run.stdout
+    assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_local_closeout_publishes_pending_receipt_without_resend(case, monkeypatch, partial):
+    t, state = case
+    pack = t.pack()
+    original_size = len(pack.read_bytes())
+    original_link = os.link
+
+    def fail_receipt(source, destination):
+        if str(destination).endswith(".review.json"):
+            raise OSError("injected publication failure")
+        return original_link(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", fail_receipt)
+        run, result = t.invoke(pack)
+    assert run.returncode == 2 and result["pending_receipt"], run.stdout
+    if partial:
+        pack.write_bytes(pack.read_bytes()[:original_size + 8])
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["local_closeout_available"]
+    assert local["send_state"]["current_inputs_match"]
+    monkeypatch.setattr(dispatch.review_ledger, "_pid_started_at", lambda pid: None)
+    for _ in range(2):
+        run, result = t.invoke(pack, extra=("--finish-review",))
+        assert run.returncode == 0 and result["closeout_complete"], run.stdout
+        assert not result["gate_passed"]
+    assert len(state["calls"]) == 1
+    assert not list(t.directory.glob(".review-send-*.lock"))
+
+
+def test_dry_run_cannot_resolve_a_pending_intent(case):
+    t, state = case
+    pack = t.pack()
+    state["raw"] = '{"status":"in_progress","output_text":"partial"}'
+    _, first = t.invoke(pack)
+    assert first["attempt_receipts"]
+    ledger = dispatch.review_ledger
+    path = Path(ledger.ledger_path())
+    before = path.read_bytes()
+    target = next(row for row in ledger.read_entries() if row["kind"] == "send_intent")
+    run, result = t.invoke(pack, extra=("--dry-run", "--resolve-ledger", target["entry_id"],
+                                       "--ledger-note", "must not write"))
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    assert path.read_bytes() == before
+
+
+def test_passed_material_cannot_use_ordinary_remediation(case):
+    t, state = case
+    previous = t.first_pass()
+    t.source.write_text("changed evidence\n", encoding="utf-8")
+    t.update_manifest()
+    run, result = t.invoke(t.pack("changed.md"), previous)
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    assert "--version-review" in result["error"]
+    assert len(state["calls"]) == 1
+
+
+def test_missing_terminal_response_prevents_reuse(case):
+    t, state = case
+    receipt = t.first_pass()
+    data = json.loads(receipt.read_bytes())
+    Path(data["terminal_response"]["path"]).unlink()
+    run, result = t.invoke(data["pack"]["path"])
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    assert len(state["calls"]) == 1
+
+
+def test_reuse_rechecks_input_after_history_scan(case, monkeypatch):
+    t, state = case
+    receipt = t.first_pass()
+    pack = json.loads(receipt.read_bytes())["pack"]["path"]
+    preflight = dispatch.review_ledger.preflight
+
+    def scan_then_change(*args, **kwargs):
+        summary = preflight(*args, **kwargs)
+        t.source.write_text("changed during history scan\n", encoding="utf-8")
+        return summary
+
+    monkeypatch.setattr(dispatch.review_ledger, "preflight", scan_then_change)
+    run, result = t.invoke(pack)
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    assert len(state["calls"]) == 1
+
+
+def test_same_package_remains_reserved_for_the_first_object(case, monkeypatch):
+    t, state = case
+    pack = t.pack("reserved-body.md")
+    manifest = json.loads(t.manifest.read_bytes())
+    manifest["review_id"] = "reserved-object"
+    t.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def fail_publication(source, destination):
+        if str(destination).endswith(".review.json"):
+            raise OSError("injected publication failure")
+        return original_link(source, destination)
+
+    original_link = os.link
+    monkeypatch.setattr(os, "link", fail_publication)
+    original = pack.read_bytes()
+    run, _ = t.invoke(pack)
+    assert run.returncode == 2
+    pack.write_bytes(original)
+    manifest["review_id"] = "different-object"
+    t.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    run, result = t.invoke(pack)
+    assert run.returncode == 2 and not result["gate_passed"], run.stdout
+    assert len(state["calls"]) == 1
+
+
+def test_project_copy_cannot_switch_to_another_ledger(case, tmp_path):
+    t, state = case
+    marker = t.project / ".review-project.json"
+    marker.write_text('{"project_id":"shared/sample"}', encoding="utf-8")
+    t.first_pass()
+    other = tmp_path / "project-992-copy"
+    directory = other / "01-\u8d44\u6599" / "reviews"
+    directory.mkdir(parents=True)
+    (other / marker.name).write_bytes(marker.read_bytes())
+    source = directory / t.source.name
+    source.write_bytes(t.source.read_bytes())
+    manifest = directory / "inputs.json"
+    manifest.write_text(json.dumps({"review_id": t.review_id, "files": [
+        {"path": str(source), "sha256": versions.digest(source)}]}), encoding="utf-8")
+    pack = directory / "competing.md"
+    pack.write_text("Competing package.", encoding="utf-8")
+    command = [sys.executable, "-B", str(closure.SCRIPT), "--pack", str(pack), "--point", "1",
+               "--inputs", str(manifest), "--ledger-dir", str(tmp_path / "different-ledger"),
+               "--port", "1", "--model", "fixture-review-model"]
+    run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+    result = json.loads(run.stdout)
+    assert run.returncode == 2 and result["stage"] == "review_scope", run.stdout
+    assert "authoritative review ledger" in result["error"]
+    assert len(state["calls"]) == 1
+
+
+def test_preparing_the_same_package_path_preserves_the_first_bytes(tmp_path):
+    output = tmp_path / "pack.md"
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    first.write_bytes(b"first reviewer input\n")
+    second.write_bytes(b"second reviewer input\n")
+    command = [sys.executable, "-B", str(closure.ROOT / "scripts" / "review_evidence.py")]
+    processes = [subprocess.Popen([*command, "--prepare-pack", str(draft), "--output", str(output)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) for draft in (first, second)]
+    for process in processes:
+        process.communicate(timeout=15)
+    codes = [process.returncode for process in processes]
+    assert sorted(codes) == [0, 2]
+    assert output.read_bytes() == (first, second)[codes.index(0)].read_bytes()
+
+
 def test_foreign_object_is_explained_before_following_old_verdict(case):
     t, state = case
     receipt = t.first_pass()
@@ -580,6 +777,7 @@ def test_prior_rule_pair_preserves_bounded_read_only_continuation(case, rules_ha
     _, second = t.invoke(pack, first["receipt"])
     path = Path(second["receipt"])
     record = json.loads(path.read_bytes())
+    record.pop("terminal_response", None)
     record["binding"]["rules_sha256"] = rules_hash
     record["binding"]["compatibility_manifest_sha256"] = manifest_hash
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -625,6 +823,7 @@ def test_prior_transition_preserves_adverse_verdict_and_request_count(case, acti
     else:
         previous = t.first_pass()
     baseline = json.loads(previous.read_bytes())
+    baseline.pop("terminal_response", None)
     baseline["binding"]["rules_sha256"] = rules_hash
     baseline["binding"]["compatibility_manifest_sha256"] = manifest_hash
     previous.write_text(json.dumps(baseline), encoding="utf-8")

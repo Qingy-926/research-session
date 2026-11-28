@@ -92,6 +92,31 @@ class TaskResumptionTest(unittest.TestCase):
         self.assertEqual(original.read_bytes(), old_bytes)
         self.assertEqual(previous.read_bytes(), receipt_bytes)
 
+    def test_registered_stop_blocks_old_approval_across_points(self):
+        original = self.approval(points=[1, 2])
+        self.update_manifest(extra=self.approval_files)
+        self.adverse()
+        options = ("--task-approval", str(original), "--timeout", "5")
+        run, first = self.invoke(self.pack(), extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout)
+        resumed, terminal = self.resumed_approval(original, Path(first["receipt"]))
+        import subprocess
+        command = [sys.executable, "-B", str(closure.SCRIPT), "--register-task-stop", str(terminal),
+                   "--task-approval", str(original)]
+        for _ in range(2):
+            registered = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=20)
+            self.assertEqual(registered.returncode, 0, registered.stdout + registered.stderr)
+        self.progress(1)
+        run, refused = self.invoke(self.pack("old-point2.md"), extra=(*options, "--point", "2"))
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertIn("registered terminal record", refused["error"])
+        self.assertEqual(len(closure.Proxy.requests), 1)
+        self.adverse(previous=True)
+        run, result = self.invoke(self.pack("resumed.md"), first["receipt"],
+                                  extra=("--task-approval", str(resumed), "--timeout", "5"))
+        self.assertEqual(run.returncode, 3, run.stdout)
+        self.assertEqual(result["round"], 2)
+
     def test_missing_or_wrong_stop_binding_refuses_before_transport(self):
         original = self.approval()
         self.update_manifest(extra=self.approval_files)

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 
 def sha(raw):
@@ -15,11 +16,16 @@ def sha(raw):
 
 
 def save(path, value):
-    with Path(path).open("x", encoding="utf-8") as stream:
-        json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
+    fd, pending = tempfile.mkstemp(prefix=".review-format-", suffix=".pending", dir=Path(path).parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(pending, path)
+    finally:
+        os.unlink(pending)
 
 
 def json_value(value):
@@ -31,17 +37,18 @@ def complete_response(raw, audit):
             and audit.upstream_diagnostic(raw).get("response_status") == "completed")
 
 
-def shared_path(receipt, audit):
+def shared_path(receipt, audit, home=None):
     scope = audit.review_ledger.validate_scope(receipt["pack"]["path"], receipt["binding"])
     key = sha(json_value([scope["project_id"], receipt["binding"]["review_id"],
                           receipt["binding"]["point"], receipt["intent_id"], receipt["guard_id"]]).encode())
-    return Path(audit.review_ledger.ledger_path()).parent / "format-requests" / (key + ".json")
+    return Path(audit.review_ledger.ledger_path(home)).parent / "format-requests" / (key + ".json")
 
 
-def history(receipt, path, audit):
+def history(receipt, path, audit, *, read_only=False, home=None):
     ledger = audit.review_ledger
     scope = ledger.validate_scope(receipt["pack"]["path"], receipt["binding"])
-    summary = ledger.preflight(None, scope, receipt["binding"]["review_id"], receipt["binding"]["point"])
+    summary = ledger.preflight(home, scope, receipt["binding"]["review_id"], receipt["binding"]["point"],
+                               read_only=read_only)
     check_history(receipt, path, summary, audit)
     return scope
 
@@ -60,23 +67,34 @@ def check_history(receipt, path, summary, audit):
         raise ValueError("a later substantive review already exists")
 
 
-def claim(receipt, receipt_path, request, audit):
+def claim(receipt, receipt_path, request, audit, home=None):
     """Serialize across project copies using the existing ledger mutex."""
     ledger = audit.review_ledger
     scope = ledger.validate_scope(receipt["pack"]["path"], receipt["binding"])
-    path = ledger.ledger_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    lock = ledger._acquire(path)
-    try:
-        ledger._refresh_known_roots_locked(None, path, scope)
-        summary = ledger.summarize(ledger.read_entries(), scope["project_id"],
+    path = ledger.ledger_path(home)
+    ledger.bind_authoritative_ledger(home, scope)
+    with ledger.refreshed_history(home, scope) as entries:
+        summary = ledger.summarize(entries, scope["project_id"],
                                   receipt["binding"]["review_id"], receipt["binding"]["point"], scope["canonical"])
         check_history(receipt, receipt_path, summary, audit)
-        central = shared_path(receipt, audit)
+        central = shared_path(receipt, audit, home)
+        if central.exists():
+            raise ValueError("a format request is already registered")
         central.parent.mkdir(parents=True, exist_ok=True)
+        binding = receipt["binding"]
+        authority = {}
+        if binding.get("task_approval"):
+            import review_task
+            approval = binding["task_approval"]
+            if review_task.validate(approval["path"], binding, scope, request["timeout"], entries) != approval:
+                raise ValueError("task approval changed before format claim")
+            authority = review_task.claim_authority(approval["path"], binding, scope, entries)
+        entry = ledger.send_intent(scope, binding, receipt["pack"]["path"], receipt.get("cycle", 1))
+        entry.update(request_type="format_correction", source_receipt_sha256=request["source_sha256"], **authority)
+        [claimed] = ledger._append_locked(home, path, [entry])
+        request["ledger_entry_id"] = claimed["entry_id"]
         save(central, request)
-    finally:
-        ledger._release_ledger(lock)
+    return claimed
 
 
 def source(path, expected, count, audit):
@@ -104,8 +122,9 @@ def source(path, expected, count, audit):
     return receipt, original
 
 
-def recover(path, receipt, count, correction_path, audit):
-    correction = json.loads(Path(correction_path).read_bytes())
+def recover(path, receipt, count, correction_path, audit, home=None):
+    correction_raw = Path(correction_path).read_bytes()
+    correction = json.loads(correction_raw)
     original_sha = sha(Path(path).read_bytes())
     checked, original = source(path, original_sha, count, audit)
     if checked != receipt:
@@ -113,7 +132,7 @@ def recover(path, receipt, count, correction_path, audit):
     guard_path = Path(str(Path(path).resolve()) + ".format-request.json")
     guard_raw = guard_path.read_bytes()
     guard = json.loads(guard_raw)
-    central = shared_path(receipt, audit)
+    central = shared_path(receipt, audit, home)
     response_path = Path(str(guard_path) + ".response.json")
     response_raw = response_path.read_bytes()
     response = json.loads(response_raw)
@@ -156,14 +175,76 @@ def recover(path, receipt, count, correction_path, audit):
     info = dict(recovery_kind="reviewer_format_correction",
         source_receipt=str(Path(path).resolve()), source_sha256=original_sha,
         correction_path=str(Path(correction_path).resolve()),
-        correction_sha256=sha(Path(correction_path).read_bytes()),
+        correction_sha256=sha(correction_raw),
         request_path=str(guard_path), request_sha256=sha(guard_raw),
-        artifact_files=[dict(path=str(p), sha256=sha(p.read_bytes()))
-                        for p in (guard_path, central, response_path)],
+        artifact_files=[dict(path=str(p), sha256=sha(raw)) for p, raw in (
+            (guard_path, guard_raw), (central, guard_raw), (response_path, response_raw))],
         report_sha256=sha(json_value(report).encode("utf-8")),
         original_round=0, effective_round=1, decision=report["decision"],
         original_raw_report_preserved=True, gate_passed=False)
     return recovered, info
+
+
+def closeout(receipt_path, expected, output_path, count, audit, home):
+    ledger = audit.review_ledger
+    receipt, original = source(receipt_path, expected, count, audit)
+    scope = ledger.validate_scope(receipt["pack"]["path"], receipt["binding"])
+    ledger.check_authoritative_ledger(home, scope)
+    guard_path = Path(str(receipt_path) + ".format-request.json")
+    response_path = Path(str(guard_path) + ".response.json")
+    central = shared_path(receipt, audit, home)
+    with ledger.refreshed_history(home, scope) as entries:
+        guard_raw = guard_path.read_bytes()
+        guard = json.loads(guard_raw)
+        binding = receipt["binding"]
+        if (central.read_bytes() != guard_raw or guard["source_sha256"] != expected
+                or Path(guard["output"]).resolve() != output_path):
+            raise ValueError("saved format claim does not match the requested closeout")
+        claim_id = guard.get("ledger_entry_id")
+        if not claim_id:
+            recover(receipt_path, receipt, count, output_path, audit, home)
+            return
+        target = next((row for row in entries if row["entry_id"] == claim_id), None)
+        if (not target or target.get("kind") != "send_intent"
+                or target.get("request_type") != "format_correction"
+                or target.get("source_receipt_sha256") != expected
+                or target["project_id"] != scope["project_id"]
+                or ledger._object_key(target) != (binding["review_id"], binding["point"])
+                or target.get("cycle", 1) != receipt.get("cycle", 1)):
+            raise ValueError("format send intent is missing or inconsistent")
+        resolutions = [row for row in entries if row.get("resolves") == claim_id]
+        if any(row.get("resolution_type") != "format_correction_published" and
+               row.get("note") != "format correction evidence published" for row in resolutions):
+            raise ValueError("format send intent has another resolution")
+        response_raw = response_path.read_bytes()
+        response = json.loads(response_raw)
+        if (response.get("schema") != "research-session/format-response/v1"
+                or response.get("request_sha256") != sha(guard_raw)
+                or response.get("http_status") != 200
+                or not complete_response(response["raw_response"], audit)):
+            raise ValueError("format request has no complete successful response")
+        if not output_path.exists():
+            if resolutions:
+                raise ValueError("registered format output is missing")
+            text = audit.extract_text(response["raw_response"])
+            candidate = json.loads(text)
+            audit.validate_format_correction(original, candidate, count, binding.get("first_review"))
+            source(receipt_path, expected, count, audit)
+            save(output_path, dict(schema="research-session/review-format-correction/v1",
+                source_receipt=str(receipt_path), source_sha256=expected,
+                request_sha256=sha(guard_raw), route=binding["route"], reasoning_effort_requested="xhigh",
+                response_path=str(response_path), response_sha256=sha(response_raw),
+                created_at=ledger.utc_now(), corrected_report=candidate, raw_response_text=text,
+                raw_response_report=candidate, gate_passed=False, review_completed=False, review_counted=False))
+        _, info = recover(receipt_path, receipt, count, output_path, audit, home)
+        if any(row.get("correction_sha256", info["correction_sha256"]) != info["correction_sha256"]
+               for row in resolutions):
+            raise ValueError("registered format output changed")
+        if not resolutions:
+            ledger._append_locked(home, ledger.ledger_path(home), [ledger._base(
+                "resolution", target, binding["review_id"], binding["point"], resolves=claim_id,
+                resolution_type="format_correction_published", correction_sha256=info["correction_sha256"],
+                note="format correction evidence published")])
 
 
 def main(argv=None, *, transport=None):
@@ -178,6 +259,8 @@ def main(argv=None, *, transport=None):
     parser.add_argument("--api-key-env")
     parser.add_argument("--timeout", type=int, default=1200)
     parser.add_argument("--max-output-tokens", type=int, default=32768)
+    parser.add_argument("--ledger-dir")
+    parser.add_argument("--finish-format", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -188,7 +271,15 @@ def main(argv=None, *, transport=None):
             raise ValueError("use a new same-directory .format-correction.json and bounded request")
         point = json.loads(receipt_path.read_bytes())["binding"]["point"]
         _, checks = audit.load_checklist(point, audit.REFERENCE_MD)
-        receipt, original = source(receipt_path, args.expected_receipt_sha256.lower(), len(checks), audit)
+        expected = args.expected_receipt_sha256.lower()
+        if args.finish_format:
+            if args.dry_run:
+                raise ValueError("format closeout writes local evidence; omit --dry-run")
+            closeout(receipt_path, expected, output_path, len(checks), audit, args.ledger_dir)
+            print(json.dumps(dict(stage="format_closeout", closeout_complete=True, output=str(output_path),
+                                  gate_passed=False, review_completed=False, request_started=False)))
+            return 0
+        receipt, original = source(receipt_path, expected, len(checks), audit)
         route = audit.responses_route(args, args.model)
         if route != receipt["binding"]["route"]:
             raise ValueError("format correction must retain the original provider, model and credential route")
@@ -209,15 +300,18 @@ def main(argv=None, *, transport=None):
             + "\nNormalized original report:\n" + json.dumps(spec, ensure_ascii=False)
         )
         if output_path.exists():
-            recover(receipt_path, receipt, len(checks), output_path, audit)
+            if args.dry_run:
+                recover(receipt_path, receipt, len(checks), output_path, audit, args.ledger_dir)
+            else:
+                closeout(receipt_path, expected, output_path, len(checks), audit, args.ledger_dir)
             print(json.dumps(dict(stage="format_correction", reused=True, output=str(output_path),
                                   gate_passed=False, review_completed=False, request_started=False)))
             return 0
         guard_path = Path(str(receipt_path) + ".format-request.json")
-        central = shared_path(receipt, audit)
+        central = shared_path(receipt, audit, args.ledger_dir)
         if guard_path.exists() or central.exists():
             raise ValueError("existing format request is pending or terminal; inspect it, never auto-resend")
-        history(receipt, receipt_path, audit)
+        history(receipt, receipt_path, audit, read_only=args.dry_run, home=args.ledger_dir)
         if args.dry_run:
             print(json.dumps(dict(stage="format_correction_preflight", request_started=False,
                 gate_passed=False, review_completed=False, source_sha256=sha(receipt_path.read_bytes()),
@@ -227,13 +321,14 @@ def main(argv=None, *, transport=None):
         token = audit.provider_api_key(route) if transport is None else None
         request = dict(schema="research-session/format-request/v1", pid=os.getpid(),
             created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            source_receipt=str(receipt_path), source_sha256=sha(receipt_path.read_bytes()),
+            source_receipt=str(receipt_path), source_sha256=expected,
             source_intent_id=receipt["intent_id"], source_guard_id=receipt["guard_id"],
             shared_request_path=str(central),
             output=str(output_path), route=route, reasoning_effort_requested="xhigh",
-            prompt_sha256=sha(prompt.encode("utf-8")), max_output_tokens=args.max_output_tokens)
+            prompt_sha256=sha(prompt.encode("utf-8")), max_output_tokens=args.max_output_tokens,
+            timeout=args.timeout)
         # Neither record is deleted after a crash or unknown outcome.
-        claim(receipt, receipt_path, request, audit)
+        claim(receipt, receipt_path, request, audit, args.ledger_dir)
         save(guard_path, request)
         source(receipt_path, args.expected_receipt_sha256.lower(), len(checks), audit)
         response_path = Path(str(guard_path) + ".response.json")
@@ -244,7 +339,7 @@ def main(argv=None, *, transport=None):
             else:
                 status, raw = transport(route, prompt)
         except Exception as exc:
-            partial = getattr(exc, "partial_response", None)
+            partial = audit.redact_response_body(getattr(exc, "partial_response", None) or "", token)
             save(response_path, dict(schema="research-session/format-response/v1",
                 request_sha256=sha(guard_path.read_bytes()), http_status=None, raw_response=partial,
                 upstream=audit.upstream_diagnostic(partial or ""),
@@ -252,23 +347,11 @@ def main(argv=None, *, transport=None):
                 error_type=getattr(exc, "error_type", type(exc).__name__), gate_passed=False))
             raise ValueError("format request transport outcome unknown; no automatic retry") from exc
         # Save the redacted original and terminal status before attempting JSON parsing.
+        raw = audit.redact_response_body(raw, token)
         save(response_path, dict(schema="research-session/format-response/v1",
             request_sha256=sha(guard_path.read_bytes()), http_status=status, raw_response=raw,
             upstream=audit.upstream_diagnostic(raw), gate_passed=False))
-        if status != 200 or not complete_response(raw, audit):
-            raise ValueError("format request has no complete successful response; no automatic retry")
-        text = audit.extract_text(raw)
-        candidate = json.loads(text)
-        audit.validate_format_correction(original, candidate, len(checks), receipt["binding"].get("first_review"))
-        source(receipt_path, args.expected_receipt_sha256.lower(), len(checks), audit)
-        save(output_path, dict(schema="research-session/review-format-correction/v1",
-            source_receipt=str(receipt_path), source_sha256=sha(receipt_path.read_bytes()),
-            request_sha256=sha(guard_path.read_bytes()), route=route, reasoning_effort_requested="xhigh",
-            response_path=str(response_path), response_sha256=sha(response_path.read_bytes()),
-            created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            corrected_report=candidate, raw_response_text=text, raw_response_report=candidate,
-            gate_passed=False, review_completed=False, review_counted=False))
-        recover(receipt_path, receipt, len(checks), output_path, audit)
+        closeout(receipt_path, expected, output_path, len(checks), audit, args.ledger_dir)
         print(json.dumps(dict(stage="format_correction", output=str(output_path),
             correction_sha256=sha(output_path.read_bytes()), gate_passed=False,
             review_completed=False, review_counted=False, effective_round=1, request_started=True)))

@@ -91,6 +91,8 @@ def receipt_action(receipt):
     if decision == "通过":
         disposition, action = (("fixture_passed", "use_fixture_result_in_offline_run_only")
                                if "unattended" in receipt else
+                               ("candidate_passed", "use_candidate_result_in_isolation_only")
+                               if receipt.get("binding", {}).get("first_review") else
                                ("approved", "use_current_binding_with_existing_authorization"))
     elif receipt.get("unattended") and receipt.get("report") is not None:
         disposition, action = (
@@ -177,7 +179,27 @@ def inspect_send_state(pack, review_id, point):
                        "sha256": body["sha256"], "bytes": body["bytes"], "encoding": body["encoding"],
                        "redaction": body.get("redaction")}
         changed = []
-        for row in [dict(path=str(original_pack), sha256=binding["pack_sha256"]), *binding["files"]]:
+        pack_proof = dict(path=str(original_pack), sha256=binding["pack_sha256"])
+        pending = lock.parent / (".audit-receipt-" + guard["guard_id"] + ".pending")
+        published = Path(str(original_pack) + ".review.json")
+        closeout_source = published if published.is_file() else pending
+        if closeout_source.is_file():
+            _, closeout = review_ledger._read_json_snapshot(closeout_source)
+            if (closeout.get("terminal_response") == proof
+                    and closeout.get("intent_id") == record["intent_id"]
+                    and closeout.get("guard_id") == guard["guard_id"]
+                    and closeout.get("binding") == binding
+                    and review_evidence.identity(closeout["pack"]["path"]) == review_evidence.identity(original_pack)):
+                pack_raw = original_pack.read_bytes()
+                before = closeout["pack"]["before_bytes"]
+                digest = closeout["pack"]["after_sha256"]
+                appendix = closeout["pack"].get("appendix")
+                expected = pack_raw[:before] + appendix.encode("utf-8") if isinstance(appendix, str) else pack_raw
+                if (hashlib.sha256(pack_raw[:before]).hexdigest() == binding["pack_sha256"]
+                        and hashlib.sha256(expected).hexdigest() == digest and expected.startswith(pack_raw)):
+                    pack_proof["sha256"] = hashlib.sha256(pack_raw).hexdigest()
+                    state["local_closeout_available"] = True
+        for row in [pack_proof, *binding["files"]]:
             try:
                 if hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest() == row["sha256"]:
                     continue

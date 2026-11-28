@@ -6,14 +6,83 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_ledger as ledger
+
+
+def test_slow_project_discovery_does_not_hold_user_ledger_lock(tmp_path, monkeypatch):
+    home = str(tmp_path / "ledger")
+    project = tmp_path / "project-991"
+    other = tmp_path / "project-992"
+    scope = {"project_id": "first", "project_root": str(project),
+             "canonical": str(project / "01-资料" / "reviews")}
+    for root in (project, other):
+        root.mkdir()
+    scanning, resume = threading.Event(), threading.Event()
+    scan = ledger.scan_project
+
+    def slow_scan(root, *args):
+        if ledger.norm_path(root) == ledger.norm_path(project):
+            scanning.set()
+            assert resume.wait(10)
+        return scan(root, *args)
+
+    monkeypatch.setattr(ledger, "scan_project", slow_scan)
+    binding = {"review_id": "first", "point": 1, "pack_sha256": "a" * 64}
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        claiming = threads.submit(ledger.claim_send, home, scope, binding, project / "pack.md", 1)
+        try:
+            assert scanning.wait(5)
+            registering = threads.submit(ledger.append_entries, home, [entry("coverage", other)])
+            assert registering.result(timeout=2)
+        finally:
+            resume.set()
+        assert claiming.result(timeout=5)["claimed"]
+
+
+def test_backfill_does_not_register_a_guard_released_after_scan(tmp_path, monkeypatch):
+    project = tmp_path / "project-991"
+    directory = project / "01-资料" / "reviews"
+    directory.mkdir(parents=True)
+    pack = directory / "fixture.md"
+    pack.write_text("fixture", encoding="utf-8")
+    project_id = ledger.project_identity(project)
+    scope = {"project_root": str(project), "project_id": project_id,
+             "canonical": str(directory)}
+    ledger_home = str(tmp_path / "ledger")
+    guard_path = str(directory / ".review-send-fixture.lock")
+    guard = ledger.create_send_guard(ledger_home, scope, guard_path, {
+        "pack": str(pack), "pid": os.getpid(), "review_id": "fixture-review", "point": 1})
+    original_scan = ledger.scan_project
+    scanned, resume = threading.Event(), threading.Event()
+
+    def pause_after_scan(*args, **kwargs):
+        result = original_scan(*args, **kwargs)
+        assert any(row["kind"] == "lock" for row in result[0])
+        scanned.set()
+        assert resume.wait(5)
+        return result
+
+    monkeypatch.setattr(ledger, "scan_project", pause_after_scan)
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        backfill = threads.submit(ledger.backfill, str(project), ledger_home)
+        try:
+            assert scanned.wait(5)
+            ledger.release_send_guard(ledger_home, guard_path, guard["guard_id"])
+        finally:
+            resume.set()
+        backfill.result(timeout=5)
+    summary = ledger.summarize(ledger.read_entries(ledger_home), project_id,
+                               "fixture-review", 1, str(directory))
+    assert ledger.blocking_reason(summary) is None
 
 
 def entry(kind, root, review_id="fixture-review", point=1, **extra):

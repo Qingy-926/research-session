@@ -228,6 +228,8 @@ def _main(argv: list[str] | None = None) -> int:
     result.update({key: value for key, value in diagnostic.items()
                    if key not in {"ready", "blocked_steps"}})
     result["blocked_conditions"] = diagnostic["blocked_steps"]
+    if "unreconciled_send" in result["blocked_conditions"]:
+        result["ready"] = False
     result["inspection_complete"] = "runtime" in result and dimensions["files"]["state"] != "not_checked"
     LAST_RESULT.update(result)
     print(json.dumps(result, ensure_ascii=True))

@@ -309,6 +309,64 @@ def test_unresolved_regular_send_blocks_format_request(workflow):
     assert review_format.main(w["args"], transport=lambda *_: pytest.fail("pending regular send")) == 2
 
 
+@pytest.mark.parametrize("interruption", ["publish", "register"])
+def test_format_closeout_reuses_saved_response_and_resolves_intent(workflow, monkeypatch, interruption):
+    w = workflow
+    if interruption == "publish":
+        original_save = review_format.save
+
+        def fail_save(path, value):
+            if Path(path) == w["output"]:
+                raise OSError("fixture output write failed")
+            return original_save(path, value)
+
+        target, attribute, failure = review_format, "save", fail_save
+    else:
+        original_append = audit.review_ledger._append_locked
+
+        def fail_append(home, path, values):
+            if any(row["kind"] == "resolution" for row in values):
+                raise OSError("fixture ledger write failed")
+            return original_append(home, path, values)
+
+        target, attribute, failure = audit.review_ledger, "_append_locked", fail_append
+    with monkeypatch.context() as faults:
+        faults.setattr(target, attribute, failure)
+        assert correction(w) == 2
+    args = [*w["args"], "--finish-format"]
+    no_send = lambda *_: pytest.fail("local closeout retried provider")
+    assert review_format.main(args, transport=no_send) == 0
+    assert review_format.main(args, transport=no_send) == 0
+    receipt = json.loads(w["receipt"].read_bytes())
+    assert review_format.history(receipt, w["receipt"], audit, read_only=True)
+    ledger = audit.review_ledger.read_entries()
+    [intent] = [row for row in ledger if row.get("request_type") == "format_correction"]
+    [resolution] = [row for row in ledger if row.get("resolves") == intent["entry_id"]]
+    assert resolution["resolution_type"] == "format_correction_published"
+
+
+def test_pending_format_request_blocks_regular_claim_and_consumes_budget(workflow, monkeypatch):
+    w = workflow
+    ledger = audit.review_ledger
+    import review_task
+    receipt = json.loads(w["receipt"].read_bytes())
+    binding = receipt["binding"]
+    scope = ledger.validate_scope(receipt["pack"]["path"], binding)
+    start = review_task.timestamp(receipt["created_at"])
+
+    def send(route, prompt):
+        next_pack = w["reviews"] / "next.md"
+        next_pack.write_text("Parallel review pack")
+        claim = ledger.claim_send(None, scope, binding, next_pack, 1, True, str(w["receipt"]), True)
+        assert not claim["claimed"]
+        assert "未完成的发送意图" in claim["reason"][1]
+        return transport(w["candidate"])(route, prompt)
+
+    assert review_format.main(w["args"], transport=send) == 0
+    entries = ledger.read_entries()
+    assert review_task.request_count(entries, scope, start) == 2
+
+
 def test_dynamic_dispatch_import_can_recover(workflow):
     w = workflow
     assert correction(w) == 0

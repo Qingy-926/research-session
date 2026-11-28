@@ -81,6 +81,7 @@ class ContinuityCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         receipt = pathlib.Path(first["receipt"])
         record = json.loads(receipt.read_bytes())
+        record.pop("terminal_response", None)
         record["binding"]["rules_sha256"] = "f" * 64
         receipt.write_text(json.dumps(record), encoding="utf-8")
         self.source.write_text("threshold = 0.2\n", encoding="utf-8")

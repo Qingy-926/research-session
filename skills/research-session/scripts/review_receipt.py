@@ -385,6 +385,16 @@ def load_receipt(path, checklist_count, *, raw=None):
         content = fh.read()
     if sha256_hex(content) != pack["after_sha256"] or sha256_hex(content[:pack["before_bytes"]]) != data["binding"]["pack_sha256"]:
         raise ValueError("旧复核包或回执绑定已漂移")
+    proof = data.get("terminal_response")
+    if proof is not None:
+        saved = open_bytes(proof["path"])
+        if sha256_hex(saved) != proof["sha256"]:
+            raise ValueError("bound terminal response bytes changed")
+        response = json.loads(saved)
+        if (response.get("binding") != data["binding"]
+                or response.get("intent_id") != data.get("intent_id")
+                or response.get("guard_id") != data.get("guard_id")):
+            raise ValueError("terminal response does not match the review receipt")
     if data.get("report") is not None:
         if data["round"] == 0:
             raise ValueError("有效审查回执的 round 不能为0")

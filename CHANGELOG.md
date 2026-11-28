@@ -18,6 +18,32 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [7.0.0] - local source date: 2026-11-29
+
+### Changed
+
+- The first formal dispatch binds each project identity to one authoritative
+  ledger for the user account. Existing custom-ledger projects must keep using
+  their original directory. Reconcile existing split history before dispatch.
+- Formal dispatch reserves each package path. Use a new package for a new
+  review round and explicit version authorization for changed, passed material.
+- Dry-run and local closeout results carry `gate_passed=false`. Task termination
+  and superseded approvals are checked against the shared ledger at claim time.
+
+### Fixed
+
+- Publish packages and failed attempts atomically, and recheck lock generations
+  before registering a scan. Independent projects can register while a scan runs.
+- Recheck bound inputs and the original receipt after history scans, including
+  cached result reuse. A claim cancelled before transport leaves task budget
+  available for real requests.
+- Apply one transport deadline from DNS through response body. Report uncertain
+  sends without retrying automatically. Shared intent records account for format
+  corrections and serialize them with substantive review.
+- Use `--finish-review` or `--finish-format` to complete local registration from
+  retained evidence after an interrupted closeout. See the review documentation
+  for the required evidence and the separate path for unknown send outcomes.
+
 ## [6.9.4] - local source date: 2026-11-28
 
 ### Fixed

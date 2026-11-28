@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62",
+  "current_rules_sha256": "ce9dff9e3dc05df390a7a4589408e87053b8fadd9237e48cc9a5be338046bffc",
   "compatible_previous": {
+    "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62": "Preserve frozen verdicts and evidence. Recheck package identity, current authority, history and response provenance before using a prior receipt. Compatibility does not grant a pass or another send.",
     "b5f9f727536ce5ec4d4f192c0f38eaa5d628ae3904fdafa1075e2421cf31aa56": "6.9.4 synchronizes version declarations with the verified D01-D03 source. Revalidate original evidence and current authorization. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
     "d3a96d9cf9ca398ea7b59e6680fb9cf5d4a409f09355352e0377a5dce2dc897b": "D03 redacts credentials across SSE answer deltas before saving the terminal response and redacts the assembled answer before formal publication. Historical artifacts and verdicts remain frozen. Revalidate original evidence and current authorization. Compatibility grants no inherited pass, unlock, resend or scientific authority.",
     "7c1a5ff3adcf2cbc49e1c4d79eb7a8d0f7cb259f7b82e0faea5e95e608ac366b": "D03 full-answer retention extends the local terminal record with a credential-redacted body and saved-content hashes. Metadata-only v1 records remain metadata-only; missing or corrupt v2 bodies are not reported as available. Original report contracts, verdicts, bindings, budgets and guards are unchanged. Revalidate original evidence; compatibility never grants a pass, unlock, resend or scientific authority.",
@@ -66,6 +67,12 @@
     "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856": "6.7.0 candidate preserves immutable v1 receipts and strict binding validation; new offline continuity diagnosis preserves all file changes and authorization gaps. Only verified action pairs may continue; no inherited pass or execution permission."
   },
   "verified_actions": {
+    "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62": [
+      "historical_read",
+      "local_preflight",
+      "remediation",
+      "version_review"
+    ],
     "b5f9f727536ce5ec4d4f192c0f38eaa5d628ae3904fdafa1075e2421cf31aa56": [
       "historical_read",
       "local_preflight",

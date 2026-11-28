@@ -144,6 +144,8 @@ python "$RS_SKILL_ROOT/scripts/review_format.py" \
 
 正式调用仅移除 `--dry-run`；仍固定 `xhigh`、cap ≤32768 和一次 HTTP。不发整包，只传已保存报告与合同。原判词必须为待整改/不通过/未完成；只修 coverage 状态/关联与无损 locator，不能删改问题、理由、原证、修复、缺证或数值。原件、规则未知、输入漂移、未闭合发送、缺终态、非 JSON 或纠正不合格均停止；marker 保留，不换文件或新周期重发。旁证仍不是正式通过；新增量包用 `--corrected-previous`，原 round0 不改，内存基线 effective round1。详见[独立复核](independent-review.md#首审报告的受控格式纠正)。
 
+原复核指定 `--ledger-dir` 时，格式纠正及收尾沿用同一目录。若已保存完整响应，但旁证发布或台账登记中断，使用相同原回执、摘要和输出路径运行 `review_format.py --finish-format`，可补完本地收尾。缺少完整响应时保留认领，停止重试。
+
 **人工兜底**（脚本 exit 2 且用户要求时）：
 
 > 请读取文件 `<绝对路径>\01-资料\reviews\<文件名>.md`，按本复核点和上述 JSON 合同审查；不要修改科研原件。

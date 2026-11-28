@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **6.9.4** 修复第二轮分歧的接续判断、发送认领时间窗和脱敏完整响应的留存。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。既有批准按原范围接续。
+research-session 是面向科研全流程的 Trae / Codex 插件。当前 **7.0.0** 加强复核备包、发送认领、回执收尾和多轮接续的并发保护。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。
 
 ## What this project is
 
@@ -15,7 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **6.9.4** aligns second-round decisions, respects explicit timeouts in send claims, and preserves complete redacted responses for offline recovery.
+- Version **7.0.0** uses one authoritative review ledger per project identity and supports local closeout from saved responses. See the [upgrade notes](CHANGELOG.md#700---local-source-date-2026-11-29) for existing custom ledgers.
 - Local deployment of **6.8.0** was accepted on **2026-11-26**, with all five installed entries matching the release manifest. This is installed-file and offline compatibility evidence.
 - Public publication dates are the actual dates recorded by GitHub Releases. Local source or deployment dates do not establish public publication or online runtime verification.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
@@ -34,7 +34,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `6.9.4`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `7.0.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the two manifests must stay identical in version and metadata.

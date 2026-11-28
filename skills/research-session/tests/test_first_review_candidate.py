@@ -155,6 +155,7 @@ def test_local_verification_uses_real_first_receipt_without_a_second_request(tmp
             receipt = pathlib.Path(first["receipt"])
             if historical_rules is not None:
                 fixture = json.loads(receipt.read_bytes())
+                fixture.pop("terminal_response", None)
                 fixture["binding"]["rules_sha256"] = historical_rules
                 receipt.write_text(json.dumps(fixture), encoding="utf-8")
             original_receipt = receipt.read_bytes()

@@ -150,7 +150,8 @@ class ReviewClosureTest(unittest.TestCase):
     def register_fixture_as_historical(self):
         # Tests construct historical receipts by editing a synthetic receipt. Register
         # that final fixture into a fresh ledger, just as a first backfill would.
-        os.environ["RESEARCH_SESSION_LEDGER_DIR"] = str(self.project.parent / "historical-ledger")
+        ledger = pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl"
+        ledger.rename(ledger.with_suffix(".fixture-history"))
         run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--ledger-backfill", str(self.project)],
                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -1233,6 +1234,7 @@ class ReviewClosureTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         old_path = pathlib.Path(first["receipt"])
         old = json.loads(old_path.read_text(encoding="utf-8"))
+        old.pop("terminal_response", None)
         old.update(round=0, review_counted=False, report=None,
                    error="裁决合同未通过: repair补丁缺少patch/test_case")
         old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
@@ -1313,6 +1315,7 @@ class ReviewClosureTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         receipt = pathlib.Path(first["receipt"])
         old = json.loads(receipt.read_text(encoding="utf-8"))
+        old.pop("terminal_response", None)
         old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
         receipt.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
         self.register_fixture_as_historical()

@@ -35,12 +35,18 @@ def request_count(entries, scope, start):
         if key not in histories:
             summary = review_ledger.summarize(entries, scope["project_id"], *key, scope["canonical"])
             blocked = review_ledger.blocking_reason(summary)
-            if blocked is not None:
+            ordinary_pending = (blocked is not None and blocked[2].get("ledger_entries") == summary["unresolved_intents"]
+                                and all(item.get("request_type") != "format_correction"
+                                        for item in summary["unresolved_intents"]))
+            if blocked is not None and not ordinary_pending:
                 raise ValueError("task has unresolved send history: " + blocked[1])
             histories[key] = {entry["entry_id"] for entry in summary["group"]}
         return histories[key]
 
-    intents = {row["intent_id"]: row for row in window if row["kind"] == "send_intent"}
+    cancelled = {row.get("resolves") for row in project_rows
+                 if row.get("resolution_type") == "claim_cancelled_before_transport"}
+    intents = {row["intent_id"]: row for row in window
+               if row["kind"] == "send_intent" and row["entry_id"] not in cancelled}
     for row in window:
         if row["kind"] == "send_intent":
             continue
@@ -201,6 +207,81 @@ def validate_receipt(receipt, chain):
         raise ValueError("receipt is outside its bound task approval window")
 
 
+def claim_authority(path, binding, scope, entries):
+    import review_ledger
+
+    chain = approval_chain(path, binding["files"])
+    data, current, _, _ = chain[identity(path)]
+    task_start = timestamp(data["started_at"])
+    ancestors = {row[1] for row in chain.values()} - {current}
+    cancelled = {row.get("resolves") for row in entries
+                 if row.get("resolution_type") == "claim_cancelled_before_transport"}
+    for row in entries:
+        if row.get("project_id") != scope["project_id"]:
+            continue
+        same_task = row.get("task_id") == data["task_id"] and timestamp(row["task_started_at"]) == task_start
+        if row.get("resolution_type") == "task_authorization_ended" and same_task:
+            raise ValueError("task authorization has a registered terminal record")
+        prior = row.get("task_approval_sha256")
+        if row["kind"] != "send_intent" or not prior or prior == current or row["entry_id"] in cancelled:
+            continue
+        prior_ancestors = set(row.get("task_ancestors", ()))
+        if (current in prior_ancestors
+                or prior not in ancestors and (same_task or prior_ancestors.intersection(ancestors))):
+            raise ValueError("task approval is stale or conflicts with a claimed continuation")
+        if prior in ancestors:
+            summary = review_ledger.summarize(
+                entries, scope["project_id"], row["review_id"], row["point"], scope["canonical"])
+            if any(pending["entry_id"] == row["entry_id"] for pending in summary["unresolved_intents"]):
+                raise ValueError("previous task approval still has an unreconciled request")
+    return {"task_approval_sha256": current, "task_ancestors": sorted(ancestors),
+            "task_id": data["task_id"], "task_started_at": data["started_at"]}
+
+
+def register_stop(terminal_path, approval_path, home, audit):
+    import review_ledger as ledger
+
+    terminal_raw = audit.open_bytes(terminal_path)
+    terminal = json.loads(terminal_raw)
+    link = terminal["review"]["receipt"]
+    receipt_raw = audit.open_bytes(link["path"])
+    bound = json.loads(receipt_raw)
+    binding = bound["binding"]
+    files = {identity(row["path"]): row for row in binding["files"]}
+    approval = binding["task_approval"]
+    if identity(approval["path"]) != identity(approval_path):
+        raise ValueError("task stop requires the approval of the final receipt")
+    task, approval_sha, effective, deadline = approval_record(approval_path, files, approval["sha256"])
+    _, items = audit.load_checklist(binding["point"], audit.REFERENCE_MD)
+    receipt = audit.load_receipt(link["path"], len(items), raw=receipt_raw)
+    observed = timestamp(terminal["observed_at"])
+    received = timestamp(receipt["created_at"])
+    if (review_evidence.sha(receipt_raw) != link["sha256"] or receipt["review_counted"] is not True
+            or approval["task_id"] != task["task_id"] or approval["mode"] != task["mode"]
+            or terminal["task_id"] != task["task_id"]
+            or terminal.get("terminal_for_current_user_authorization") is not True
+            or not isinstance(terminal["status"], str) or not terminal["status"].strip()
+            or not (effective <= received < deadline and received <= observed <= dt.datetime.now(dt.timezone.utc))):
+        raise ValueError("task terminal record does not match the final counted receipt and approval")
+    scope = ledger.validate_scope(receipt["pack"]["path"], binding)
+    if scope["project_id"] != task["project_id"]:
+        raise ValueError("task terminal record belongs to another project")
+    ledger.check_authoritative_ledger(home, scope)
+    with ledger.refreshed_history(home, scope) as entries:
+        group = ledger.summarize(entries, scope["project_id"], binding["review_id"], binding["point"],
+                                 scope["canonical"])["canonical_receipts"]
+        latest = max(group, key=lambda row: (row.get("revision", 1), row["round"], row["created_at"]), default=None)
+        if (latest is None or latest["receipt_sha256"] != link["sha256"]
+                or audit.open_bytes(link["path"]) != receipt_raw or audit.open_bytes(terminal_path) != terminal_raw):
+            raise ValueError("task terminal record needs the latest canonical receipt and stable evidence")
+        value = ledger._base("resolution", scope, binding["review_id"], binding["point"],
+            resolution_type="task_authorization_ended", task_id=task["task_id"], task_started_at=task["started_at"],
+            task_approval_sha256=approval_sha, receipt_sha256=link["sha256"],
+            evidence_source=os.path.abspath(terminal_path), evidence_sha256=review_evidence.sha(terminal_raw))
+        ledger._append_locked(home, ledger.ledger_path(home), [value])
+    return task["task_id"]
+
+
 def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
     chain = approval_chain(path, binding["files"])
     data, sha, effective, deadline = chain[identity(path)]
@@ -228,6 +309,9 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
             for point in data["points"]:
                 summary = review_ledger.summarize(entries, scope["project_id"], review_id,
                                                   point, scope["canonical"])
+                if any(row.get("request_type") == "format_correction"
+                       for row in summary["unresolved_intents"]):
+                    raise ValueError("task has an unreconciled format correction")
                 for row in summary["canonical_receipts"]:
                     if timestamp(row["created_at"]) < start:
                         continue
@@ -240,6 +324,19 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
                         validate_receipt(receipt, chain)
     return {"path": os.path.realpath(path), "sha256": sha,
             "task_id": data["task_id"], "mode": data["mode"]}
+
+
+def progress_history(summary, cycle, revision):
+    history = []
+    for row in summary["canonical_receipts"]:
+        if row.get("cycle", 1) != cycle or row.get("revision", 1) != revision or row["round"] == 0:
+            continue
+        with open(row["receipt"], "rb") as handle:
+            raw = handle.read()
+        if review_evidence.sha(raw) != row["receipt_sha256"]:
+            raise ValueError("remediation history no longer matches the ledger")
+        history.append(json.loads(raw))
+    return history
 
 
 def validate_progress(binding, previous, history=()):
@@ -283,7 +380,19 @@ def validate_progress(binding, previous, history=()):
                 or checked["exit_code"] != 0
                 or timestamp(checked["started_at"]) < timestamp(previous["created_at"])):
             raise ValueError("task progress needs a changed controlled source and fresh successful verification")
-        for prior in history:
-            prior_files = {identity(r["path"]): r["sha256"] for r in prior["binding"]["files"]}
-            if prior_files.get(path) == files[path]["sha256"]:
+        repeated = repeated_failure(history, previous, row["finding_id"])
+        for prior in (*history, previous):
+            prior_files = prior["binding"]["files"]
+            if any(r["sha256"] == files[path]["sha256"] and (identity(r["path"]) == path or repeated)
+                   for r in prior_files):
                 raise ValueError("task progress repeats previously reviewed source bytes")
+
+
+def repeated_failure(history, previous, finding):
+    recent = sorted((item for item in history if item["round"] < previous["round"]),
+                    key=lambda item: item["round"])
+    if not recent:
+        return False
+    return all(any(row["id"] == finding and row["status"] == "\u672a\u89e3\u51b3"
+                   for row in (item.get("report") or {}).get("closed_findings", ()))
+               for item in (recent[-1], previous))

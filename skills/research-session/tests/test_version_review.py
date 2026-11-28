@@ -328,6 +328,7 @@ class VersionReviewTest(unittest.TestCase):
     def test_exact_v660_pass_can_start_an_explicit_version_without_inheriting_pass(self):
         previous = self.first_pass()
         old = json.loads(previous.read_bytes())
+        old.pop("terminal_response", None)
         old["binding"]["rules_sha256"] = "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856"
         previous.write_text(json.dumps(old), encoding="utf-8")
         self.register_fixture_as_historical()
