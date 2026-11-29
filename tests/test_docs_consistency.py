@@ -65,7 +65,7 @@ def skill_names():
 
 def test_skill_inventory_matches_readme_capability_matrix():
     names = skill_names()
-    assert len(names) == 16, sorted(names)
+    assert len(names) == 19, sorted(names)
     assert "research-session" in names
 
     readme = read(ROOT / "README.md")

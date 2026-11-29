@@ -18,6 +18,18 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [7.2.0] - local source date: 2026-11-29
+
+### Added
+
+- 并入 `research-grill`（立项/设计/预注册）、`research-run`（执行/登记）、`research-verify`（登记前独立核验）三个入口，技能总数 16→19。
+- 新增 `.claude-plugin/plugin.json`，同一源码可被 Claude 作为 skills-dir 插件加载。
+
+### Changed
+
+- `SKILL.md` 模式路由新增三行，指向三个入口技能；正式送审仍走主入口复核传输。
+- 三个入口的技能正文改为引用插件内 `references/preregistration.md` 与工作区 `refs/`，不再依赖缺失的 `templates/prereg.yaml` / `prereg_lint.py`。
+
 ## [7.1.0] - local source date: 2026-11-29
 
 ### Added

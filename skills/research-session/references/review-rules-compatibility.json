@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "adaaf0144dcb5d31f3c6859377cf2161828f0a8576012783ab24863412e013cb",
+  "current_rules_sha256": "4f0ae274838c83dddeb204e875023779e069d7a0b47b834af0e37df368b49cc5",
   "compatible_previous": {
+    "adaaf0144dcb5d31f3c6859377cf2161828f0a8576012783ab24863412e013cb": "7.2.0 only adds the research-grill, research-run and research-verify entry skills plus three routing rows; review contracts, receipts, gates, send locks and budgets are unchanged. Revalidate original evidence; compatibility never inherits a pass or authorizes a send.",
     "5b62d24b4fe3d992573138c3931ed2d5591238c0db2d02bc8a289598b39b4804": "Read the bound 7.1.0 evidence as recorded. An optional distinct replacement revalidates original inputs, route, task authority, cost limit and ledger claim.",
     "f5e6af49983747fb8dda82679b609e34814d68132938c8f123d7d9ff934b6a62": "Preserve frozen verdicts and evidence. Recheck package identity, current authority, history and response provenance before using a prior receipt. Compatibility does not grant a pass or another send.",
     "b5f9f727536ce5ec4d4f192c0f38eaa5d628ae3904fdafa1075e2421cf31aa56": "6.9.4 synchronizes version declarations with the verified D01-D03 source. Revalidate original evidence and current authorization. Compatibility grants no inherited pass, unlock, resend or scientific authority.",

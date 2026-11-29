@@ -22,7 +22,7 @@ DEFAULT_OUT = ROOT / "dist"
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 FILE_MODE = 0o100644
 COMPRESS_LEVEL = 9
-EXPECTED_SKILLS = 16
+EXPECTED_SKILLS = 19
 
 INCLUDE_DIRS = (".trae-plugin", ".codex-plugin", "skills", "scripts", "references",
                 "contracts", "assets", "docs", ".github", "tests", "tools")

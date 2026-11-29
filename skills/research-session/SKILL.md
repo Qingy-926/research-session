@@ -5,7 +5,7 @@ description: Use when continuing a research project, designing or preregistering
 
 # 科研任务入口
 
-版本 v7.1.0（2026-11-29）：新增汇报参考，合并原独立 research-reporting 的进展、导师讲稿、逐页讲解与审计模式；复核台账、发送认领与并发送审保护沿用 7.0.0。
+版本 v7.2.0（2026-11-29）：并入 `research-grill`、`research-run`、`research-verify` 三个入口；沿用 7.1.0 的汇报参考与复核加固。
 
 ## §0 职责
 
@@ -27,6 +27,9 @@ description: Use when continuing a research project, designing or preregistering
 
 | 本次目标 | 读取与出口 |
 |---|---|
+| 立项、设计或预注册 | `research-grill`：先写可证伪主张与判据，再走[预注册](references/preregistration.md)与复核点1 |
+| 已批准执行与结果登记 | `research-run`：核 prereg/lock/预算后执行，产物与登记按[项目工作](references/project-work.md) |
+| 登记前独立核验 | `research-verify`：只读核验协议、产物与数字；正式送审仍走本技能的复核传输 |
 | 需要新增文献、追踪近邻/反证或补正文依据 | [检索与正文证据](references/retrieval-evidence.md)：按缺证迭代，记录访问与覆盖范围；已有材料足够的局部问答直接回答 |
 | 综合科学主张、比较结论或发现引用不足以支持表述 | [主张与证据](references/claim-evidence.md)：分清事实/解释/推断/假设，核条件与反证，再读整篇结论；不是新增复核门 |
 | 接续/执行/收尾/结果登记 | [项目工作](references/project-work.md)相应节；对账通过后在已有授权内推进，状态变化才写README |
