@@ -18,6 +18,12 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [7.1.0] - local source date: 2026-11-29
+
+### Added
+
+- 汇报参考 `references/reporting.md`：进展、快报、教学、审计、项目全景、导师汇报、逐页讲解七种模式，以及内容层次、证据措辞与文件制作协作边界。原独立 `research-reporting` 技能并入主入口路由，技能清单仍为 16 个。
+
 ## [7.0.0] - local source date: 2026-11-29
 
 ### Changed

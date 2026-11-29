@@ -5,7 +5,7 @@ description: Use when continuing a research project, designing or preregistering
 
 # 科研任务入口
 
-版本 v7.0.0（2026-11-29）：按项目绑定权威复核台账，排他认领复核包，统一常规送审与格式纠正的请求登记，支持从已保存响应完成本地收尾。
+版本 v7.1.0（2026-11-29）：新增汇报参考，合并原独立 research-reporting 的进展、导师讲稿、逐页讲解与审计模式；复核台账、发送认领与并发送审保护沿用 7.0.0。
 
 ## §0 职责
 
@@ -43,6 +43,7 @@ description: Use when continuing a research project, designing or preregistering
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
 | 论文润色、内容修订、科研汇报定稿 | [写作](references/manuscript-writing.md)；局部编辑不送整篇复核，正式定稿仍走点3 |
+| 进展汇报、导师/组会讲稿、PPT 逐页讲解 | [汇报](references/reporting.md)：选进展/快报/教学/审计/全景模式，省略操作流水，不自动转文件制作 |
 | 落笔前核对引用与数字绑定、审稿回复防编造 | `claim_citation_guard.py` 离线守卫：`--sources` 核 `[[cite:ID]]`、`--evidence` 核 `[[result:ID]]`、`--require-search-note` 核无检索降级；exit 0 通过、2 拒绝，只做机械核对 |
 | 需要有界组装已选原文摘录 | `evidence_context.py` 复用 sources JSON，保留来源 ID、位置与访问级别；不截断原文、不认证语义支持，详见[检索参考](references/retrieval-evidence.md) |
 | 插件CLI确有需要 | [调用参考](references/plugin-invocation.md)，不是开工强制体检 |
@@ -68,7 +69,7 @@ description: Use when continuing a research project, designing or preregistering
 | 2 | 正式判据出数后/登记前：JSON数字、未事后改判、辅助读数 |
 | 3 | 对外科研汇报定稿前：数字四要素、措辞边界、fragile处置 |
 
-上述点使用[独立复核流程](references/independent-review.md)：脚本向显式配置的 Responses provider 请求指定模型，固定 `xhigh`；缺失通道不发送。`review_completed` 与 `gate_passed` 分开，exit=0 只表示当前绑定版本通过，不是实证或新增授权。送审后保持静默：不催问、不重送、不空转；不得把未复核结果写成已通过。旧回执只在精确核实的兼容版本间接续，保留原回执、判词和阻断；已显式批准的次数按原分配累计，续批可省略两者以取消上限；未知变化拒绝。原始回执须转为平实中文，不得直接倾倒。
+三个点共用[独立复核流程](references/independent-review.md)。使用明确配置的 Responses provider、指定模型和 `xhigh`。报告复核是否完成、当前材料是否通过，并用平实中文说明对下一步的影响。历史意见按已验证的兼容范围接续，保留原判词及累计用量。回执丢失按该手册做一次有界查验，依据结果和原授权决定下一步。
 
 轮次与预算见 §2 共同条款；模式未过科研门仍不执行依赖步骤，不修改 ID 清零、不追求必过。输出预算 32768，截断与合同失败属未完成，不新增重试额度。命令、结构化修复与恢复边界见完整流程，不凭入口摘要送审。
 

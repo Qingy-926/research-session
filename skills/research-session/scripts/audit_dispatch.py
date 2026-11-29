@@ -1049,6 +1049,8 @@ def recover_format_baseline(path: str, receipt: dict[str, Any], checklist_count:
         if not changed:
             raise ValueError("no recoverable nonempty patch object")
         report = parse_review(json.dumps(normalized, ensure_ascii=False), checklist_count)
+        if any((finding.get("repair") or {}).get("missing_fields") for finding in report["findings"]):
+            raise ValueError("historical patch-object recovery requires a complete lossless patch")
         recovered = dict(receipt, report=report, round=1, review_counted=True)
         info = {"source_receipt": os.path.abspath(path), "source_sha256": sha256_hex(open_bytes(path)),
                 "original_round": 0, "effective_round": 1, "decision": report["decision"],
@@ -1495,7 +1497,8 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count):
                 raise ValueError("saved package appendix is not an exact continuation of the current bytes")
             if expected != pack_bytes:
                 with open(ledger._long_path(pack), "r+b") as stream:
-                    if stream.read() != pack_bytes:
+                    if (not ledger._ordinary_unlinked_file(pack) or os.fstat(stream.fileno()).st_nlink != 1
+                            or not os.path.samestat(os.fstat(stream.fileno()), os.stat(pack)) or stream.read() != pack_bytes):
                         raise ValueError("package changed during closeout")
                     stream.write(expected[len(pack_bytes):])
                     stream.flush()
@@ -1515,8 +1518,7 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count):
     return receipt_path
 
 
-def _main(offline_transport=None):
-    global REQUEST_STARTED, RECEIPT_PUBLISHED
+def parse_command():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--pack", help="复核包绝对路径")
     ap.add_argument("--point", type=int, choices=(1, 2, 3), help="复核点 1/2/3")
@@ -1560,10 +1562,11 @@ def _main(offline_transport=None):
     ap.add_argument("--ledger-note", help="解除发送意图的依据")
     ap.add_argument("--ledger-receipt", help="人工核对历史已发送意图对应的回执")
     ap.add_argument("--recovery-template", metavar="LOCK_ENTRY_ID", help="输出孤锁恢复核查草稿；不改状态")
+    ap.add_argument("--replace-unknown", metavar="OLD_INTENT_ENTRY", help="使用原任务授权和新包路径补做一次已核查的未知发送")
     ap.add_argument("--recover-send-lock", metavar="LOCK_ENTRY_ID", help="按独立核查证据恢复失败发送锁")
     ap.add_argument("--recovery-evidence", help="逐发送独立核查记录")
     ap.add_argument("--recovery-sha256", help="已核对的恢复核查记录 SHA256")
-    ap.add_argument("--confirm-recovery-review", action="store_true", help="已核实独立核查原件；不认证身份或授权重发")
+    ap.add_argument("--confirm-recovery-review", action="store_true", help="确认已核查所引用的证据与授权范围")
     ap.add_argument("--revoke-send-recovery", metavar="RECOVERY_ID", help="追加撤销恢复，不重建物理锁")
     ap.add_argument("--fixture-template", metavar="ENTRY_ID", help="输出逐条审核草稿；不写台账、不送审")
     ap.add_argument("--resolve-fixture", metavar="ENTRY_ID", help="追加已独立审核的夹具误登记纠错")
@@ -1571,7 +1574,16 @@ def _main(offline_transport=None):
     ap.add_argument("--fixture-sha256", help="预检时核对的审核记录 SHA256")
     ap.add_argument("--confirm-independent-review", action="store_true", help="确认已核实独立审核原件和职责分离；不认证身份")
     ap.add_argument("--revoke-fixture", metavar="ENTRY_ID", help="追加撤销夹具纠错；须配 --ledger-note")
-    args = ap.parse_args()
+    return ap.parse_args()
+
+
+def _dispatch_main(*, offline_transport=None):
+    global REQUEST_STARTED, RECEIPT_PUBLISHED, GUARDED_ID, GUARD_INSTANCE
+    REQUEST_STARTED = RECEIPT_PUBLISHED = False
+    GUARDED_ID = GUARD_INSTANCE = None
+    args = parse_command()
+    if args.probe and (args.dry_run or args.finish_review):
+        emit({"ok": False, "stage": "args", "error": "provider probe cannot be combined with a local operation"}, 2)
     if args.register_task_stop:
         allowed = {"--register-task-stop", "--task-approval", "--ledger-dir"}
         if (not args.task_approval or any(value.split("=", 1)[0] not in allowed
@@ -1630,7 +1642,6 @@ def _main(offline_transport=None):
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             emit({"ok": False, "local_only": True, "local_release_ready": False,
                   "stage": "verify_local_edits", "error": str(exc)}, 2)
-    unattended = None
     if args.unattended_state or args.unattended_action:
         if offline_transport is None:
             emit({"ok": False, "stage": "unattended", "error": "此版本仅支持离线运行夹具；不开放真实无人送审"}, 2)
@@ -1669,7 +1680,7 @@ def _main(offline_transport=None):
             if not args.recovery_evidence or not args.recovery_sha256:
                 raise ValueError("须提供 --recovery-evidence 和 --recovery-sha256")
             if not args.dry_run and not args.confirm_recovery_review:
-                raise ValueError("应用前须核实独立核查原件并给出 --confirm-recovery-review")
+                raise ValueError("应用前核实所引用的原件并给出 --confirm-recovery-review")
             result = review_ledger.recover_send_lock(
                 args.ledger_dir, args.recover_send_lock, args.recovery_evidence,
                 args.recovery_sha256, dry_run=args.dry_run)
@@ -1828,9 +1839,22 @@ def _main(offline_transport=None):
         emit({"ok": status == 200, "stage": "probe", "status": status, "models": ids},
              0 if status == 200 else 2)
 
+    if args.replace_unknown and (not args.task_approval or args.retry_truncated_tokens
+                                 or args.new_cycle or args.version_review or args.unattended_state):
+        emit({"ok": False, "stage": "args", "error": "replacement needs the original task and permits one request"}, 2)
     if not args.pack or not args.point:
         emit({"ok": False, "stage": "args", "error": "--pack 与 --point 均为必填"}, 2)
 
+    if args.dry_run or args.finish_review:
+        return _run_review(args, offline_transport)
+    if not args.inputs:
+        emit({"ok": False, "stage": "args", "error": "实际送审须 --inputs"}, 2)
+    return _guarded_send(args, offline_transport)
+
+
+def _run_review(args, offline_transport):
+    global REQUEST_STARTED, RECEIPT_PUBLISHED
+    unattended = None
     route = None
     if args.unattended_state or args.unattended_action:
         # 离线无人值守只走显式 offline_transport；不要求在线 provider，也不建路由。
@@ -1871,6 +1895,8 @@ def _main(offline_transport=None):
     baseline = None
     recovered_previous = None
     def reuse_receipt(receipt, path):
+        if args.replace_unknown:
+            emit({"ok": False, "stage": "replacement", "error": "a review receipt already exists; use the receipt directly"}, 2)
         if args.dry_run:
             emit({"ok": False, "dry_run": True, "stage": "dry_run",
                   "receipt": os.path.abspath(path), "reused": False}, 0)
@@ -1943,14 +1969,19 @@ def _main(offline_transport=None):
             raise ValueError("获取发送保护后 review_id 发生变化")
         if scope is None:
             raise ValueError("实际送审须 --inputs")
-        try:
-            ledger_summary = review_ledger.preflight(
-                args.ledger_dir, scope, binding["review_id"], binding["point"], read_only=args.dry_run)
-        except review_ledger.HistoryReconciliationError as exc:
-            emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
-        blocked = review_ledger.blocking_reason(ledger_summary)
-        if blocked is not None:
-            emit({"ok": False, "stage": blocked[0], "error": blocked[1], **blocked[2]}, 2)
+        # A dry run has no later claim. A send refreshes history at its atomic claim.
+        if args.dry_run:
+            try:
+                ledger_summary = review_ledger.preflight(
+                    args.ledger_dir, scope, binding["review_id"], binding["point"], read_only=True)
+            except review_ledger.HistoryReconciliationError as exc:
+                emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
+            if args.replace_unknown:
+                review_ledger.check_replacement(ledger_summary, args.replace_unknown, binding, args.pack,
+                                                args.task_approval, args.max_output_tokens)
+            blocked = review_ledger.blocking_reason(ledger_summary, replaces_unknown=args.replace_unknown)
+            if blocked is not None:
+                emit({"ok": False, "stage": blocked[0], "error": blocked[1], **blocked[2]}, 2)
         related = related_receipts(args.pack, binding, len(items), fixture=bool(unattended))
         if (not args.previous or args.new_cycle) and re.search(
                 r"(?m)^## 5\. 复核结论（[^\r\n]*自动填写）", pack_text):
@@ -2048,7 +2079,7 @@ def _main(offline_transport=None):
                         review_evidence.lint_pack(original, binding)
                         reuse_receipt(record, path)
                 raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
-        if args.task_approval:
+        if args.task_approval and args.dry_run:
             import review_task
             task_history = review_ledger.read_entries(args.ledger_dir)
             review_task.validate(args.task_approval, binding, scope, args.timeout, task_history)
@@ -2163,6 +2194,8 @@ def _main(offline_transport=None):
                     allow_existing_receipt=bool(args.previous) and not bool(args.new_cycle),
                     previous_path=args.previous if not args.new_cycle else None,
                     new_cycle=new_cycle,
+                    replaces_unknown=args.replace_unknown,
+                    output_cap=cap,
                     recovered_previous=recovered_previous is not None,
                     version_review=args.version_review,
                     task_timeout=args.timeout,
@@ -2371,7 +2404,8 @@ def _main(offline_transport=None):
                     temporary.close()
                     os.unlink(staged_path)
             with open(args.pack, "r+b") as fh:
-                if fh.read() != original:
+                if (not review_ledger._ordinary_unlinked_file(args.pack) or os.fstat(fh.fileno()).st_nlink != 1
+                        or not os.path.samestat(os.fstat(fh.fileno()), os.stat(args.pack)) or fh.read() != original):
                     raise ValueError("写回前复核包发生并行变化")
                 fh.write(block.encode("utf-8"))
                 fh.flush()
@@ -2433,52 +2467,8 @@ def _main(offline_transport=None):
     emit(result, code)
 
 
-def _dispatch_main(*, offline_transport=None):
-    global REQUEST_STARTED, RECEIPT_PUBLISHED, GUARDED_ID, GUARD_INSTANCE
-    REQUEST_STARTED = RECEIPT_PUBLISHED = False
-    GUARDED_ID = None
-    GUARD_INSTANCE = None
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--pack")
-    parser.add_argument("--point", type=int)
-    parser.add_argument("--inputs")
-    parser.add_argument("--verify-local-edits")
-    parser.add_argument("--expected-receipt-sha256")
-    parser.add_argument("--model")
-    parser.add_argument("--provider-config")
-    parser.add_argument("--responses-url")
-    parser.add_argument("--api-key-env")
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--transport", default="responses")
-    parser.add_argument("--ledger-dir")
-    parser.add_argument("--ledger-backfill")
-    parser.add_argument("--resolve-ledger")
-    parser.add_argument("--ledger-note")
-    parser.add_argument("--unattended-state")
-    parser.add_argument("--unattended-action")
-    parser.add_argument("--fixture-template")
-    parser.add_argument("--resolve-fixture")
-    parser.add_argument("--revoke-fixture")
-    parser.add_argument("--recovery-template")
-    parser.add_argument("--recover-send-lock")
-    parser.add_argument("--revoke-send-recovery")
-    parser.add_argument("--finish-review", action="store_true")
-    parser.add_argument("--register-task-stop")
-    for flag in ("--dry-run", "--lint-pack", "--validate-report", "--show-contract", "--probe"):
-        parser.add_argument(flag, action="store_true" if flag != "--validate-report" else "store")
-    args, _ = parser.parse_known_args()
-    if (args.verify_local_edits is not None or args.expected_receipt_sha256 is not None
-            or args.finish_review or args.register_task_stop is not None):
-        return _main(offline_transport)
-    if (args.unattended_state or args.unattended_action) and offline_transport is None:
-        return _main()
-    if (not args.pack or args.point not in (1, 2, 3) or not args.inputs or args.dry_run
-            or args.lint_pack or args.validate_report or args.show_contract or args.probe
-            or args.ledger_backfill or args.resolve_ledger
-            or args.fixture_template or args.resolve_fixture or args.revoke_fixture):
-        return _main(offline_transport)
-    if args.recovery_template or args.recover_send_lock or args.revoke_send_recovery:
-        return _main(offline_transport)
+def _guarded_send(args, offline_transport):
+    global GUARDED_ID, GUARD_INSTANCE
     if not args.unattended_state:
         try:
             responses_route(args, args.model)
@@ -2530,7 +2520,7 @@ def _dispatch_main(*, offline_transport=None):
         emit({"ok": False, "stage": "send_guard", "error": str(exc), "guard": lock_path}, 2)
     GUARDED_ID = review_id
     try:
-        return _main(offline_transport)
+        return _run_review(args, offline_transport)
     finally:
         if not REQUEST_STARTED or RECEIPT_PUBLISHED:
             review_ledger.release_send_guard(guard_home, lock_path, GUARD_INSTANCE)

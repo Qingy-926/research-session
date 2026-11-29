@@ -296,8 +296,9 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(result["proposed_repair_ids"], ["B1"])
         self.assertIn("apply_bounded_reviewer_patch", result["next_action"])
         del value["findings"][0]["repair"]["targets"]
-        with self.assertRaises(ValueError):
-            DISPATCH.parse_review(json.dumps(value), 7)
+        parsed = DISPATCH.parse_review(json.dumps(value), 7)
+        self.assertEqual(parsed["findings"][0]["repair"]["missing_fields"], ["targets"])
+        self.assertEqual(parsed["findings"][0]["kind"], "blocking")
 
     def test_optional_null_repair_on_nonimplementation_finding_does_not_crash(self):
         value = report("待整改", blocker=True)

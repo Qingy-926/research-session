@@ -129,7 +129,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
   --point 1 --validate-report "<原始报告JSON或旧回执>" --previous "<上一轮原报告或回执>"
 ```
 
-首审省略 `--previous`。退出 0 仅表示 `schema_validated=true`，`gate_passed/review_completed` 始终 false；`report` 是可读原意见，不是新一轮复核。旧回执回放核对原包绑定；原件不可读或包漂移时拒绝。原文只套 JSON 围栏或 evidence 用对象时做本地无损归一；缺事实证据、验收条件、当前 ID 未回应仍拒绝。`report=null` 不得作为实质基线发送。格式失败、截断与首审 `repair.patch`/`command` 对象的恢复，见[独立复核](independent-review.md#首审报告的受控格式纠正)。
+首审省略 `--previous`。本地校验显示 `schema_validated`，旧回执须与原包相符。JSON 围栏、可读的 evidence 对象可本地归一。非通过意见已给齐问题、证据、影响和验收条件时，建议补丁、测试用例或目标绑定不可用，只把修复标为 `needs_context`，逐项列缺口；保留原阻断，允许依据原证据自行整改。缺失判断所需证据、验收条件或对当前阻断的回应时，指出缺项并停止相关判断。`report=null` 的历史回执按[独立复核](independent-review.md#首审报告的受控格式纠正)处理。
 
 ### 受控格式纠正旁证
 

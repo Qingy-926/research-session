@@ -25,6 +25,7 @@
     "provider",
     "read_pack",
     "recovery_revocation",
+    "replacement",
     "recovery_template",
     "response_evidence",
     "review_closeout",
@@ -41,7 +42,7 @@
     "verify_local_edits",
     "verify_prefix"
   ],
-  "ledger_stages": ["ledger", "review_history", "review_scope"],
+  "ledger_stages": ["ledger", "replacement_pending", "review_history", "review_scope"],
   "error_stages": [
     "args",
     "append",

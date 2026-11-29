@@ -120,10 +120,12 @@ def test_bound_package_tampering_is_rejected(tmp_path):
         dispatch.recover_format_baseline(str(path), row, 1)
 
 
-def test_normal_parser_is_not_relaxed_for_new_patch_objects(tmp_path):
+def test_normal_parser_retains_blocker_without_an_applicable_patch(tmp_path):
     _, row, _ = fixture(tmp_path)
-    with pytest.raises(ValueError):
-        dispatch.parse_review(row["raw_report"], 1)
+    finding = dispatch.parse_review(row["raw_report"], 1)["findings"][0]
+    assert finding["kind"] == "blocking"
+    assert finding["repair"]["status"] == "needs_context"
+    assert finding["repair"]["missing_fields"] == ["patch"]
 
 
 def test_recovered_blocker_is_required_in_incremental_closure(tmp_path):

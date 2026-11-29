@@ -204,13 +204,19 @@ def parse_review(text, checklist_count, previous=None, disputes=None, *, first_r
             if repair["status"] == "patch_proposed":
                 if isinstance(repair.get("test_case"), dict) and repair["test_case"]:
                     repair["test_case"] = json.dumps(repair["test_case"], ensure_ascii=False, sort_keys=True)
-                if any(not isinstance(repair.get(k), str) or not repair[k].strip() for k in ("patch", "test_case")):
-                    raise ValueError("repair.patch须为非空字符串，test_case须为非空字符串或对象")
-                if not isinstance(repair.get("targets"), list) or not repair["targets"]:
-                    raise ValueError("repair补丁须绑定targets路径及SHA256")
-                for target in repair["targets"]:
-                    if not isinstance(target, dict) or not isinstance(target.get("path"), str) or not target["path"] or not isinstance(target.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", target["sha256"]):
-                        raise ValueError("repair.targets路径或SHA256无效")
+                missing = [key for key in ("patch", "test_case")
+                           if not isinstance(repair.get(key), str) or not repair[key].strip()]
+                targets = repair.get("targets")
+                if (not isinstance(targets, list) or not targets or any(
+                        not isinstance(t, dict) or not isinstance(t.get("path"), str) or not t["path"].strip()
+                        or not isinstance(t.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", t["sha256"])
+                        for t in targets)):
+                    missing.append("targets")
+                if missing:
+                    if (data["decision"] == "通过" or finding.get("domain") != "implementation"
+                            or finding["kind"] != "blocking"):
+                        raise ValueError("repair lacks usable " + ", ".join(missing))
+                    finding["repair"] = {"status": "needs_context", "reason": repair["reason"], "missing_fields": missing}
         if "quantitative_claim" in finding:
             check_reproduction(finding["quantitative_claim"])
         if finding["kind"] == "blocking":

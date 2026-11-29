@@ -126,7 +126,7 @@ class ProjectIdentityTest(unittest.TestCase):
             outside.mkdir()
             linked = project / "linked"
             command = subprocess.run(["cmd", "/c", "mklink", "/J", str(linked), str(outside)],
-                                     capture_output=True, text=True)
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.assertEqual(command.returncode, 0, command.stdout + command.stderr)
             (project / ".review-project.json").write_text(
                 json.dumps({"project_id": "study", "reviews_dir": "linked/reviews"}))
