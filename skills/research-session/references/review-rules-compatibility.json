@@ -1,5 +1,5 @@
 {
-  "current_rules_sha256": "7961528d825cdf53148c6f2918230fbce3b8e652f77f527653591c39558382e3",
+  "current_rules_sha256": "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23",
   "compatible_previous": {
     "c9ee288d6a5e34ef9146dddbe6ef4486631828a3f21344c434b0f76fc0126e3b": "Retain unified review verdicts for their bound evidence without an expiry check. New approvals may omit time and request limits. New sends recheck current recipient, authority, evidence and any explicit legacy limits. Journaled responses use the original send time when checking the originally bound approval.",
     "fa124add56f0904494fb39eda5e46072425a1181b030035bc97b83ae09c914cf": "Unified review preserves prior verdicts and supports same-chain remediation with fresh verification. Historical evidence and authority must be checked against the original scope.",

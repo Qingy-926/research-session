@@ -180,8 +180,11 @@ def _main(argv: list[str] | None = None) -> int:
                 args.version_review = receipt["round"] == 1
                 args.version_approval = receipt["binding"]["version"]["authorization"].get("path")
                 args.consumer_check = args.consumer_check or receipt["binding"]["consumer_check"]["path"]
-            binding = dispatch.make_binding(args, model, receipt["binding"]["pack_sha256"], for_send=False,
-                                            sent_at=dispatch.review_evidence.receipt_send_time(receipt))
+            sent_at = None
+            if args.task_approval or args.version_approval:
+                sent_at = dispatch.review_evidence.receipt_send_time(receipt)
+            binding = dispatch.make_binding(args, model, receipt["binding"]["pack_sha256"],
+                                            for_send=False, sent_at=sent_at)
             if "route" in receipt["binding"]:
                 route = receipt["binding"]["route"]
                 legacy = (isinstance(route, dict)

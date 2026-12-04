@@ -40,7 +40,7 @@ def timestamp(value):
 
 def receipt_send_time(receipt):
     """Use the dispatch timestamp when present, with the legacy receipt-time fallback."""
-    return timestamp(receipt.get("sent_at", receipt["created_at"]))
+    return timestamp(receipt["sent_at"] if "sent_at" in receipt else receipt["created_at"])
 
 
 def check_status(row):
