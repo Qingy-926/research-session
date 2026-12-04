@@ -28,11 +28,20 @@ PRUNE_DIRS = {
     ".idea", ".mypy_cache", ".ruff_cache",
 }
 TEST_PRUNE_DIRS = {".pytest_tmp", "pytest-regression"}
+# 文件缺失型卡死的解除范围。receipt 类仍优先使用 --resolve-fixture；
+# 只有回执已丢失/落在权威目录之外时才由本入口解除。
+DEADLOCK_KINDS = {"unreadable", "receipt", "lock", "coverage"}
+DEADLOCK_CATEGORIES = {"misregistered_fixture", "artifact_removed", "receipt_recovered", "lock_foreign"}
+DEADLOCK_SCHEMA = "research-session/deadlock-attestation/v1"
+RELEASED_RESOLUTIONS = {"send_lock_prepared", "send_lock_recovery_revoked", "send_lock_recovered"}
 
 
 def test_artifact_dir(name: str) -> bool:
     folded = name.casefold()
-    return folded in TEST_PRUNE_DIRS or folded.startswith(".rs-")
+    # pytest 的 --basetemp 常写成 .pytest_tmp_<场景>，只匹配精确名会漏掉整棵树，
+    # 使测试夹具被登记成历史记录且永久阻塞发送。
+    return (folded in TEST_PRUNE_DIRS or folded.startswith(".rs-")
+            or folded.startswith(".pytest_tmp"))
 
 
 def pruned_dir(name: str) -> bool:
@@ -293,7 +302,8 @@ def _fingerprint(value: dict[str, Any]) -> str:
         "guard_id", "lock_sha256", "lock_mtime_ns", "lock_size", "attempt_sha256",
         "recovery_id", "prepared_id", "archive", "pack_archive",
         "request_type", "source_receipt_sha256", "task_approval_sha256", "task_ancestors",
-        "correction_sha256", "task_id", "task_started_at",
+        "correction_sha256", "task_id", "task_started_at", "replaces_unknown_intent",
+        "prior_outcome", "recovery_request",
     )
     semantic = {key: value.get(key) for key in keys if key in value}
     raw = json.dumps(semantic, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
@@ -442,7 +452,8 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                recovered_previous: bool = False, *, unattended_round: int | None = None,
                task_approval: str | None = None, task_timeout: int = 1200,
                task_round: int | None = None, version_review: bool = False,
-               new_cycle: dict[str, Any] | None = None) -> dict[str, Any]:
+               new_cycle: dict[str, Any] | None = None, replaces_unknown: str | None = None,
+               output_cap: int | None = None) -> dict[str, Any]:
     """Atomically check history and claim the object before any model request."""
     verify_ledger_scope(home, scope["project_root"])
     path = ledger_path(home)
@@ -460,7 +471,9 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                     and row.get("pack") and norm_path(row["pack"]) == norm_path(pack)):
                 return {"claimed": False, "summary": summary, "reason": (
                     "review_history", "review package path is already reserved by review history", {})}
-        blocked = blocking_reason(summary)
+        if replaces_unknown:
+            check_replacement(summary, replaces_unknown, binding, pack, task_approval, output_cap)
+        blocked = blocking_reason(summary, replaces_unknown=replaces_unknown)
         if blocked is not None:
             return {"claimed": False, "reason": blocked, "summary": summary}
         if new_cycle:
@@ -549,14 +562,16 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             if not added:
                 raise ValueError("version send intent was not recorded")
             return {"claimed": True, "entry": added[0], "summary": summary}
-        if not allow_existing_receipt and summary["canonical_receipts"]:
-            return {
-                "claimed": False,
-                "reason": ("review_history",
-                           "该对象已有审查回执；复用原回执或按 --previous 整改，不得重复首审",
-                           {"ledger_entries": summary["canonical_receipts"]}),
-                "summary": summary,
-            }
+        if not allow_existing_receipt:
+            prior_receipts = [row for row in summary["group"] if row["kind"] == "receipt"]
+            if prior_receipts:
+                return {
+                    "claimed": False,
+                    "reason": ("review_history",
+                               "该对象已有审查回执；复用原回执或按 --previous 整改，不得重复首审",
+                               {"ledger_entries": summary["canonical_receipts"] or prior_receipts}),
+                    "summary": summary,
+                }
         if unattended_round is not None and (type(unattended_round) is not int or
                 unattended_round not in (1, 2, 3) or cycle != 1 or recovered_previous or
                 allow_existing_receipt != (unattended_round > 1)):
@@ -590,6 +605,11 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                     return {"claimed": False, "reason": ("review_history", "unfinished receipt requires investigation", {}), "summary": summary}
         entry = send_intent(scope, binding, pack, cycle,
                             revision=revision_value if "version" in binding else None)
+        if task_approval and output_cap is not None:
+            # Survives a process exit between dispatch and the first diagnostic write.
+            entry["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
+        if replaces_unknown:
+            entry["replaces_unknown_intent"] = replaces_unknown
         entry.update(task_authority)
         added = _append_locked(home, path, [entry])
         if not added:
@@ -738,10 +758,36 @@ def _coverage_unreadables(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
     return recovered
 
 
+def _coverage_settled(coverage: dict[str, Any] | None, cleared_paths: set[str]) -> bool:
+    """不可解析路径已逐条解除后，该次扫描不再算“待修复的不完整扫描”。"""
+    if coverage is None or coverage.get("failed_paths") or coverage.get("skipped_paths"):
+        return False
+    paths = [item["path"] for item in coverage.get("unreadable_paths") or []
+             if isinstance(item, dict) and isinstance(item.get("path"), str)]
+    return bool(paths) and all(norm_path(path) in cleared_paths for path in paths)
+
+
 def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
               point: int, canonical: str) -> dict[str, Any]:
     group = history_for(entries, project_id, review_id, point)
     canonical_real = norm_path(canonical)
+    revoked_deadlocks = {row.get("resolves") for row in entries
+                         if row.get("kind") == "resolution"
+                         and row.get("resolution_type") == "revoke_deadlock"}
+    # 每次汇总都重新校验审核记录，证据被删或改写即恢复阻塞。
+    valid_clearances = [row for row in entries if row.get("kind") == "resolution"
+                        and row.get("resolution_type") == "deadlock_cleared"
+                        and row.get("entry_id") not in revoked_deadlocks
+                        and _deadlock_resolution_valid(row, entries)]
+    deadlock_cleared = {row.get("resolves") for row in valid_clearances}
+    cleared_coverage_roots = {
+        norm_path(row["coverage_root"]) for row in valid_clearances
+        if isinstance(row.get("coverage_root"), str)}
+    # 历史 coverage 会把同一路径派生为另一条记录；按路径判定解除，避免逐条重复审核。
+    entries_with_unreadables = entries + _coverage_unreadables(entries)
+    cleared_unreadable_paths = {
+        norm_path(entry["path"]) for entry in entries_with_unreadables
+        if entry.get("entry_id") in deadlock_cleared and isinstance(entry.get("path"), str)}
     revoked = {row.get("resolves") for row in group if row.get("kind") == "resolution" and row.get("resolution_type") == "revoke_fixture"}
     corrections = [row for row in group if row.get("kind") == "resolution" and row.get("resolution_type") == "false_fixture" and row.get("entry_id") not in revoked]
     invalid_corrections = []
@@ -752,20 +798,22 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
             corrected.add(target["entry_id"])
         else:
             invalid_corrections.append(correction)
-    receipts = [entry for entry in group if entry.get("kind") == "receipt" and entry.get("entry_id") not in corrected]
+    receipts = [entry for entry in group if entry.get("kind") == "receipt"
+                and entry.get("entry_id") not in corrected]
     canonical_receipts = [entry for entry in receipts if _receipt_dir(entry) == canonical_real]
     existing_canonical_keys = {
         _receipt_key(entry) for entry in canonical_receipts if _receipt_exists(entry)
     }
     missing_receipts = [
         entry for entry in receipts
-        if not _receipt_exists(entry) and _receipt_key(entry) not in existing_canonical_keys
+        if entry["entry_id"] not in deadlock_cleared
+        and not _receipt_exists(entry) and _receipt_key(entry) not in existing_canonical_keys
     ]
     canonical_keys = {_receipt_key(entry) for entry in canonical_receipts}
     duplicate_copies: list[dict[str, Any]] = []
     outside_receipts: list[dict[str, Any]] = []
     for entry in receipts:
-        if _receipt_dir(entry) == canonical_real:
+        if entry["entry_id"] in deadlock_cleared or _receipt_dir(entry) == canonical_real:
             continue
         if entry.get("classification") == "duplicate_copy" or _receipt_key(entry) in canonical_keys:
             duplicate_copies.append(entry)
@@ -775,8 +823,7 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
     valid_recovered = [row for row in recovered if _send_recovery_valid(row, entries)]
     invalid_recovered = [row for row in recovered if row not in valid_recovered]
     resolutions = {entry.get("resolves") for entry in entries if entry.get("kind") == "resolution"
-                   and entry.get("resolution_type") not in
-                   {"send_lock_prepared", "send_lock_recovery_revoked", "send_lock_recovered"}}
+                   and entry.get("resolution_type") not in RELEASED_RESOLUTIONS}
     resolutions.update(row["resolves"] for row in valid_recovered)
     intents = [entry for entry in group if entry.get("kind") == "send_intent"]
     unresolved_intents = []
@@ -789,6 +836,8 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
     locks = [entry for entry in group if entry.get("kind") == "lock"]
     unknown_locks = []
     for lock in locks:
+        if lock.get("entry_id") in deadlock_cleared:
+            continue
         if (_owns_send_guard(lock.get("lock", ""), lock.get("guard_id"))
                 and lock.get("lock_sha256") == OWN_SEND_FILES[norm_path(lock["lock"])][0]):
             continue
@@ -801,27 +850,50 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
             continue
         unknown_locks.append(lock)
     scope_root = project_root_for_path(canonical_real) or os.path.dirname(os.path.dirname(canonical_real))
+    normalized_scope_root = norm_path(scope_root)
     coverage = latest_coverage(entries, project_id, scope_root)
     review_complete = False
     if coverage is not None:
         value = coverage.get("review_complete")
-        review_complete = coverage.get("scan_version") == 2 and coverage.get("complete") is True and (value is True or value is None)
+        # 只剩已逐条解除的不可解析项，或该根已显式解除，就按可复核处理。
+        forced = (_coverage_settled(coverage, cleared_unreadable_paths)
+                  or normalized_scope_root in cleared_coverage_roots)
+        review_complete = (
+            coverage.get("scan_version") == 2
+            and (coverage.get("complete") is True or forced)
+            and (value is True or value is None or forced))
     roots = {norm_path(entry["project_root"]) for entry in entries
              if entry.get("project_id") == project_id and isinstance(entry.get("project_root"), str)}
-    roots.add(norm_path(scope_root))
-    incomplete_roots = [root for root in sorted(roots)
-                        if (latest_coverage(entries, project_id, root) is None
-                            or latest_coverage(entries, project_id, root).get("complete") is not True
-                            or latest_coverage(entries, project_id, root).get("scan_version") != 2)]
+    roots.add(normalized_scope_root)
+    incomplete_roots = []
+    for root in sorted(roots):
+        if root in cleared_coverage_roots:
+            continue
+        root_coverage = coverage if root == normalized_scope_root else latest_coverage(entries, project_id, root)
+        if not _coverage_settled(root_coverage, cleared_unreadable_paths) and (
+                root_coverage is None or root_coverage.get("complete") is not True
+                or root_coverage.get("scan_version") != 2):
+            incomplete_roots.append(root)
     if incomplete_roots:
         review_complete = False
     project_unreadable = [
-        entry for entry in entries + _coverage_unreadables(entries)
+        entry for entry in entries_with_unreadables
         if entry.get("kind") == "unreadable" and entry.get("project_id") == project_id
         and entry.get("entry_id") not in resolutions
+        and entry.get("entry_id") not in deadlock_cleared
+        and not (isinstance(entry.get("path"), str)
+                 and norm_path(entry["path"]) in cleared_unreadable_paths)
     ]
+    cancelled_before_send = {row.get("resolves") for row in group
+                             if row.get("resolution_type") == "claim_cancelled_before_transport"}
+    replaced = {row.get("replaces_unknown_intent") for row in intents if row["entry_id"] not in cancelled_before_send}
+    pending_ids = {row["entry_id"] for row in intents if row["entry_id"] not in replaced}
+    pending_replacements = [row for row in valid_recovered
+                            if row.get("prior_outcome") == "unknown"
+                            and row["resolves"] in pending_ids]
     return {
         "group": [entry for entry in group if entry.get("entry_id") not in corrected], "canonical_receipts": canonical_receipts,
+        "pending_replacements": pending_replacements,
         "outside_receipts": outside_receipts, "duplicate_copies": duplicate_copies,
         "missing_receipts": missing_receipts,
         "unresolved_intents": unresolved_intents, "unknown_locks": unknown_locks,
@@ -836,7 +908,7 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
     }
 
 
-def blocking_reason(summary: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
+def blocking_reason(summary: dict[str, Any], *, replaces_unknown=None) -> tuple[str, str, dict[str, Any]] | None:
     if summary.get("invalid_lock_recoveries"):
         return ("review_history", "发送锁恢复证据已失效或被撤销；核对原恢复记录，不得自动重发",
                 {"ledger_entries": summary["invalid_lock_recoveries"]})
@@ -871,7 +943,42 @@ def blocking_reason(summary: dict[str, Any]) -> tuple[str, str, dict[str, Any]] 
         return ("review_scope",
                 "项目复核历史扫描不完整，不能当作没有历史记录；修复访问后重跑 --ledger-backfill",
                 {"coverage": summary["coverage"], "incomplete_roots": summary["incomplete_roots"]})
+    pending = summary.get("pending_replacements", [])
+    if pending and (len(pending) != 1 or pending[0]["resolves"] != replaces_unknown):
+        return ("replacement_pending", "旧发送终态未知；仅可按原授权补做绑定的一次请求",
+                {"ledger_entries": pending})
     return None
+
+
+def check_replacement(summary, original_entry, binding, pack, task_approval, output_cap):
+    pending = summary.get("pending_replacements", [])
+    if len(pending) != 1 or pending[0]["resolves"] != original_entry or not task_approval:
+        raise ValueError("replacement requires an unused reservation and the original task approval")
+    value = _read_recovery_evidence(pending[0]["evidence_source"], pending[0]["evidence_sha256"])
+    target = value["target"]
+    request = _unknown_request(target)
+    old = request["binding"]
+    if old["rules_sha256"] != binding["rules_sha256"]:
+        from audit_dispatch import compatible_rules_transition
+        compatible_rules_transition(old["rules_sha256"], binding, action="replace_unknown")
+    if (not _ordinary_unlinked_file(pack) or norm_path(target["pack"]) == norm_path(pack)
+            or norm_path(pending[0]["pack_archive"]) == norm_path(pack)
+            or norm_path(os.path.dirname(pack)) != canonical_reviews(target["project_root"])
+            or any(old.get(k) != binding.get(k) for k in old.keys() | binding.keys()
+                   if k not in {"rules_sha256", "compatibility_manifest_sha256"})
+            or type(output_cap) is not int or output_cap > request["max_output_tokens"]
+            or norm_path(task_approval) != norm_path(old["task_approval"]["path"])):
+        raise ValueError("replacement requires an independent package, identical inputs, rules, route and approval, and the original output limit")
+    _check_no_saved_response(target)
+
+
+def _check_no_saved_response(target):
+    from review_continuity import response_record_path
+    guard_id = target["lock"]["guard_id"]
+    paths = [response_record_path(target["pack"], guard_id), target["pack"] + ".review.json",
+             os.path.join(os.path.dirname(target["pack"]), ".audit-receipt-" + guard_id + ".pending")]
+    if any(os.path.lexists(_long_path(path)) for path in paths):
+        raise ValueError("a local response or receipt is available; reconcile that request first")
 
 
 def _read_json(path: str) -> Any:
@@ -1282,6 +1389,12 @@ def resolve_intent(home: str | None, entry_id: str, note: str,
         target = next((entry for entry in entries if entry.get("entry_id") == entry_id), None)
         if target is None or target.get("kind") != "send_intent":
             raise ValueError("未找到发送意图")
+        if not receipt_path and (target.get("task_approval_sha256") or target.get("request_type")
+                or any(row.get("intent_id") == target["intent_id"] and row["kind"] in {"attempt", "receipt"}
+                       or row.get("replaces_unknown_intent") == entry_id
+                       or row.get("resolution_type") == "send_lock_recovered" and row.get("resolves") == entry_id
+                       for row in entries)):
+            raise ValueError("a native request cannot be marked unsent by a note; inspect the bound send evidence")
         extra = {}
         if receipt_path:
             data = _read_json(receipt_path)
@@ -1386,14 +1499,21 @@ def _pid_started_at(pid: int) -> float | None:
     kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.GetProcessTimes.argtypes = (wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4))
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    handle = kernel.OpenProcess(0x1000, False, pid)
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
     if not handle:
         error = ctypes.get_last_error()
         if error == 87:  # ERROR_INVALID_PARAMETER: the PID no longer exists.
             return None
         raise ValueError("cannot inspect owner process: %s" % error)
     try:
+        wait = kernel.WaitForSingleObject(handle, 0)
+        if wait == 0:  # An exited process may still have open handles.
+            return None
+        if wait != 258:  # WAIT_TIMEOUT means the process is running.
+            raise ValueError("cannot determine owner process state")
         created, exited, kernel_time, user_time = (wintypes.FILETIME() for _ in range(4))
         if not kernel.GetProcessTimes(handle, created, exited, kernel_time, user_time):
             raise ValueError("cannot inspect owner creation time")
@@ -1605,7 +1725,7 @@ def _recovery_snapshot(home: str | None, entry_id: str, *, archived_lock: str | 
             raise ValueError("failed attempt is not bound to this intent/lock")
         proof.update(entry_id=row["entry_id"], failure_kind=attempt.get("failure_kind"),
                      created_at=attempt["created_at"])
-        if proof["path"] not in [item["path"] for item in attempts]:
+        if all(norm_path(proof["path"]) != norm_path(item["path"]) for item in attempts):
             attempts.append(proof)
     # A receipt is reconciled as a distinct terminal state, never erased or recounted.
     receipts = []
@@ -1653,6 +1773,8 @@ def _recovery_snapshot(home: str | None, entry_id: str, *, archived_lock: str | 
                  pack_snapshot_sha256=pack_snapshot_sha,
                  lock=snapshot, attempts=sorted(attempts, key=lambda item: item["path"]),
                  receipts=sorted(receipts, key=lambda item: item["path"]))
+    if not attempts and intent.get("recovery_request") and intent.get("entry_id") == _fingerprint(intent):
+        bound["recovery_request"] = intent["recovery_request"]
     return dict(schema="research-session/send-lock-recovery/v1", target=bound,
                 owner_state=owner_state, decision=None, outcome=None, operator="", reviewer="",
                 reviewed_at=None, basis="", limitations="", review_record=None,
@@ -1667,6 +1789,30 @@ def send_lock_recovery_template(home: str | None, entry_id: str) -> dict[str, An
         _release_ledger(mutex)
 
 
+def _unknown_request(target):
+    if not target["intent_id"] or not target["lock"]["guard_id"] or target["receipts"]:
+        raise ValueError("replacement requires an identified ordinary send with no receipt")
+    if not target["attempts"]:
+        request = target.get("recovery_request") or {}
+    elif len(target["attempts"]) == 1:
+        item = target["attempts"][0]
+        raw, request = _read_json_snapshot(item["path"])
+        uncertain_http = request.get("failure_kind") == "http_error" and (
+            request.get("status") in (408, 409, 499) or 500 <= (request.get("status") or 0) <= 599)
+        if (hashlib.sha256(raw).hexdigest() != item["sha256"]
+                or request.get("intent_id") != target["intent_id"]
+                or request.get("guard_id") != target["lock"]["guard_id"]
+                or not (uncertain_http or request.get("failure_kind") in {"transport", "response_incomplete"})
+                or (request.get("upstream") or {}).get("response_status") in {
+                    "completed", "failed", "incomplete", "cancelled"}):
+            raise ValueError("old request identity or unknown outcome cannot be verified")
+    else:
+        raise ValueError("multiple distinct attempts need individual accounting")
+    if not isinstance(request.get("binding"), dict) or type(request.get("max_output_tokens")) is not int:
+        raise ValueError("original send binding and output budget are missing")
+    return request
+
+
 def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
     if _bound_file(path)["sha256"] != sha256:
         raise ValueError("recovery evidence changed")
@@ -1675,9 +1821,13 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
             or (value.get("decision"), value.get("outcome")) not in {
                 ("recover_failed_send", "not_accepted"),
                 ("recover_failed_send", "terminated_without_valid_review"),
-                ("reconcile_receipted_send", "receipt_preserved")}
+                ("reconcile_receipted_send", "receipt_preserved"),
+                ("reserve_one_replacement", "unknown")}
             or any(not isinstance(value.get(key), str) or not value[key].strip()
-                   for key in ("operator", "reviewer", "basis", "limitations"))
+                   for key in ("operator", "basis", "limitations"))):
+        raise ValueError("per-send recovery assessment is incomplete")
+    if value["outcome"] != "unknown" and (
+            not isinstance(value.get("reviewer"), str) or not value["reviewer"].strip()
             or value["operator"].strip().casefold() == value["reviewer"].strip().casefold()):
         raise ValueError("independent per-send recovery assessment is incomplete")
     _aware_epoch(value["reviewed_at"])
@@ -1686,6 +1836,27 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
             or _bound_file(record["path"]) != record):
         raise ValueError("independent review original is absent or changed")
     target = value["target"]
+    if value["decision"] == "reserve_one_replacement":
+        approval = _unknown_request(target)["binding"].get("task_approval")
+        if (not isinstance(approval, dict)
+                or _bound_file(approval["path"])["sha256"] != approval["sha256"]):
+            raise ValueError("original task approval cannot be verified")
+        approved = _read_json(approval["path"])
+        source = approved["approval_source"]
+        excerpt = value.get("authorization_excerpt")
+        if (approved.get("allow_unknown_replacement", True) is not True
+                or _bound_file(source["path"]) != source or value.get("duplicate_risk_authority") != source
+                or value.get("duplicate_cost_and_delivery_covered") is not True
+                or not isinstance(excerpt, str) or not excerpt.strip()
+                or excerpt not in open_text_source(source["path"])
+                or _aware_epoch(value["reviewed_at"]) < max(_aware_epoch(item["created_at"]) for item in
+                    target["attempts"] or [{"created_at": target["intent_created_at"]}])):
+            raise ValueError("bind the original authority and its terms covering possible duplicate cost and delivery")
+        if not _explicit_replacement_terms(excerpt, source["path"]):
+            raise ValueError("original authority must cover a new delivery and a possible duplicate charge")
+        if "max_requests" not in approved and not re.search(r"\bbudget\b|预算|经费", excerpt, re.I):
+            raise ValueError("original budget for the possible second charge is missing")
+        return value
     if bool(target["receipts"]) != (value["decision"] == "reconcile_receipted_send"):
         raise ValueError("receipt state requires its distinct reconciliation decision")
     for receipt in target["receipts"]:
@@ -1768,6 +1939,29 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
     return value
 
 
+def open_text_source(path):
+    with open(_long_path(path), encoding="utf-8-sig") as source:
+        return source.read()
+
+
+def _explicit_replacement_terms(excerpt, path):
+    # Machine-check scope words and the full cited paragraph. The host must
+    # verify its meaning, authorship and conditions against the original decision.
+    lines = {line.strip() for line in open_text_source(path).splitlines() if line.strip()}
+    paragraphs = [line.strip() for line in excerpt.splitlines() if line.strip()]
+    text = excerpt.casefold()
+    if not paragraphs or not all(line in lines for line in paragraphs):
+        return False
+    if re.search(r"\b(?:not|never|forbid|prohibited|unauthorized)\b|未经|不允许|不得|不能|禁止|不授权|未授权|请勿", text):
+        return False
+    return all(re.search(pattern, text) for pattern in (
+        r"\b(?:allow(?:ed)?|may|authoriz(?:e|ed)|approv(?:e|ed)|permit(?:ted)?)\b|允许|授权|批准|同意|可以",
+        r"replac|re[- ]?send|re[- ]?submit|duplicat|补做|补发|重发|重送|重新送审|再发",
+        r"deliver|send|submit|送达|外发|发送|送审|外审",
+        r"bill|charg|cost|计费|收费|扣费|费用|开销",
+        r"duplicat|twice|second|both|重复|二次|两次|两笔|双份|原请求也"))
+
+
 def _send_recovery_valid(row: dict[str, Any], entries: list[dict[str, Any]],
                          *, require_complete: bool = True) -> bool:
     try:
@@ -1786,6 +1980,7 @@ def _send_recovery_valid(row: dict[str, Any], entries: list[dict[str, Any]],
                          if item.get("prepared_id") == prepared["entry_id"]
                          and item.get("resolution_type") == "send_lock_recovered"}
         return (row["resolves"] in ids
+                and row.get("prior_outcome") == ("unknown" if value["outcome"] == "unknown" else None)
                 and (not require_complete or completed_ids == set(ids))
                 and all(row.get(key) == original.get(key) == target.get(key)
                         for key in ("project_id", "project_root", "review_id", "point"))
@@ -1829,7 +2024,9 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
             if target["intent_entry_id"]:
                 expected.add(target["intent_entry_id"])
             if {row["resolves"] for row in completed} == expected:
-                return dict(result, already_completed=True, applied=False)
+                return dict(result, already_completed=True, applied=False, **(
+                    {"prior_outcome": "unknown", "replacement_of": target["intent_entry_id"]}
+                    if value["outcome"] == "unknown" else {}))
         lock_path = target["lock"]["path"]
         lock_io = _long_path(lock_path)
         archived = os.path.isfile(_long_path(archive)) and _bound_file(archive)["sha256"] == target["lock"]["sha256"]
@@ -1842,6 +2039,21 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
             raise ValueError("missing lock without a bound prepared recovery/archive")
         if fresh["target"] != target:
             raise ValueError("recovery snapshot changed; obtain a fresh independent assessment")
+        if value["outcome"] == "unknown":
+            _check_no_saved_response(target)
+            intent = next(row for row in entries if row["entry_id"] == target["intent_entry_id"])
+            if intent.get("replaces_unknown_intent") or intent.get("request_type"):
+                raise ValueError("a replacement or format request cannot itself be replaced")
+            import review_task
+            old = _unknown_request(target)["binding"]
+            approval = old["task_approval"]["path"]
+            scope = dict(target, canonical=canonical_reviews(target["project_root"]))
+            # Finish a previously prepared local reservation even if its authority
+            # has since expired. The dispatcher rechecks live authority before sending.
+            if not prepared:
+                review_task.validate(approval, old, scope, 1, entries)
+                review_task.claim_authority(approval, old, scope, entries)
+            result.update(prior_outcome="unknown", replacement_of=target["intent_entry_id"])
         if dry_run:
             return result
         if prepared is None:
@@ -1864,6 +2076,7 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
             resolved_ids.append(target["intent_entry_id"])
         resolutions = [_base("resolution", target, target["review_id"], target["point"],
                              resolution_type="send_lock_recovered", resolves=resolved,
+                             prior_outcome="unknown" if value["outcome"] == "unknown" else None,
                              recovery_id=prepared["recovery_id"], prepared_id=prepared["entry_id"],
                              evidence_source=evidence, evidence_sha256=evidence_sha256,
                              archive=archive, pack_archive=pack_archive)
@@ -2092,24 +2305,55 @@ def _prepare_fixture_correction(entries: list[dict[str, Any]], entry_id: str,
     return correction
 
 
-def resolve_reviewed_fixture(home: str | None, entry_id: str, attestation: str,
-                             attestation_sha256: str, *, dry_run: bool = False) -> dict[str, Any]:
-    """Bind a separately reviewed attestation; identity and judgment remain external trust."""
+def _record_reviewed_resolution(home, entry_id, attestation, attestation_sha256, dry_run, prepare):
     if (not isinstance(attestation_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", attestation_sha256)
             or not isinstance(attestation, str) or not os.path.isabs(attestation)):
         raise ValueError("需要复核记录绝对路径和 SHA256")
     if dry_run:
-        return _prepare_fixture_correction(read_entries(home), entry_id, attestation, attestation_sha256)
+        return prepare(read_entries(home), entry_id, attestation, attestation_sha256)
     path = ledger_path(home)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lock = _acquire(path)
     try:
+        value = prepare(read_entries(home), entry_id, attestation, attestation_sha256)
+        if "entry_id" in value:
+            return value
+        value["occurrence_id"] = uuid.uuid4().hex
+        return _append_locked(home, path, [value])[0]
+    finally:
+        try:
+            _release_ledger(lock)
+        except FileNotFoundError:
+            pass
+
+
+def resolve_reviewed_fixture(home: str | None, entry_id: str, attestation: str,
+                             attestation_sha256: str, *, dry_run: bool = False) -> dict[str, Any]:
+    """Bind a separately reviewed attestation; identity and judgment remain external trust."""
+    return _record_reviewed_resolution(home, entry_id, attestation, attestation_sha256,
+                                       dry_run, _prepare_fixture_correction)
+
+
+def _revoke_reviewed_resolution(home, entry_id, note, resolution_type, revocation_type, missing):
+    if not isinstance(note, str) or not note.strip():
+        raise ValueError("撤销须提供核查说明")
+    path = ledger_path(home)
+    lock = _acquire(path)
+    try:
         entries = read_entries(home)
-        correction = _prepare_fixture_correction(entries, entry_id, attestation, attestation_sha256)
-        if "entry_id" in correction:
-            return correction
-        correction["occurrence_id"] = uuid.uuid4().hex
-        return _append_locked(home, path, [correction])[0]
+        target = next((row for row in reversed(entries) if row.get("kind") == "resolution"
+                       and row.get("resolution_type") == resolution_type
+                       and row.get("resolves") == entry_id), None)
+        if target is None:
+            raise ValueError(missing)
+        prior = next((row for row in entries if row.get("kind") == "resolution"
+                      and row.get("resolution_type") == revocation_type
+                      and row.get("resolves") == target["entry_id"]), None)
+        if prior is not None:
+            return prior
+        return _append_locked(home, path, [_base(
+            "resolution", target, target.get("review_id"), target.get("point"),
+            resolution_type=revocation_type, resolves=target["entry_id"], note=note.strip())])[0]
     finally:
         try:
             _release_ledger(lock)
@@ -2118,21 +2362,151 @@ def resolve_reviewed_fixture(home: str | None, entry_id: str, attestation: str,
 
 
 def revoke_false_receipt_resolution(home: str | None, entry_id: str, note: str) -> dict[str, Any]:
-    if not isinstance(note, str) or not note.strip():
-        raise ValueError("撤销须提供核查说明")
-    path = ledger_path(home)
-    lock = _acquire(path)
+    return _revoke_reviewed_resolution(home, entry_id, note, "false_fixture", "revoke_fixture",
+                                       "没有可撤销纠错")
+
+
+def _deadlock_target_keys(target: dict[str, Any]) -> dict[str, Any]:
+    return {key: target.get(key) for key in
+            ("entry_id", "kind", "project_id", "project_root", "path", "receipt",
+             "receipt_sha256", "review_id", "point", "lock", "lock_sha256", "scan_id")
+            if key in target}
+
+
+def _find_recovery_target(entries: list[dict[str, Any]], entry_id: Any) -> dict[str, Any] | None:
+    """历史汇总条目不在台账里，需连同覆盖率派生的不可解析记录一起查找。"""
+    if not isinstance(entry_id, str):
+        return None
+    target = next((entry for entry in entries if entry.get("entry_id") == entry_id), None)
+    if target is None:
+        target = next((entry for entry in _coverage_unreadables(entries)
+                       if entry.get("entry_id") == entry_id), None)
+    return target
+
+
+def _find_deadlock_target(entries: list[dict[str, Any]], entry_id: Any) -> dict[str, Any] | None:
+    target = _find_recovery_target(entries, entry_id)
+    if target is None or target.get("kind") not in DEADLOCK_KINDS:
+        return None
+    return target
+
+
+def _deadlock_document_valid(review: Any, target: dict[str, Any], category: Any,
+                             attestation: str) -> bool:
+    if (not isinstance(review, dict) or review.get("schema") != DEADLOCK_SCHEMA
+            or review.get("target") != _deadlock_target_keys(target)
+            or category not in DEADLOCK_CATEGORIES or review.get("category") != category):
+        return False
+    if any(not isinstance(review.get(key), str) or not review[key].strip()
+           for key in ("reviewer", "operator", "reviewed_at", "basis", "limitations")):
+        return False
+    if review["reviewer"].strip().casefold() == review["operator"].strip().casefold():
+        return False
     try:
-        entries = read_entries(home)
-        target = next((x for x in reversed(entries) if x.get("kind") == "resolution" and x.get("resolution_type") == "false_fixture" and x.get("resolves") == entry_id), None)
-        if target is None:
-            raise ValueError("没有可撤销纠错")
-        prior = next((x for x in entries if x.get("kind") == "resolution" and x.get("resolution_type") == "revoke_fixture" and x.get("resolves") == target["entry_id"]), None)
-        if prior is not None:
-            return prior
-        return _append_locked(home, path, [_base("resolution", target, target.get("review_id"), target.get("point"), resolution_type="revoke_fixture", resolves=target["entry_id"], note=note.strip())])[0]
-    finally:
-        try:
-            _release_ledger(lock)
-        except FileNotFoundError:
-            pass
+        moment = datetime.datetime.fromisoformat(
+            re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", review["reviewed_at"]))
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        return False
+    evidence = review.get("evidence")
+    record = review.get("review_record")
+    if (not isinstance(evidence, list) or not evidence or not isinstance(record, dict)
+            or not isinstance(record.get("path"), str)
+            or norm_path(record["path"]) == norm_path(attestation)):
+        return False
+    for item in [record, *evidence]:
+        if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                or not os.path.isabs(item["path"]) or not _ordinary_unlinked_file(item["path"])
+                or _file_sha256(item["path"]) != item.get("sha256")):
+            return False
+    # 回执解除须在已校验的证据中保留与台账摘要一致的原件；审核记录本身不算原件证据。
+    if (target.get("kind") == "receipt") != (category == "receipt_recovered"):
+        return False
+    if category == "receipt_recovered" and not any(
+            item["sha256"] == target.get("receipt_sha256") for item in evidence):
+        return False
+    if target.get("kind") == "coverage":
+        if not isinstance(review.get("coverage_root"), str) or not review["coverage_root"].strip():
+            return False
+        if norm_path(review["coverage_root"]) != norm_path(target.get("project_root", "")):
+            return False
+    return True
+
+
+def _deadlock_resolution_valid(row: dict[str, Any], entries: list[dict[str, Any]]) -> bool:
+    try:
+        target = _find_deadlock_target(entries, row.get("resolves"))
+        attestation = row["attestation"]
+        if (target is None or row.get("project_id") != target.get("project_id")
+                or row.get("project_root") != target.get("project_root")
+                or row.get("target_snapshot") != _deadlock_target_keys(target)
+                or not _ordinary_unlinked_file(attestation)
+                or _file_sha256(attestation) != row.get("attestation_sha256")):
+            return False
+        review = _read_json(attestation)
+        return _deadlock_document_valid(review, target, row.get("category"), attestation)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def deadlock_attestation_template(home: str | None, entry_id: str) -> dict[str, Any]:
+    entries = read_entries(home)
+    target = _find_deadlock_target(entries, entry_id)
+    if target is None:
+        raise ValueError("未找到可解除的卡死记录")
+    return {"schema": DEADLOCK_SCHEMA, "target": _deadlock_target_keys(target),
+            "category": None, "reviewer": "", "operator": "", "reviewed_at": "",
+            "basis": "", "limitations": "", "coverage_root": "",
+            "evidence": [], "review_record": {"path": "", "sha256": ""}}
+
+
+def _prepare_deadlock_clearance(entries: list[dict[str, Any]], entry_id: str,
+                                attestation: str, attestation_sha256: str) -> dict[str, Any]:
+    target = _find_deadlock_target(entries, entry_id)
+    if target is None:
+        raise ValueError("未找到可解除的卡死记录")
+    review = _read_json(attestation)
+    category = review.get("category") if isinstance(review, dict) else None
+    value = _base("resolution", target, target.get("review_id"), target.get("point"),
+                  resolution_type="deadlock_cleared", resolves=entry_id,
+                  target_snapshot=_deadlock_target_keys(target), category=category,
+                  attestation=os.path.abspath(attestation), attestation_sha256=attestation_sha256)
+    if target.get("kind") == "coverage":
+        value["coverage_root"] = norm_path(review.get("coverage_root") or target.get("project_root", ""))
+    if not _deadlock_resolution_valid(value, entries):
+        raise ValueError("卡死解除证据绑定无效，停止解除")
+    revoked = {row.get("resolves") for row in entries if row.get("kind") == "resolution"
+               and row.get("resolution_type") == "revoke_deadlock"}
+    active = [row for row in entries if row.get("kind") == "resolution"
+              and row.get("resolution_type") == "deadlock_cleared"
+              and row.get("resolves") == entry_id and row.get("entry_id") not in revoked]
+    if len(active) > 1:
+        raise ValueError("存在冲突解除记录，停止")
+    if active:
+        existing = active[0]
+        if (existing.get("attestation_sha256") != attestation_sha256
+                or existing.get("category") != category):
+            raise ValueError("现有解除证据不同；先显式撤销再重新审核")
+        return existing
+    return value
+
+
+def resolve_deadlock(home: str | None, entry_id: str, attestation: str,
+                     attestation_sha256: str, *, dry_run: bool = False) -> dict[str, Any]:
+    """按独立审核记录解除文件缺失型卡死；不改写原记录，只追加可撤销的解除。"""
+    return _record_reviewed_resolution(home, entry_id, attestation, attestation_sha256,
+                                       dry_run, _prepare_deadlock_clearance)
+
+
+def revoke_deadlock_resolution(home: str | None, entry_id: str, note: str) -> dict[str, Any]:
+    return _revoke_reviewed_resolution(home, entry_id, note, "deadlock_cleared", "revoke_deadlock",
+                                       "没有可撤销的卡死解除")
+
+
+def recovery_target(home: str | None, entry_id: str) -> dict[str, Any]:
+    """Read the recorded target, including unreadable records derived from coverage."""
+    target = _find_recovery_target(read_entries(home), entry_id)
+    if target is None or target.get("kind") not in DEADLOCK_KINDS | {"send_intent"}:
+        raise ValueError("未找到对应台账记录")
+    return _deadlock_target_keys(target)

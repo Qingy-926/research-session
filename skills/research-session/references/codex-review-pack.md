@@ -96,6 +96,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
 
 - **用 Git Bash 调用**：stdout 为一行 ASCII 转义 JSON，过程信息走 stderr（避免 PowerShell 5.1 按 GBK 误读 UTF-8）。
 - **状态与退出码**：`decision` 为通过/待整改/不通过/未完成；`review_completed` 表示形成有效裁决，`gate_passed` 表示当前绑定版本通过。exit `0` = 通过，`3` = 待整改/不通过或轮次上限，`2` = 未完成；`--probe`/`--dry-run` 的 `0` 不产生通过裁决，dry-run 的 `gate_passed=false`。
+- **正式复核的裁决优先级**：存在已证实 blocking 缺陷时判不通过或待整改，不得因同时缺证改成未完成；未完成仅用于无已证实阻断且必要材料不足。缺证类阻断用 `domain=evidence`，实现/科学/文字缺陷分别用 `domain=implementation/scientific/wording`。候选首审仍按原合同处理 `missing_evidence`。
 - 脚本只追加结论段到包尾并复验正文前缀 SHA256；同包旁生成不可覆盖的 `<包名>.review.json` 作为证据回执，不是第二套状态板。
 - 送审保护、台账分类、`--ledger-backfill`、扫描失败阻断、未知发送解除，见[独立复核](independent-review.md) §6 第 1、6 条。包只能从项目权威 `01-资料/reviews` 送审；同一项目/ID/点只允许一个进程发送。
 - 三点均无默认审计模型；必须显式 `--model` 或配置 provider。通道仅为显式 Responses provider（URL 以 `/responses` 结尾，凭据只从 `api_key_env` 读取）；未配置返回 `provider_not_configured`，不取锁、不发请求；不可用时停下报告，不做直连兜底。连接/HTTP/流失败/缺终态与审查否决分开；每次发送最多一次 HTTP 请求；截断默认不重发，显式 `--retry-truncated-tokens` 才重试一次。
@@ -129,7 +130,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
   --point 1 --validate-report "<原始报告JSON或旧回执>" --previous "<上一轮原报告或回执>"
 ```
 
-首审省略 `--previous`。退出 0 仅表示 `schema_validated=true`，`gate_passed/review_completed` 始终 false；`report` 是可读原意见，不是新一轮复核。旧回执回放核对原包绑定；原件不可读或包漂移时拒绝。原文只套 JSON 围栏或 evidence 用对象时做本地无损归一；缺事实证据、验收条件、当前 ID 未回应仍拒绝。`report=null` 不得作为实质基线发送。格式失败、截断与首审 `repair.patch`/`command` 对象的恢复，见[独立复核](independent-review.md#首审报告的受控格式纠正)。
+首审省略 `--previous`。本地校验显示 `schema_validated`，旧回执须与原包相符。JSON 围栏、可读的 evidence 对象可本地归一。非通过意见已给齐问题、证据、影响和验收条件时，建议补丁、测试用例或目标绑定不可用，只把修复标为 `needs_context`，逐项列缺口；保留原阻断，允许依据原证据自行整改。缺失判断所需证据、验收条件或对当前阻断的回应时，指出缺项并停止相关判断。`report=null` 的历史回执按[独立复核](independent-review.md#首审报告的受控格式纠正)处理。
 
 ### 受控格式纠正旁证
 

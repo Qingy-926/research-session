@@ -18,6 +18,7 @@ PREVIOUS_V530 = "8e3b401014c98a9cffd055525bcc57c00ba75a177f2c0c787c19afed5456f10
 PREVIOUS_V600 = "d2033a26e563685d060b699c254ae94e5a13f6e03a49e73ee925f3332064f2a0"
 PREVIOUS_V610 = "3ee3b2e61abd2574b7c6d6563f5b86904c4f8a4c4ea2901e0f92c5095c7bc280"
 PREVIOUS_V640 = "885c93901e2010d6eeb2e441ca977b70e671179da2313c7d1fa75f0ffffbc1bf"
+PREVIOUS_V740 = "8ced4685c341a9139d43eb11d4f5eeaf394d8628c81c8c2b8b60d15ad570539d"
 BOUND_FILES = list(rule_sources.RULE_FILES)
 
 
@@ -87,6 +88,20 @@ def test_v640_receipt_accepts_the_narrower_rule_binding(dispatch, binding):
     transition = dispatch.compatible_rules_transition(PREVIOUS_V640, binding)
     assert transition["previous_rules_sha256"] == PREVIOUS_V640
     assert transition["current_rules_sha256"] == binding["rules_sha256"]
+
+
+@pytest.mark.parametrize("action", ["local_preflight", "remediation"])
+def test_v740_stop_guidance_change_preserves_receipt_continuation(dispatch, binding, action):
+    transition = dispatch.compatible_rules_transition(PREVIOUS_V740, binding, action=action)
+    assert transition["previous_rules_sha256"] == PREVIOUS_V740
+    assert transition["current_rules_sha256"] == binding["rules_sha256"]
+    assert transition["action"] == action
+
+
+@pytest.mark.parametrize("action", ["version_review", "replace_unknown"])
+def test_v740_stop_guidance_change_does_not_extend_verified_actions(dispatch, binding, action):
+    with pytest.raises(ValueError, match="not been verified for action"):
+        dispatch.compatible_rules_transition(PREVIOUS_V740, binding, action=action)
 
 
 def test_point_three_criteria_files_are_bound():

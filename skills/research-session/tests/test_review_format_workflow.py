@@ -309,7 +309,7 @@ def test_unresolved_regular_send_blocks_format_request(workflow):
     assert review_format.main(w["args"], transport=lambda *_: pytest.fail("pending regular send")) == 2
 
 
-@pytest.mark.parametrize("interruption", ["publish", "register"])
+@pytest.mark.parametrize("interruption", ["publish", "register", "fenced"])
 def test_format_closeout_reuses_saved_response_and_resolves_intent(workflow, monkeypatch, interruption):
     w = workflow
     if interruption == "publish":
@@ -332,7 +332,12 @@ def test_format_closeout_reuses_saved_response_and_resolves_intent(workflow, mon
         target, attribute, failure = audit.review_ledger, "_append_locked", fail_append
     with monkeypatch.context() as faults:
         faults.setattr(target, attribute, failure)
-        assert correction(w) == 2
+        if interruption == "fenced":
+            text = "```JSON\r\n" + json.dumps(w["candidate"]) + "\r\n```"
+            response = json.dumps({"status": "completed", "output_text": text})
+            assert review_format.main(w["args"], transport=lambda *_: (200, response)) == 2
+        else:
+            assert correction(w) == 2
     args = [*w["args"], "--finish-format"]
     no_send = lambda *_: pytest.fail("local closeout retried provider")
     assert review_format.main(args, transport=no_send) == 0

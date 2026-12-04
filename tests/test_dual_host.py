@@ -80,7 +80,7 @@ def test_both_manifests_exist_and_declare_the_same_public_metadata(manifests):
 
 def test_skill_discovery_matches_the_manifest_path(manifests):
     skill_files = sorted(SKILLS.glob("*/SKILL.md"))
-    assert len(skill_files) == 16
+    assert len(skill_files) == 19
     names = set()
     for path in skill_files:
         fields = read_skill_header(path)
@@ -88,7 +88,7 @@ def test_skill_discovery_matches_the_manifest_path(manifests):
         assert fields.get("description"), path
         names.add(fields["name"])
     assert "research-session" in names
-    assert len(names) == 15 + 1
+    assert len(names) == 19
     declared = (ROOT / manifests["codex"]["skills"]).resolve()
     assert {path.parent.name for path in declared.glob("*/SKILL.md")} == names
 

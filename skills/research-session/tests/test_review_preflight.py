@@ -209,6 +209,72 @@ class PreflightTest(unittest.TestCase):
             self.fail("JSON fence should not require a new model call: %s" % exc)
         self.assertEqual(parsed["decision"], "待整改")
 
+    def test_crlf_uppercase_fence_and_locator_wrappers_are_lossless(self):
+        value = report("待整改", blocker=True)
+        value["findings"][0]["quantitative_claim"] = {
+            "artifact": "fixture.json", "observed": 1, "expected": 1,
+            "json_pointer": ["/a", "/b"],
+            "command": {"argv": ["python", "check.py"], "cwd": "."},
+        }
+        text = "```JSON\r\n" + json.dumps(value) + "\r\n```"
+        parsed = DISPATCH.parse_review(text, 7)
+        claim = parsed["findings"][0]["quantitative_claim"]
+        self.assertEqual(claim["json_pointer"], "/a")
+        self.assertEqual(claim["json_pointer_context"], ["/a", "/b"])
+        self.assertEqual(claim["command"], ["python", "check.py"])
+        self.assertEqual(claim["command_context"], {"argv": ["python", "check.py"], "cwd": "."})
+
+    def test_non_finite_json_numbers_are_rejected(self):
+        value = report("待整改", blocker=True)
+        value["findings"][0]["quantitative_claim"] = {
+            "artifact": "fixture.json", "observed": float("nan"), "expected": 1,
+            "json_pointer": "/a",
+        }
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            DISPATCH.parse_review(json.dumps(value), 7)
+
+    def test_overflow_to_infinity_is_rejected(self):
+        value = report("待整改", blocker=True)
+        value["findings"][0]["quantitative_claim"] = {
+            "artifact": "fixture.json", "observed": "OVERFLOW", "expected": 1,
+            "json_pointer": "/a",
+        }
+        text = json.dumps(value).replace('"OVERFLOW"', "1e400")
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            DISPATCH.parse_review(text, 7)
+
+    def test_valid_incomplete_report_is_completed_but_not_passed(self):
+        parsed = DISPATCH.parse_review(json.dumps(report("未完成")), 7)
+        result, code = DISPATCH.review_result({"round": 1, "report": parsed, "binding": {}}, "old.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(result["review_completed"])
+        self.assertFalse(result["gate_passed"])
+        self.assertEqual(result["disposition"], "incomplete_stop")
+
+    def test_incomplete_with_actionable_blocker_routes_to_remediation(self):
+        value = report("未完成", blocker=True)
+        value["findings"][0]["domain"] = "implementation"
+        value["findings"][0]["repair"] = {"status": "needs_context", "reason": "Need the missing caller context."}
+        parsed = DISPATCH.parse_review(json.dumps(value), 7)
+        result, code = DISPATCH.review_result({"round": 1, "report": parsed, "binding": {}}, "old.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(result["review_completed"])
+        self.assertEqual(result["disposition"], "revise_once")
+
+    def test_incomplete_with_only_evidence_blocker_stays_on_evidence_route(self):
+        value = report("未完成", blocker=True)
+        value["findings"][0]["domain"] = "evidence"
+        parsed = DISPATCH.parse_review(json.dumps(value), 7)
+        result, code = DISPATCH.review_result({"round": 1, "report": parsed, "binding": {}}, "old.json")
+        self.assertEqual(code, 2)
+        self.assertEqual(result["disposition"], "incomplete_stop")
+
+    def test_prompt_prioritizes_confirmed_blockers_over_missing_evidence(self):
+        prompt = DISPATCH.build_prompt(1, "fixture", ["check"], "pack")
+        self.assertIn("只要存在已证实的 blocking 缺陷", prompt)
+        self.assertIn("未完成仅用于没有已证实阻断", prompt)
+        self.assertIn("domain=evidence", prompt)
+
     def test_local_cli_validation_succeeds_without_pack_or_proxy(self):
         with tempfile.TemporaryDirectory() as td:
             path = pathlib.Path(td) / "report.json"
@@ -296,8 +362,9 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(result["proposed_repair_ids"], ["B1"])
         self.assertIn("apply_bounded_reviewer_patch", result["next_action"])
         del value["findings"][0]["repair"]["targets"]
-        with self.assertRaises(ValueError):
-            DISPATCH.parse_review(json.dumps(value), 7)
+        parsed = DISPATCH.parse_review(json.dumps(value), 7)
+        self.assertEqual(parsed["findings"][0]["repair"]["missing_fields"], ["targets"])
+        self.assertEqual(parsed["findings"][0]["kind"], "blocking")
 
     def test_optional_null_repair_on_nonimplementation_finding_does_not_crash(self):
         value = report("待整改", blocker=True)

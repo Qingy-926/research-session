@@ -33,7 +33,7 @@
 
    脚本只使用显式配置的 Responses 通道：`--provider-config <JSON>` 或 `--responses-url <.../responses>` 与 `--model <模型>`，也可用 `RESEARCH_SESSION_*` 环境变量；两者缺一即 `provider_not_configured`，不取锁、不发请求。JSON 白名单 `url/model/provider/api_key_env`；凭据只从 `api_key_env` 命名的环境变量读取，不写入配置/绑定/回执/日志。仅限核实端点，不自动切换通道；每次发送最多一次 HTTP 请求。请求名与响应模型字段不证明最终供应商或实际推理强度。意见**追加到包尾**并生成同名 `.review.json` 回执，不改正文或科研原件。三点均须显式给模型，固定 `reasoning.effort=xhigh`；包尾记录请求值，不代表已核验上游实际强度；上游拒绝该设置时复核未完成，不自动降档。**读 `review_completed` 与 `gate_passed`，不能只看送审是否返回。** `decision` 只用通过/待整改/不通过/未完成：exit `0` = 当前绑定版本通过，`3` = 待整改/不通过或轮次上限，`2` = 通道、材料、绑定或裁决合同未完成。未完成保留具体错误/缺证，不得视为通过，也不以重新送审替代诊断。格式不合格先用保存原文离线定位/无损归一；不得把 `report=null` 当复核基线再送整包。格式失败、截断与首审 `repair.patch` 的受控恢复见[受控格式纠正](#首审报告的受控格式纠正)，不计实质轮次、不新增重发预算、不继承放行。输出默认上限 32768，可用 `--max-output-tokens` 调整；截断属未完成，不是科学否决，失败尝试另留诊断；默认不重发，显式 `--retry-truncated-tokens <更高cap>` 才可重试一次，仍用原模型/`xhigh`，不降档。
 3. **修复优先，不只转述**：实现阻断同次返回 `repair`：源码足够时给可应用 patch、目标 SHA 与失败用例；否则明确缺哪段上下文、哪项用户取舍或为何不能安全修改。纯证据/科学矛盾不强造补丁。当前脚本只收发文本，不赋予模型文件写权限。主会话核对目标版本、实际 diff、授权与范围后，直接把可接受补丁应用到权威实现/测试并验证；有证据地否定则说明依据。整改记录含问题 ID、接受/质疑、实际改动、命令/结果/产物；改了什么与是否独立通过分开。审查不通过只暂停依赖硬门的步骤，不阻止已授权普通修复；已暂停或只准优化技能时不得借此恢复项目修改。科学协议、阈值、seed、数据、目标、预算、权限、共享配置与冻结证据不在补丁权限内。复核方写补丁不等于已落盘，也不能自称独立验收通过；须由主会话实际回归。
-4. **分级处理**：`blocking` 必须定位当前阶段的真实缺陷与验收条件；`advice` 不阻断；`execution_gate` 留到所属执行硬门，不能把当前硬门降为建议，也不能因未获 GPU/训练授权否决只审设计的材料。实现阻断须给在声明输入域/真实调用链上可达的反例与可检验断言；仅有“可能还有漏洞”无具体证据时列建议。论文缺证、泄漏或协议矛盾可以原件核对证明，不因写不成 pytest 降级；静态推演不能冒称已运行。计数/比例断言附可复算定位。销项和时间线用 `verification_status` 明确本地/外部核实、未核实、未采集；状态不是通过开关。非必要历史过程缺失时收窄主张；科学硬门不因此降级。
+4. **分级处理**：`blocking` 必须定位当前阶段的真实缺陷与验收条件；`advice` 不阻断；`execution_gate` 留到所属执行硬门，不能把当前硬门降为建议，也不能因未获 GPU/训练授权否决只审设计的材料。正式复核中，只要存在已证实的 blocking 缺陷，就判不通过或待整改，不得因同时还有其他缺证而改成未完成；未完成仅用于无已证实阻断且必要材料不足。缺证类阻断用 `domain=evidence`，实现/科学/文字缺陷分别用 `domain=implementation/scientific/wording`。实现阻断须给在声明输入域/真实调用链上可达的反例与可检验断言；仅有“可能还有漏洞”无具体证据时列建议。论文缺证、泄漏或协议矛盾可以原件核对证明，不因写不成 pytest 降级；静态推演不能冒称已运行。计数/比例断言附可复算定位。销项和时间线用 `verification_status` 明确本地/外部核实、未核实、未采集；状态不是通过开关。非必要历史过程缺失时收窄主张；科学硬门不因此降级。
 5. **复查阻断项**：主会话修改并本地验证后制作**增量包**：上一轮回执、逐项整改/未解决说明、实际 diff、验证结果及必要原始片段；沿用 `review_id`，更新输入 SHA，调用加 `--previous "<上一轮 .review.json>"`。第二轮只查旧问题、变化与受影响依赖；新增阻断需具体新证据，不能无依据扩张。规则摘要不同时，仅已核实的兼容版本可接续；预检与新回执记录版本迁移，不改旧回执或继承放行。原验收条件已由绑定证据满足就关闭；发现新反例须写清违反哪项原主张，追加独立用例或修正验收，不以换措辞无限延长。历史已关闭 ID 另作注记；未知 ID 不能替代当前 ID。有证据质疑计数/事实时，在第二轮 `disputes` 给 ID、绑定产物及复算命令/JSON pointer；复核方同轮逐项回应。校验器不执行包中命令；纠正一个计数不自动消除同项其他缺证，不为争议自动加轮。
 6. **按任务模式控制后续审查**：自主推进（含经核验仍有效的旧无人值守批准）沿原 ID 与累计轮次，在批准范围、实质进展与预算内持续增量复核，不要求新周期；开发者受控模式一次主审、一次整改，仍有阻断/争议则写回 README 由用户裁决，后续才用「用户决定的新周期」。任何模式都不换名清零、不自动通过、不反复全文互审。台账出现回执移出权威目录、未闭合发送意图、来源不明历史锁或无法解析记录时，先人工核对，不自动重发；损坏回执/尝试/锁记 `unreadable` 并项目级阻断。扫描访问失败使 `complete`/`review_complete` 为 false 并阻断新送审；使用 Windows 长路径前缀；junction 记入 `link_exclusions`（内部链接由真实目标覆盖，外部目标含 `reviews` 仍阻断，断链不阻断）。损坏文件在原路径修复后完整回填；文件消失不能证明已恢复。确认上游未送出后用 `--resolve-ledger <entry_id> --ledger-note <依据>` 解除意图；旧版已送出的再补 `--ledger-receipt <回执路径>`（须已登记且对象/点/周期/包摘要一致，记录 SHA256；同摘要不自动证明对应）。解除只消除“发送状态未知”，不等于新一轮复核，也不新增授权。自主推进（含经核验仍有效的旧无人值守批准）有效非通过回执返回 `task_revise`，不论第几轮；受控模式用 `revise_once/rejected_stop/needs_user_decision`。无法补齐、无进展或约定验证不支持主张时如实交付，允许停止/放弃/缩小；改变任务目标的仍须用户决定。
 7. **复用绑定，不复用口头结论**：同对象、复核点、原件/依赖、包正文与规则不变时直接复用回执，不再请求模型；任一绑定变化不能继承旧通过。旧包/意见/回执留作沿革，README 仍是唯一当前交接入口。
@@ -42,6 +42,33 @@
 复核包在草稿完成后用 `review_evidence.py --prepare-pack <草稿> --output <新包路径>` 发布。路径已存在就换一个文件名（同分钟同主题可加独立后缀），并用新路径预检。首次正式运行会登记项目身份使用的台账路径。同一用户账户下的不同会话、项目副本和格式纠正共用该登记。已有自定义台账的项目须继续指向原台账，变更目录前先核对历史和权威路径。
 
 发送异常后先看 `review_preflight.py` 的 `send_state`。若 `local_closeout_available` 与 `current_inputs_match` 均为真，原发送进程退出后，用原发送参数追加 `--finish-review`，从已保存的响应完成回执发布与台账登记。该命令的 `closeout_complete=true` 表示本地登记完成，当前绑定仍需单独核对。其余未知状态按下文核查。
+
+### 统一复核恢复入口（仅台账维护）
+
+用阻断结果中的台账 `entry_id` 做诊断。继续使用项目原有台账，使用自定义台账时同时传 `--ledger-dir`。诊断读取已登记记录，返回 `recovery_options` 和对应的核查重点。当前是否仍受阻，以复核预检结果为准。
+
+```bash
+python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --review-recovery "<entry_id>"
+```
+
+在诊断列出的路径中选定 `--recovery-type`。`send-lock` 处理可核查的发送锁，`fixture` 处理夹具误登记，`deadlock` 处理历史残留。以下以 `fixture` 为例，其他两类使用相同参数、各自的证据格式。
+
+```bash
+python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --review-recovery "<entry_id>" \
+  --recovery-type fixture --recovery-action template
+python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --review-recovery "<entry_id>" \
+  --recovery-type fixture --recovery-action apply --dry-run \
+  --recovery-evidence "<审核记录绝对路径>" --recovery-sha256 "<已核 SHA256>"
+python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --review-recovery "<entry_id>" \
+  --recovery-type fixture --recovery-action apply --confirm-recovery-review \
+  --recovery-evidence "<相同记录>" --recovery-sha256 "<相同 SHA256>"
+python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --review-recovery "<entry_id>" \
+  --recovery-type fixture --recovery-action revoke --ledger-note "<撤销依据>"
+```
+
+撤销 `send-lock` 时传 `recovery_id`。`intent` 仅支持 `apply`，须提供 `--ledger-note`，可用 `--ledger-receipt` 绑定已登记的历史回执。发送结果未知时先按下文查验原请求，已有响应优先走 `--finish-review`。恢复命令仅用于本地维护；原有按类型区分的命令也可继续使用，但不要混用新旧旗标或附带送审参数。
+
+对登记过的回执做 `deadlock` 解除时，审核类别必须为 `receipt_recovered`，并在 `evidence` 列出找回的回执原件（可位于新路径）。其实际文件 SHA256 必须等于旧台账登记值；只有审核记录、说明或其他附件不够。汇总时仍重验这些证据。解除后回执继续计入复核历史，同一对象仍须按原回执和续接规则处理。
 
 ### 已核实的测试夹具误登记（仅台账维护）
 
@@ -62,9 +89,9 @@ python "<已安装技能>/scripts/audit_dispatch.py" --revoke-fixture "<原 entr
 
 模板 `decision=null`，不是判断或授权。先预检，再由操作者确认已核实独立原件；确认参数只留痕，不认证身份。纠错/撤销与送审互斥，不发送、不改旧回执/判词/次数/授权；台账只追加。扫描前至请求发出期间停止项目相关外部写入；发送进程崩溃不自动清除意图或锁；未知发送按下一节核查。
 
-### 已终止发送的受控恢复（仅本地维护）
+### 发送中断后的查验与恢复
 
-进程退出、超时、无回执、模型名无效或操作者说明，单独均不能证明可以重发。先停止该对象的外部写入及旧客户端使用，回填所有已知同身份项目副本，再由实际加载入口生成绑定草稿：
+对同一请求做一次有界查验。用原包和请求编号核对台账、已登记副本、已保存的响应、待发布回执，以及当前可访问的受管服务记录。找到响应就优先本地收尾。查不到就记录查过哪里、结果、时间和限制，旧请求记为“终态未知”。先停止该对象的并行写入，再由实际加载入口生成草稿：
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --recovery-template "<锁 entry_id>"
@@ -80,20 +107,24 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --revoke-send-recovery "<recov
 - 所有已登记根可完整读取，无无法解释的复核记录；原进程已退出或 PID 已复用。
 - 精确绑定项目、对象、复核点、周期、包摘要、锁实例、intent 与全部尝试；有后续 intent、其他对象锁或绑定变化时重核。
 - 确认失败且无有效回执：`decision=recover_failed_send`，`outcome=not_accepted` 或 `terminated_without_valid_review`；结构化 4xx（不含 408/409/499）且有上游 code 可作证据；超时/5xx/截断须取得逐请求 gateway/upstream 终态原件，不能据本地进程死亡推断远端终止。
-- 不确定请求逐个填 `upstream_confirmations`（绑定 intent/guard、response_id、终态、核查时间与 `record{path,sha256}`）；无法取得终态则保持阻断。
+- 要认定“已终止”，`upstream_confirmations` 逐请求绑定 intent/guard、response_id、终态、核查时间与原件。无法取得终态时只使用下述未知分支。
 - `incomplete` 可作为已终止但未完成审查的终态；`completed` 仅限原始返回无可提取审查正文。
   两者的 `record` 须保留原始Responses JSON或SSE，脚本重新核对实际response_id及status。
   `completed` 含正文时先保全并核对原意见/待发布回执，不能作为失败发送丢弃。摘要、自述或本地退出不能替代原始终态。
 - 认领前崩溃未发送：仅现代 guard、完整历史无对应 intent/attempt/receipt 时，填 `source_kind=local_pre_request,terminal_state=not_sent`，绑定 guard、运行轨迹与 `implementation[{role,path,sha256}]`（dispatcher/ledger，SHA 与 guard 创建时一致）。缺证据不能据“没有 intent”推断未发送；已有 intent 或尝试不能走此入口。
 - 已有有效回执：`decision=reconcile_receipted_send,outcome=receipt_preserved`，重验回执合同、包前后摘要、intent/guard/周期，保留原回执/判词/次数；不能用旧同对象回执关闭新锁，不能把回执损坏归为失败后重发。
 
-独立审核者核对原件、逐请求终态与限制，在单独审核原件留结论；操作者绑定 `review_record{path,sha256}`，如实填 operator/reviewer/reviewed_at/basis/limitations；两个名字不认证身份。证据原件及父路径不得为重解析点，末端不得有硬链接。
+**确需补做一次。** 旧请求身份明确、原进程已退出、没有可恢复的本地响应，且有效原授权和预算明确覆盖可能的两次送达及费用时，使用同一草稿，填 `decision=reserve_one_replacement`、`outcome=unknown`、`operator/reviewed_at/basis/limitations`，`review_record` 绑定本次查验记录。`duplicate_risk_authority` 引用原任务的 `approval_source`，`authorization_excerpt` 引用其中明确授权的完整原文段落，核实后填 `duplicate_cost_and_delivery_covered=true`。可读中文或英文原文，无需改写旧批准。通用送审许可或单有时限不足以补做。授权语义由宿主对照原文核实，脚本仅做绑定、明确风险用语和预算检查。
+
+本地恢复返回 `replacement_of`。将原包原字节复制到权威目录的新普通文件，以原送审参数加 `--replace-unknown <replacement_of>` 送一次。原材料、规则、路由、授权须匹配，输出上限不得提高。旧请求继续计入用量，补做记录另有编号；补做仍未知时结束。没有原发送绑定或授权时只记未知，不要求反复查询，也不影响同任务内独立工作。
+
+认定“已终止”或核销已有回执时，由独立审核者核对原件，在 `review_record{path,sha256}` 留结论和限制；操作者填 operator/reviewer/reviewed_at/basis/limitations。证据原件及父路径不得为重解析点，末端不得有硬链接。
 
 应用先追加 `send_lock_prepared`、归档精确锁与包快照，再解除并追加 `send_lock_recovered`；历史 intent/attempt/receipt/判词不改。恢复中断后沿用相同证据重入并重核历史；不因物理锁消失认定完成。撤销只追加记录，不重建物理锁；证据失效则重新阻断。恢复不新增次数、预算、新周期或执行授权，也不自动发起下一次审查。
 
 读取异常/整体截止时间触发时，attempt保留已经收到的response_id、status、接收字节数和异常类型；
 它们用于定位请求，不证明远端终止。明确completed但无文本也保存失败attempt。客户端不能消除上游断流，
-也不自动查询未声明的网关接口；须通过provider的受管入口取得终态原件后再恢复。
+也不自动查询未声明的网关接口。只有认定远端终止时才需要相应终态原件。
 显式兼容的chat-completions文本返回只有 `finish_reason=stop` 才可进入裁决解析；
 只支持一个choice。JSON和SSE均拒绝多choice，不能以第一个choice为空证明没有审查正文。
 `length/content_filter/tool_calls`、缺完成状态和缺终态不能放行。

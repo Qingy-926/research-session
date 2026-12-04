@@ -108,6 +108,7 @@ def _main(argv: list[str] | None = None) -> int:
                 "report_contract": context["report_contract"],
                 "plugin_version": context["plugin_version"], "stage": context["stage"],
                 "schema": receipt["schema"],
+                "actionable_blockers": len(dispatch.review_continuity.actionable_blockers(receipt.get("report") or {})),
             }
             if "runtime" in result:
                 old_rules = receipt["binding"]["rules_sha256"]
@@ -165,7 +166,7 @@ def _main(argv: list[str] | None = None) -> int:
         args.reference = dispatch.REFERENCE_MD
         args.transport = "responses"
         args.local_only = True
-        model = args.model or dispatch.POINT_MODEL[args.point]
+        model = args.model or (receipt or {}).get("binding", {}).get("model") or dispatch.POINT_MODEL[args.point]
         _, items = dispatch.load_checklist(args.point, args.reference)
         if args.receipt:
             if receipt is None or dimensions["receipt"]["state"] == "foreign":
@@ -221,6 +222,12 @@ def _main(argv: list[str] | None = None) -> int:
             result["ready"] = True
     except (ValueError, OSError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
+    if (dimensions["receipt"]["state"] == "valid" and dimensions["files"]["state"] == "changed"
+            and "continuation" not in dimensions["receipt"]):
+        # 材料变化不撤销原回执要求的停点，也不使历史回执可继续执行。
+        historical = receipt_action(receipt)
+        if historical["disposition"] in {"needs_user_decision", "rejected_stop", "incomplete_stop"}:
+            dimensions["receipt"]["continuation"] = historical
     result["send_state"] = (inspect_send_state(args.pack, candidate["review_id"], args.point)
                             if "candidate" in locals() and isinstance(candidate, dict)
                             and isinstance(candidate.get("review_id"), str) else {"state": "not_checked"})

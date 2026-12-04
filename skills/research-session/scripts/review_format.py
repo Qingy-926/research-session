@@ -117,7 +117,7 @@ def source(path, expected, count, audit):
     suffix = Path(receipt["pack"]["path"]).read_bytes()[receipt["pack"]["before_bytes"]:]
     if not isinstance(text, str) or text.rstrip().encode("utf-8") not in suffix:
         raise ValueError("original report is not bound to the package suffix")
-    original = json.loads(text)
+    original = audit.decode_report(text)
     audit.normalized_format_report(original)
     return receipt, original
 
@@ -167,7 +167,7 @@ def recover(path, receipt, count, correction_path, audit, home=None):
     text = audit.extract_text(response["raw_response"])
     if correction["raw_response_text"] != text:
         raise ValueError("correction differs from the saved terminal provider response")
-    if json_value(correction["raw_response_report"]) != json_value(json.loads(text)):
+    if json_value(correction["raw_response_report"]) != json_value(audit.decode_report(text)):
         raise ValueError("corrected response text differs from saved report")
     if json_value(correction["raw_response_report"]) != json_value(correction["corrected_report"]):
         raise ValueError("corrected response was modified locally")
@@ -227,7 +227,7 @@ def closeout(receipt_path, expected, output_path, count, audit, home):
             if resolutions:
                 raise ValueError("registered format output is missing")
             text = audit.extract_text(response["raw_response"])
-            candidate = json.loads(text)
+            candidate = audit.decode_report(text)
             audit.validate_format_correction(original, candidate, count, binding.get("first_review"))
             source(receipt_path, expected, count, audit)
             save(output_path, dict(schema="research-session/review-format-correction/v1",

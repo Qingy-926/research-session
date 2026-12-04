@@ -22,10 +22,11 @@ DEFAULT_OUT = ROOT / "dist"
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 FILE_MODE = 0o100644
 COMPRESS_LEVEL = 9
-EXPECTED_SKILLS = 16
+EXPECTED_SKILLS = 19
 
-INCLUDE_DIRS = (".trae-plugin", ".codex-plugin", "skills", "scripts", "references",
-                "contracts", "assets", "docs", ".github", "tests", "tools")
+INCLUDE_DIRS = (".trae-plugin", ".codex-plugin", ".claude-plugin", "skills", "scripts",
+                "references", "contracts", "assets", "hooks", "docs", ".github",
+                "tests", "tools")
 INCLUDE_FILES = ("LICENSE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",
                  "SECURITY.md", "THIRD_PARTY_NOTICES.md", ".gitignore", "pytest.ini")
 REQUIRED_PATHS = INCLUDE_DIRS + INCLUDE_FILES
@@ -48,8 +49,10 @@ def read_json(path):
 def artifact_version(root):
     codex = read_json(root / ".codex-plugin" / "plugin.json")["version"]
     trae = read_json(root / ".trae-plugin" / "plugin.json")["version"]
-    if codex != trae:
-        raise PackageError("manifest versions disagree: codex=%s trae=%s" % (codex, trae))
+    claude = read_json(root / ".claude-plugin" / "plugin.json")["version"]
+    if not (codex == trae == claude):
+        raise PackageError("manifest versions disagree: codex=%s trae=%s claude=%s"
+                           % (codex, trae, claude))
     return codex
 
 
@@ -140,8 +143,10 @@ def verify_archive(payload, version, expected_names):
                 raise PackageError("required path missing after extraction: " + name)
         codex = read_json(target / ".codex-plugin" / "plugin.json")["version"]
         trae = read_json(target / ".trae-plugin" / "plugin.json")["version"]
-        if codex != trae or codex != version:
-            raise PackageError("extracted manifests disagree: %s / %s / %s" % (codex, trae, version))
+        claude = read_json(target / ".claude-plugin" / "plugin.json")["version"]
+        if not (codex == trae == claude) or codex != version:
+            raise PackageError("extracted manifests disagree: %s / %s / %s / %s"
+                               % (codex, trae, claude, version))
         skills = sorted((target / "skills").glob("*/SKILL.md"))
         if len(skills) != EXPECTED_SKILLS:
             raise PackageError("expected %d skills, found %d" % (EXPECTED_SKILLS, len(skills)))

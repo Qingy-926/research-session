@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex 插件。当前 **7.0.0** 加强复核备包、发送认领、回执收尾和多轮接续的并发保护。自主推进按当前授权连续复核。受阻时继续执行不受影响的已授权步骤。
+research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.5.0** 源码候选保留统一复核恢复入口 `--review-recovery`；正式复核优先处置已证实阻断，未完成仅用于无已证实阻断的必要缺证。旧回执的复核合同、判词与阈值语义不变。
 
 ## What this project is
 
@@ -15,7 +15,9 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **7.0.0** uses one authoritative review ledger per project identity and supports local closeout from saved responses. See the [upgrade notes](CHANGELOG.md#700---local-source-date-2026-11-29) for existing custom ledgers.
+- Version **7.5.0** prioritizes confirmed blockers in formal reviews, reserves incomplete outcomes for decisive evidence gaps without confirmed blockers, and fixes valid-incomplete status, preflight model binding and lossless report normalization. Public review contracts, scientific gates and authorization remain unchanged.
+- Version **7.4.1** binds the updated pause-and-ask guidance and records compatibility for 7.4.0 receipt inspection and remediation. It grants no inherited pass or authority to send.
+- Version **7.4.0** adds a unified local recovery entry: `--review-recovery` diagnoses a blocked ledger record first and only then applies an explicitly chosen type and action; legacy recovery commands remain available under the same argument checks. Receipt clearances now require a retained original whose SHA256 matches the ledger, and a clearance no longer hides the receipt from the duplicate-first-review guard. Skills stay at 19; see the [upgrade notes](CHANGELOG.md#740---local-source-date-2026-12-02) for existing ledgers.
 - Local deployment of **6.8.0** was accepted on **2026-11-26**, with all five installed entries matching the release manifest. This is installed-file and offline compatibility evidence.
 - Public publication dates are the actual dates recorded by GitHub Releases. Local source or deployment dates do not establish public publication or online runtime verification.
 - The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
@@ -34,10 +36,10 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `7.0.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `7.5.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
-Both hosts share one source tree; the two manifests must stay identical in version and metadata.
+Both hosts share one source tree; the three manifests must stay identical in version and metadata.
 
 ### Codex++ Research Session
 

@@ -84,6 +84,12 @@ def first_review_routes(report):
     return routes
 
 
+def actionable_blockers(report):
+    return [item for item in report.get("findings", [])
+            if item.get("kind") == "blocking"
+            and item.get("domain") in {"implementation", "scientific", "wording"}]
+
+
 def receipt_action(receipt):
     """Interpret one validated receipt without granting authority or reading state."""
     decision = (receipt.get("report") or {}).get("decision", "未完成")
@@ -103,7 +109,9 @@ def receipt_action(receipt):
         disposition, action = "task_revise", "repair_verify_progress_then_continue_within_task_budget"
     elif receipt["round"] >= 2 and receipt.get("report") is not None:
         disposition, action = "needs_user_decision", "stop_dependent_steps_record_disagreement_no_third_round"
-    elif decision == "未完成":
+    elif decision == "未完成" and (
+            receipt.get("binding", {}).get("first_review")
+            or not actionable_blockers(receipt.get("report") or {})):
         disposition, action = "incomplete_stop", "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
     elif decision == "不通过":
         disposition, action = "rejected_stop", "record_rejection_and_decide_scope_no_automatic_resubmit"
@@ -275,7 +283,8 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         action = "prepare_version_review"
     elif continuation:
         action = continuation["next_action"]
-    elif receipt.get("decision") in {"待整改", "不通过"}:
+    elif receipt.get("decision") in {"待整改", "不通过"} or (
+            receipt.get("decision") == "未完成" and receipt.get("actionable_blockers")):
         action = "prepare_remediation"
     elif receipt.get("decision") == "未完成":
         action = "recover_evidence"

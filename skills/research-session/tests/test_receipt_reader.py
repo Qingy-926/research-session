@@ -69,6 +69,47 @@ class ReceiptReaderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "raw|原文"):
             self.inspect()
 
+    def save_legacy_repair_projection(self):
+        self.report["decision"] = "待整改"
+        self.report["findings"] = [dict(id="B1", kind="blocking", domain="implementation",
+            location="fixture.py:publish", evidence="Value omitted.", impact="Cannot check total.",
+            change="Keep the value.", acceptance="Total is present.", repair=dict(
+                status="patch_proposed", reason="Partial proposal.", patch="fixture patch",
+                targets=[dict(path="fixture.py", sha256="a" * 64)]))]
+        self.save()
+        self.receipt["report"] = copy.deepcopy(self.report)
+        repair = dict(status="needs_context", reason="Partial proposal.", missing_fields=["test_case"])
+        self.receipt["report"]["findings"][0]["repair"] = repair
+        return repair
+
+    def test_legacy_downgraded_repair_is_read_without_rewriting_the_receipt(self):
+        repair = self.save_legacy_repair_projection()
+        self.receipt["binding"]["rules_sha256"] = (
+            "c570606d5b363b764ef2449ac8894ae134de099917b189d72b70e10c935c3f71")
+        self.path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        before = self.path.read_bytes()
+        result = self.inspect()
+        self.assertEqual(result["receipt"]["report"]["findings"][0]["repair"], repair)
+        self.assertEqual(result["diagnostics"][0]["code"], "history_only")
+        self.assertEqual(self.path.read_bytes(), before)
+        repair["reason"] = "Altered reason."
+        self.path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "raw_report"):
+            self.inspect()
+
+    def test_dropped_repair_fields_require_a_known_legacy_rules_binding(self):
+        self.save_legacy_repair_projection()
+        current = dispatch.rules_binding(dispatch.REFERENCE_MD)["rules_sha256"]
+        for digest in (current, "f" * 64, None):
+            with self.subTest(rules_sha256=digest):
+                if digest is None:
+                    self.receipt["binding"].pop("rules_sha256", None)
+                else:
+                    self.receipt["binding"]["rules_sha256"] = digest
+                self.path.write_text(json.dumps(self.receipt), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "raw_report"):
+                    self.inspect()
+
     def test_package_bytes_are_verified(self):
         self.save()
         Path(self.receipt["pack"]["path"]).write_bytes(b"Changed")

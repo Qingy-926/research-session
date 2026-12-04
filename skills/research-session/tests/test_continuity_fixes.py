@@ -110,6 +110,21 @@ def test_second_round_continuity_requires_user_decision(case):
     assert len(state["calls"]) == 2
 
 
+def test_ordinary_send_scans_once_at_claim(case, monkeypatch):
+    t, state = case
+    roots = []
+    scan = dispatch.review_ledger.scan_project
+
+    def counted(root, *args, **kwargs):
+        roots.append(Path(root).resolve())
+        return scan(root, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch.review_ledger, "scan_project", counted)
+    run, _ = t.invoke(t.pack())
+    assert run.returncode == 0 and len(state["calls"]) == 1
+    assert roots == [t.project.resolve()]
+
+
 def test_dry_run_never_reuses_a_formal_pass(case):
     t, state = case
     receipt = t.first_pass()

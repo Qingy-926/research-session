@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,63 @@ FINDING_KINDS = ("blocking", "advice", "execution_gate")
 CLOSURE_STATES = ("已解决", "未解决")
 STATUSES = ("verified_local", "verified_external", "unverified", "absent")
 V2_SCHEMA = "research-session/review/v2"
+# Verified producer snapshots with the original lossy repair downgrade.
+LEGACY_REPAIR_RULES_SHA256 = (
+    "adaaf0144dcb5d31f3c6859377cf2161828f0a8576012783ab24863412e013cb",  # 74941ff
+    "4f0ae274838c83dddeb204e875023779e069d7a0b47b834af0e37df368b49cc5",  # 527eae2
+    "2390be9ccc78cfdd080f6f5efc1ce64c651a60366492ab5767f341479053ab44",  # 8bb20ee
+    "b03a3b1b270bdfd3728d1a8d2e255e7f0ebef8e5992f90487961831c22bd39ac",  # d90c0b8
+    "8ced4685c341a9139d43eb11d4f5eeaf394d8628c81c8c2b8b60d15ad570539d",  # 33cf418
+    "b0240b2a68c9de38bdb04b8fb420649ad7579ea9b8ed70e5678296681fad0f9a",  # 45330d6
+    "c570606d5b363b764ef2449ac8894ae134de099917b189d72b70e10c935c3f71",  # 027a71f
+)
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON number is not allowed: " + value)
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite JSON number is not allowed: " + value)
+    return number
+
+
+def decode_report(text):
+    """Decode one report, accepting only lossless JSON-fence formatting."""
+    if not isinstance(text, str):
+        raise ValueError("review report must be text")
+    text = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n?```", text, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        text = fenced.group(1).strip()
+    return json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+
+
+def normalize_report_wrappers(report):
+    """Losslessly unwrap known locator/argv representations before validation."""
+    if not isinstance(report, dict):
+        return report
+    for finding in report.get("findings", []):
+        claim = finding.get("quantitative_claim") if isinstance(finding, dict) else None
+        if not isinstance(claim, dict):
+            continue
+        pointers = claim.get("json_pointer")
+        if (isinstance(pointers, list) and pointers
+                and all(isinstance(item, str) and (not item or item.startswith("/")) for item in pointers)
+                and "json_pointer_context" not in claim):
+            claim["json_pointer_context"] = pointers
+            claim["json_pointer"] = pointers[0]
+        command = claim.get("command")
+        if isinstance(command, dict):
+            argv = command.get("argv")
+            if (isinstance(argv, list) and argv
+                    and all(isinstance(item, str) and item.strip() for item in argv)
+                    and "command_context" not in claim):
+                claim["command_context"] = command
+                claim["command"] = argv
+    return report
 
 
 def sha256_hex(data):
@@ -32,11 +90,9 @@ def identity(path):
     return os.path.normcase(os.path.realpath(path))
 
 
-
 def check_status(row):
     if row.get("verification_status") not in STATUSES:
         raise ValueError("verification_status must be one of %s" % (STATUSES,))
-
 
 
 def check_reproduction(value, files=None):
@@ -158,10 +214,7 @@ def receipt_context(receipt):
 
 def parse_review(text, checklist_count, previous=None, disputes=None, *, first_review=None):
     contract = review_contract(checklist_count, previous, disputes, first_review=first_review)
-    text = text.strip()
-    if text.startswith("```json\n") and text.endswith("\n```"):
-        text = text[8:-4].strip()
-    data = json.loads(text)
+    data = normalize_report_wrappers(decode_report(text))
     if not isinstance(data, dict) or data.get("decision") not in contract["decision_enum"]:
         raise ValueError("裁决必须是结构化的 通过/待整改/不通过/未完成")
     if not isinstance(data.get("summary"), str) or not data["summary"].strip():
@@ -204,13 +257,19 @@ def parse_review(text, checklist_count, previous=None, disputes=None, *, first_r
             if repair["status"] == "patch_proposed":
                 if isinstance(repair.get("test_case"), dict) and repair["test_case"]:
                     repair["test_case"] = json.dumps(repair["test_case"], ensure_ascii=False, sort_keys=True)
-                if any(not isinstance(repair.get(k), str) or not repair[k].strip() for k in ("patch", "test_case")):
-                    raise ValueError("repair.patch须为非空字符串，test_case须为非空字符串或对象")
-                if not isinstance(repair.get("targets"), list) or not repair["targets"]:
-                    raise ValueError("repair补丁须绑定targets路径及SHA256")
-                for target in repair["targets"]:
-                    if not isinstance(target, dict) or not isinstance(target.get("path"), str) or not target["path"] or not isinstance(target.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", target["sha256"]):
-                        raise ValueError("repair.targets路径或SHA256无效")
+                missing = [key for key in ("patch", "test_case")
+                           if not isinstance(repair.get(key), str) or not repair[key].strip()]
+                targets = repair.get("targets")
+                if (not isinstance(targets, list) or not targets or any(
+                        not isinstance(t, dict) or not isinstance(t.get("path"), str) or not t["path"].strip()
+                        or not isinstance(t.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", t["sha256"])
+                        for t in targets)):
+                    missing.append("targets")
+                if missing:
+                    if (data["decision"] == "通过" or finding.get("domain") != "implementation"
+                            or finding["kind"] != "blocking"):
+                        raise ValueError("repair lacks usable " + ", ".join(missing))
+                    finding["repair"] = {**repair, "status": "needs_context", "missing_fields": missing}
         if "quantitative_claim" in finding:
             check_reproduction(finding["quantitative_claim"])
         if finding["kind"] == "blocking":
@@ -441,6 +500,17 @@ def inspect_receipt(path, checklist_count, *, raw=None):
                           data["binding"].get("disputes"), first_review=first)
     normalized = parse_review(json.dumps(saved, ensure_ascii=False), checklist_count,
                               disputes=data["binding"].get("disputes"), first_review=first)
+    if parsed != normalized and data["binding"].get("rules_sha256") in LEGACY_REPAIR_RULES_SHA256:
+        original = decode_report(text)
+        for raw_finding, finding, saved_finding in zip(
+                original["findings"], parsed["findings"], normalized["findings"]):
+            raw_repair = raw_finding.get("repair")
+            repair = finding.get("repair")
+            if (isinstance(raw_repair, dict) and raw_repair.get("status") == "patch_proposed"
+                    and repair["status"] == "needs_context"):
+                legacy = {key: repair[key] for key in ("status", "reason", "missing_fields")}
+                if saved_finding.get("repair") == legacy:
+                    finding["repair"] = legacy
     if parsed != normalized:
         raise ValueError("receipt raw_report and stored report disagree")
     data["report"] = normalized

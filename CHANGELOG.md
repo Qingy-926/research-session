@@ -10,13 +10,101 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
-### Changed
-
-- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`，其次 `.trae/specs/*/tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
-
 ### Planned
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
+
+## [7.5.0] - local source date: 2026-12-03
+
+### Changed
+
+- 正式复核提示词明确 decision 优先级：存在已证实 blocking 缺陷时判不通过或待整改，不因同时缺证改成未完成；未完成仅用于无已证实阻断且必要材料不足。缺证类阻断使用 `domain=evidence`，与实现、科学和文字缺陷分开。
+- 合法结构化“未完成”回执现在报告 `review_completed=true`，仍保持 `gate_passed=false` 与 exit 2；含明确可整改 domain 的正式首轮未完成回执进入整改路由，纯缺证继续走补证路由。候选首审合同保持不变。
+
+### Fixed
+
+- 本地预检未显式传 `--model` 时使用历史回执绑定模型，避免把真实模型回执误判为历史绑定。
+- 报告解析无损接受 CRLF/大小写 JSON fence、`command.argv` 包装和 `json_pointer` 列表；拒绝 NaN/Infinity 及溢出为非有限浮点；repair 降级为 `needs_context` 时保留 targets 与原 patch 字段。
+- 统一报告解码入口与格式纠正的无损归一；回执复算校验保留独立零依赖副本，以维持 `-I -S` 隔离读取。
+- 本地预检对“未完成但含明确可整改阻断”的回执给出整改建议，与调度路由一致；纯缺证仍提示补证。
+
+### Upgrade notes
+
+- 公共复核合同、decision 枚举、receipt schema、科学硬门、授权、发送锁和轮次上限不变；旧回执只读保留。
+- 规则摘要变化，仅登记经回放验证的 7.4.1 历史读取、本地预检和整改兼容；不继承通过、不新增发送或执行权限。
+
+## [7.4.1] - local source date: 2026-12-03
+
+### Changed
+
+- `autonomy-bounds.md`：停点语义改为先问。不满足独走前提、灰区、门未过等情形用提问卡问清后继续，不再静默停；与 workspace AGENTS「执行」的「先问再动、只暂停依赖项」对齐。
+
+### Fixed
+
+- 同步现行规则摘要；为已验收的 7.4.0 规则明确登记历史读取、本地预检和整改复核兼容。旧回执判词、科研门、发送守卫与授权不变；不新增换版复核或未知送达补送权限。
+
+## [7.4.0] - local source date: 2026-12-02
+
+### Added
+
+- 新增本地 `--review-recovery ENTRY_ID`：默认只读诊断，列出该台账记录适用的恢复类型与核查重点；显式给出 `--recovery-type` 与 `--recovery-action` 后才生成模板、应用或撤销。发送意图可用 `intent apply` 沿用 `--resolve-ledger` 的核查与追加规则。
+- 恢复实现收敛到单一分派入口：新增恢复族只在注册表登记，不再向主调度添加并列分支。
+
+### Fixed
+
+- `--resolve-deadlock` 的 `--confirm-independent-review` 不再被误判为孤立的夹具参数。7.3.0 中该组合恒被拒绝，卡死解除实际只能 dry-run。
+- `receipt_recovered` 必须用仍可读取、与台账中回执 SHA256 一致的原件作为证据。解除仅影响回执缺失或位置异常造成的阻塞，回执仍计入历史并阻止重复首审。
+
+### Changed
+
+- 旧恢复命令和统一入口共用参数校验。以前被静默忽略的无关参数（例如 `--fixture-template ID --model m`）现在会以 `stage=args` 拒绝；调用脚本需移除这些参数。
+- 汇总阶段每条解除记录只校验一次，派生不可读记录只构建一次；16 个汇总字段与阻断结果不变（已用 55 个真实复核组逐字节比对）。
+- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`，其次 `.trae/specs/*/tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
+
+### 升级提醒
+
+- 升级后的预检会按原件摘要重验历史 `receipt_recovered` 解除记录。曾仅凭审核说明解除的项目可能重新阻塞。先查找并核对原回执；需要更新解除证据时，显式撤销旧解除，再凭匹配的原件和独立审核记录重新申请。保留历史台账和回执，切勿直接重发。
+- 恢复命令不再接受与动作无关的参数。既有脚本若在模板或撤销命令上附带 `--model` 等参数，会被 `stage=args` 拒绝。
+
+## [7.3.0] - local source date: 2026-12-01
+
+### Added
+
+- 文件缺失型卡死解除入口：`--deadlock-template` / `--resolve-deadlock` / `--revoke-deadlock`。覆盖四类过去没有出口的阻塞——不可解析的台账记录、登记过的回执文件已不在原路径、回执落在权威目录之外、来源不明的发送锁；不完整扫描根也可按记录解除。解除须绑定独立审核记录（绝对路径 + SHA256 + 逐条证据哈希 + 审核人与操作人职责分离），只追加不改写原记录，可显式撤销，且每次汇总重新校验证据；证据被删或改写即恢复阻塞。真实回执不接受“产物已移除”理由，只能凭找到原回执解除。
+
+### Fixed
+
+- 台账扫描只按精确目录名匹配 `.pytest_tmp`，`--basetemp .pytest_tmp_<场景>` 这类带后缀的整棵树因此被登记为历史记录，并因文件随后被清理而永久阻塞发送。现按 `.pytest_tmp` 前缀排除。
+
+### Notes
+
+- 复核合同、判词、阈值、发送锁语义与轮次上限均未改变；新增入口只处理历史残留的“文件缺失”阻塞，不放宽送审门。
+
+## [7.2.1] - local source date: 2026-11-30
+
+### Fixed
+
+- `tools/package_release.py` 发布的包与安装载荷不一致：打包白名单补入 `.claude-plugin/` 与 `hooks/`，此前两者都在 git 跟踪内却进不了包，导致从包安装时缺 Claude 清单与钩子。`desktop/` 继续排除：其中的回滚说明、基线清单与测试夹具含本机绝对路径与私有项目名，过不了发布隐私门，该 UI 扩展仍只随本机源码同步。
+- `artifact_version()` 与解包自检改为校验 `.codex-plugin`、`.trae-plugin`、`.claude-plugin` 三份 `plugin.json` 版本一致，此前只比对两份。
+- `README.md`、`docs/install.md`、`docs/versioning-release.md` 的清单数量、包内容与技能数口径同步为三份清单、19 个技能；功能、复核语义与契约不变。
+
+## [7.2.0] - local source date: 2026-11-29
+
+### Added
+
+- 并入 `research-grill`（立项/设计/预注册）、`research-run`（执行/登记）、`research-verify`（登记前独立核验）三个入口，技能总数 16→19。
+- 新增 `.claude-plugin/plugin.json`，同一源码可被 Claude 作为 skills-dir 插件加载。
+
+### Changed
+
+- `SKILL.md` 模式路由新增三行，指向三个入口技能；正式送审仍走主入口复核传输。
+- 三个入口的技能正文改为引用插件内 `references/preregistration.md` 与工作区 `refs/`，不再依赖缺失的 `templates/prereg.yaml` / `prereg_lint.py`。
+
+## [7.1.0] - local source date: 2026-11-29
+
+### Added
+
+- 汇报参考 `references/reporting.md`：进展、快报、教学、审计、项目全景、导师汇报、逐页讲解七种模式，以及内容层次、证据措辞与文件制作协作边界。原独立 `research-reporting` 技能并入主入口路由，技能清单仍为 16 个。
 
 ## [7.0.0] - local source date: 2026-11-29
 

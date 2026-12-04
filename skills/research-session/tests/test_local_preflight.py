@@ -24,7 +24,10 @@ def load_module(name, path):
 
 
 @pytest.fixture
-def fixture(tmp_path, monkeypatch):
+def fixture(tmp_path, monkeypatch, request):
+    if getattr(request, "param", False):
+        tmp_path = tmp_path / "project-881-fixture" / "01-资料" / "reviews"
+        tmp_path.mkdir(parents=True)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     dispatch = load_module("local_fixture_dispatch", ROOT / "scripts/audit_dispatch.py")
     source = tmp_path / "metrics.json"
@@ -97,6 +100,88 @@ def test_preflight_records_opted_in_normal_returns(fixture, monkeypatch, valid):
     manifest = json.loads(written[0].read_text(encoding="utf-8"))
     assert manifest["status"] == ("completed" if valid else "stopped")
     assert manifest["error"] == result.get("error")
+
+
+def test_preflight_uses_receipt_model_when_model_flag_is_omitted(fixture):
+    receipt = json.loads(fixture["receipt"].read_bytes())
+    receipt["binding"]["model"] = "actual-reviewer"
+    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    code, result = invoke(fixture)
+    assert code == 0, result
+    assert result["binding"]["model"] == "actual-reviewer"
+    assert result["receipt_current"] is True
+
+
+def test_preflight_counts_actionable_blockers_for_incomplete_receipt(fixture):
+    receipt = json.loads(fixture["receipt"].read_bytes())
+    receipt["report"]["decision"] = "未完成"
+    receipt["report"]["findings"] = [{
+        "id": "B1", "kind": "blocking", "domain": "implementation",
+        "location": "fixture.py:publish", "evidence": "Final snapshot is omitted.",
+        "impact": "A budget gate can publish over the limit.",
+        "change": "Include the final snapshot.", "acceptance": "The over-limit case is rejected.",
+        "repair": {"status": "needs_context", "reason": "The caller context is not in this pack."},
+    }]
+    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    _, result = invoke(fixture)
+    assert result["receipt"]["actionable_blockers"] == 1
+
+
+@pytest.mark.parametrize("fixture", [True], indirect=True)
+@pytest.mark.parametrize(("candidate", "round_number", "action", "user_decision"), [
+    (False, 1, "prepare_remediation", False),
+    (True, 1, "diagnose_missing_evidence_or_contract_no_automatic_resubmit", False),
+    (False, 2, "stop_dependent_steps_record_disagreement_no_third_round", True),
+])
+def test_changed_material_preserves_review_stop(fixture, candidate, round_number, action, user_decision):
+    receipt = json.loads(fixture["receipt"].read_bytes())
+    receipt["round"] = round_number
+    report = receipt["report"]
+    report["decision"] = "未完成"
+    report["findings"] = [dict(id="B1", kind="blocking", domain="wording", location="summary",
+        evidence="Wrong label.", impact="Ambiguous result.", change="Correct label.",
+        acceptance="Label matches.", closure=dict(mode="recheck", reason="Check the label."))]
+    inputs = json.loads(fixture["inputs"].read_bytes())
+    if candidate:
+        scope = dict(claims=["Check label"], editable_reports=[])
+        receipt["binding"]["first_review"] = inputs["first_review"] = scope
+        for row in report["checklist"]:
+            row.update(status="不适用", reason="Fixture.", finding_ids=[])
+        report["checklist"][0].update(status="存疑", finding_ids=["B1"], missing_evidence="Source X")
+        report["claim_checks"] = [dict(report["checklist"][0])]
+    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    fixture["source"].write_text('{"metric":0.2}\n', encoding="utf-8")
+    inputs["files"][0]["sha256"] = hashlib.sha256(fixture["source"].read_bytes()).hexdigest()
+    fixture["inputs"].write_text(json.dumps(inputs), encoding="utf-8")
+    code, result = invoke(fixture)
+    assert code == 2 and result["receipt"]["state"] == "valid", result
+    assert result["files"]["state"] == "changed" and not result["gate_passed"]
+    assert ("user_decision" in result["blocked_conditions"]) == user_decision
+    assert result["next_action"] == action
+
+
+def test_incomplete_with_actionable_blocker_prepares_remediation():
+    module = load_module("local_preflight_remediation", SCRIPT)
+    result = module.derive_next_action(
+        rules={"state": "current"},
+        files={"state": "unchanged", "items": []},
+        receipt={"state": "valid", "decision": "未完成", "round": 1, "actionable_blockers": 1},
+        authorization={"state": "not_required_for_controlled"},
+        consumer={"state": "not_applicable"},
+    )
+    assert result["next_action"] == "prepare_remediation"
+
+
+def test_incomplete_without_actionable_blocker_still_recovers_evidence():
+    module = load_module("local_preflight_routing", SCRIPT)
+    result = module.derive_next_action(
+        rules={"state": "current"},
+        files={"state": "unchanged", "items": []},
+        receipt={"state": "valid", "decision": "未完成", "round": 1, "actionable_blockers": 0},
+        authorization={"state": "not_required_for_controlled"},
+        consumer={"state": "not_applicable"},
+    )
+    assert result["next_action"] == "recover_evidence"
 
 
 def test_historical_responses_binding_is_checked_without_claiming_live_route(fixture):

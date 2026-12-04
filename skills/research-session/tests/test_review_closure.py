@@ -578,7 +578,7 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(len(Proxy.requests), 1)
         self.assertEqual(ledger.preflight(home, scope, self.review_id, 1)["unknown_locks"], [])
 
-    def test_unresolved_intent_blocks_resend_and_can_be_resolved(self):
+    def test_unresolved_native_intent_cannot_be_cleared_by_a_note(self):
         Proxy.incomplete_remaining = 3
         first, _ = self.invoke(self.pack("first.md"))
         self.assertEqual(first.returncode, 2, first.stdout + first.stderr)
@@ -595,11 +595,11 @@ class ReviewClosureTest(unittest.TestCase):
              "--ledger-note", "fixture confirms the upstream request never completed",
              "--ledger-dir", os.environ["RESEARCH_SESSION_LEDGER_DIR"]],
             capture_output=True, text=True, encoding="utf-8", timeout=15)
-        self.assertEqual(resolve.returncode, 0, resolve.stdout + resolve.stderr)
+        self.assertEqual(resolve.returncode, 2, resolve.stdout + resolve.stderr)
         third, final = self.invoke(self.pack("third.md", "Another full package"))
-        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
-        self.assertTrue(final["gate_passed"])
-        self.assertEqual(len(Proxy.requests), 2)
+        self.assertEqual(third.returncode, 2, third.stdout + third.stderr)
+        self.assertEqual(final["stage"], "review_history")
+        self.assertEqual(len(Proxy.requests), 1)
 
     def test_previous_receipt_in_another_directory_is_rejected(self):
         Proxy.response = report("待整改", blocker=True)

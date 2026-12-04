@@ -38,7 +38,7 @@ def request_count(entries, scope, start):
             ordinary_pending = (blocked is not None and blocked[2].get("ledger_entries") == summary["unresolved_intents"]
                                 and all(item.get("request_type") != "format_correction"
                                         for item in summary["unresolved_intents"]))
-            if blocked is not None and not ordinary_pending:
+            if blocked is not None and not ordinary_pending and blocked[0] != "replacement_pending":
                 raise ValueError("task has unresolved send history: " + blocked[1])
             histories[key] = {entry["entry_id"] for entry in summary["group"]}
         return histories[key]
