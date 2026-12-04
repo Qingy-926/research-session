@@ -36,7 +36,9 @@ class TaskResumptionTest(unittest.TestCase):
 
     def resumed_approval(self, old_path, receipt_path):
         old = json.loads(old_path.read_bytes())
-        now = dt.datetime.now(dt.timezone.utc)
+        # Derive the stop from the published receipt so the fixture keeps
+        # ended_at < started_at even on coarser system clocks.
+        now = dt.datetime.fromisoformat(json.loads(receipt_path.read_bytes())["created_at"])
         terminal = self.project / "stopped-task.json"
         terminal.write_text(json.dumps({
             "schema": "fixture/task-terminal/v1", "task_id": old["task_id"],
