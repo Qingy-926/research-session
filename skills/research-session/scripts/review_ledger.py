@@ -446,6 +446,23 @@ def append_entries(home: str | None, values: list[dict[str, Any]]) -> list[dict[
             pass
 
 
+def validate_recipient(binding, previous_binding):
+    import review_task
+
+    route = binding.get("route", {})
+    prior = previous_binding.get("route", {})
+    if not (route.get("url") and prior.get("url")) or review_task.recipient(route) == review_task.recipient(prior):
+        return
+    approval = binding.get("task_approval") or {}
+    path = approval.get("path")
+    if path:
+        chain = review_task.approval_chain(path, binding["files"])
+        data, sha, _, _ = chain[review_task.identity(path)]
+        if sha == approval["sha256"] and data.get("recipient") == review_task.recipient(route):
+            return
+    raise ValueError("review recipient differs from the previous receipt; bind an explicit task approval for the change")
+
+
 def validate_continuation(summary, binding, previous_path, previous, cycle, *, recovered_previous=None):
     import review_task
 
@@ -463,6 +480,9 @@ def validate_continuation(summary, binding, previous_path, previous, cycle, *, r
         raise ValueError("a newer review exists; previous receipt is stale")
     if previous.get("report") is None or previous["report"]["decision"] == "通过":
         raise ValueError("continuation requires a valid unresolved review")
+    validate_recipient(binding, previous["binding"])
+    if previous["binding"].get("task_approval") and not binding.get("task_approval"):
+        raise ValueError("an approved task must retain its approval and cumulative budget")
     review_task.validate_progress(binding, previous, review_task.progress_history(summary, cycle, revision))
 
 
@@ -1972,8 +1992,6 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
             raise ValueError("bind the original authority and its terms covering possible duplicate cost and delivery")
         if not _explicit_replacement_terms(excerpt, source["path"]):
             raise ValueError("original authority must cover a new delivery and a possible duplicate charge")
-        if "max_requests" not in approved and not re.search(r"\bbudget\b|预算|经费", excerpt, re.I):
-            raise ValueError("original budget for the possible second charge is missing")
         return value
     if bool(target["receipts"]) != (value["decision"] == "reconcile_receipted_send"):
         raise ValueError("receipt state requires its distinct reconciliation decision")

@@ -117,7 +117,7 @@ class TaskReviewTest(unittest.TestCase):
         self.assertEqual(code, 0, result)
         self.assertTrue(result["gate_passed"])
 
-    def test_late_response_still_cannot_publish_a_receipt(self):
+    def test_response_at_deadline_can_publish_for_an_authorized_send(self):
         now = dt.datetime.now(dt.timezone.utc)
         deadline = now + dt.timedelta(seconds=66)
         approval = self.approval(deadline=deadline.isoformat())
@@ -126,10 +126,12 @@ class TaskReviewTest(unittest.TestCase):
         before = pack.read_bytes()
         code, result = self.invoke_with_clock(pack, approval, [now], deadline)
         self.assertEqual(len(closure.Proxy.requests), 1)
-        self.assertEqual(code, 2, result)
-        self.assertEqual(result["stage"], "verify_binding")
-        self.assertEqual(pack.read_bytes(), before)
-        self.assertFalse(pack.with_suffix(".md.review.json").exists())
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["gate_passed"])
+        self.assertTrue(pack.read_bytes().startswith(before))
+        receipt = json.loads(Path(result["receipt"]).read_bytes())
+        self.assertEqual(dt.datetime.fromisoformat(receipt["sent_at"]), now)
+        self.assertEqual(dt.datetime.fromisoformat(receipt["created_at"]), deadline)
 
     def test_same_second_receipt_is_valid_in_its_approval_window(self):
         now = dt.datetime.now(dt.timezone.utc).replace(microsecond=500000)
@@ -266,6 +268,24 @@ class TaskReviewTest(unittest.TestCase):
         self.assertIn("task request budget exhausted", stopped["error"])
         self.assertEqual(len(closure.Proxy.requests), 4)
 
+    def test_new_approval_without_time_limits_runs_first_review_and_remediation(self):
+        approval = self.approval()
+        record = json.loads(approval.read_bytes())
+        for field in ("deadline", "closeout_seconds", "max_requests", "reserved_requests"):
+            del record[field]
+        approval.write_text(json.dumps(record), encoding="utf-8")
+        self.update_manifest(extra=self.approval_files)
+        options = ("--task-approval", approval, "--timeout", "5")
+        self.adverse()
+        run, first = self.invoke(self.pack(), extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout)
+        self.progress(1)
+        self.adverse(previous=True)
+        run, second = self.invoke(self.pack("repair.md"), first["receipt"], extra=options)
+        self.assertEqual(run.returncode, 3, run.stdout)
+        self.assertEqual(second["round"], 2)
+        self.assertEqual(len(closure.Proxy.requests), 2)
+
     def test_continuation_keeps_request_budget_when_fields_are_omitted(self):
         approval = self.approval(max_requests=1)
         self.update_manifest(extra=self.approval_files)
@@ -314,7 +334,7 @@ class TaskReviewTest(unittest.TestCase):
         self.assertEqual(second["round"], 2)
         self.assertEqual(len(closure.Proxy.requests), 2)
 
-    def test_renewal_after_expiry_checks_receipts_in_their_own_windows(self):
+    def test_new_approval_replaces_expired_legacy_approval_without_expiring_the_receipt(self):
         sys.path.insert(0, str(closure.ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(closure.ROOT / "scripts"))
         import review_task
@@ -331,10 +351,9 @@ class TaskReviewTest(unittest.TestCase):
             return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
         effective = start + dt.timedelta(hours=4)
-        new_path.write_text(json.dumps(dict(
-            old, approval_source=pin(source), deadline=(effective + dt.timedelta(hours=1)).isoformat(),
-            continuation={"previous": pin(old_path), "effective_at": effective.isoformat()},
-        )), encoding="utf-8")
+        new = dict(old, approval_source=pin(source), continuation={"previous": pin(old_path)})
+        del new["deadline"], new["closeout_seconds"]
+        new_path.write_text(json.dumps(new), encoding="utf-8")
         binding = {"review_id": self.review_id, "point": 1,
                    "files": [pin(path) for path in [*self.approval_files, new_path, source]]}
         scope = {"project_id": old["project_id"]}
@@ -352,8 +371,7 @@ class TaskReviewTest(unittest.TestCase):
                 pin(old_path), task_id=old["task_id"], mode=old["mode"])))
             chain = review_task.approval_chain(str(new_path), binding["files"])
             review_task.validate_receipt(dict(prior, created_at=(start + dt.timedelta(hours=1)).isoformat()), chain)
-            with self.assertRaisesRegex(ValueError, "window"):
-                review_task.validate_receipt(dict(prior, created_at=(start + dt.timedelta(hours=3)).isoformat()), chain)
+            review_task.validate_receipt(dict(prior, created_at=(start + dt.timedelta(hours=3)).isoformat()), chain)
 
     def test_task_legacy_two_round_stop_continues_without_new_cycle(self):
         self.adverse()

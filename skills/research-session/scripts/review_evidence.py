@@ -38,6 +38,11 @@ def timestamp(value):
     return parsed
 
 
+def receipt_send_time(receipt):
+    """Use the dispatch timestamp when present, with the legacy receipt-time fallback."""
+    return timestamp(receipt.get("sent_at", receipt["created_at"]))
+
+
 def check_status(row):
     if row.get("verification_status") not in STATUSES:
         raise ValueError("verification_status must be one of %s" % (STATUSES,))

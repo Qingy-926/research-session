@@ -49,7 +49,7 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         return pathlib.Path(first["receipt"])
 
-    def version_materials(self, previous, *, approval=None, explicit=True, consumer=True):
+    def version_materials(self, previous, *, approval=None, explicit=True, consumer=True, timed=True):
         self.source.write_bytes(b"threshold = 0.25\n")
         verification = self.project / "version-check.json"
         run = subprocess.run([
@@ -73,13 +73,15 @@ class VersionReviewTest(unittest.TestCase):
                   "review_id": self.review_id, "point": 1,
                   "previous": {"path": str(previous), "sha256": digest(previous)},
                   "approval_source": {"path": str(self.version_decision), "sha256": digest(self.version_decision)},
-                  "effective_at": now.isoformat(), "deadline": (now + dt.timedelta(hours=1)).isoformat(),
                   "revoked": False}
+        if timed:
+            record.update(effective_at=now.isoformat(), deadline=(now + dt.timedelta(hours=1)).isoformat())
         if approval:
             task_data = json.loads(approval.read_bytes())
             record["task_approval"] = {"path": str(approval), "sha256": digest(approval),
                                        "task_id": task_data["task_id"]}
-            record["deadline"] = task_data["deadline"]
+            if timed and "deadline" in task_data:
+                record["deadline"] = task_data["deadline"]
         self.version_approval.write_text(json.dumps(record), encoding="utf-8")
         extra = [previous, self.old_snapshot, verification, log, patch, self.consumer_source()]
         if approval:
@@ -163,16 +165,17 @@ class VersionReviewTest(unittest.TestCase):
         self.assertIn("consumer", rejected["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
-    def test_controlled_version_first_review_and_remediation_keep_original_bytes(self):
+    def test_version_without_time_limits_can_review_and_remediate(self):
         previous = self.first_pass()
         previous_bytes = previous.read_bytes()
-        options = self.version_materials(previous)
+        options = self.version_materials(previous, timed=False)
         closure.Proxy.response = closure.report("待整改", blocker=True)
         run, second = self.invoke(self.pack("version2.md"), previous, extra=options)
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         value = json.loads(pathlib.Path(second["receipt"]).read_bytes())
         self.assertEqual(value["schema"], "research-session/review/v2")
         self.assertEqual(value["revision"], 2)
+        self.assertNotIn("deadline", value["binding"]["version"]["authorization"])
         self.assertEqual(value["round"], 1)
         self.assertEqual(value["context"]["stage"], "version_initial")
         self.assertEqual(value["version_parent"]["sha256"], hashlib.sha256(previous_bytes).hexdigest())
@@ -213,6 +216,10 @@ class VersionReviewTest(unittest.TestCase):
 
     def test_initial_task_permission_accepts_a_version_without_changing_the_task(self):
         approval = self.approval(allow_version_rechecks=True)
+        record = json.loads(approval.read_bytes())
+        for field in ("deadline", "closeout_seconds", "max_requests", "reserved_requests"):
+            del record[field]
+        approval.write_text(json.dumps(record), encoding="utf-8")
         previous = self.first_pass(approval)
         approved_bytes = approval.read_bytes()
         options = self.version_materials(previous, approval=approval, explicit=False)

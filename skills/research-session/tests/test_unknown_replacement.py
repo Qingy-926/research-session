@@ -115,6 +115,16 @@ def test_time_only_generic_permission_cannot_authorize_a_duplicate(client):
     assert len(task.closure.Proxy.requests) == 1
 
 
+def test_explicit_duplicate_delivery_and_charge_need_no_separate_quota(client):
+    terms = "Approved to resend this review once and accept duplicate delivery and charges."
+    home, entry, assessment, args, _ = unknown_case(client, limit=None, terms=terms)
+    reserved = reserve(client, home, entry, assessment)
+    run, result = client.invoke(client.pack("replacement.md"),
+                                extra=args + ["--replace-unknown", reserved["replacement_of"]])
+    assert run.returncode == 0, result
+    assert len(task.closure.Proxy.requests) == 2
+
+
 def test_authority_ended_after_reservation(client):
     home, entry, assessment, args, _ = unknown_case(client)
     reserved = reserve(client, home, entry, assessment)

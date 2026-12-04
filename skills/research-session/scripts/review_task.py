@@ -10,6 +10,12 @@ from pathlib import Path
 
 import review_evidence
 
+RECIPIENT_FIELDS = ("url", "provider", "api_key_env")
+
+
+def recipient(route):
+    return {key: route.get(key) for key in RECIPIENT_FIELDS}
+
 
 def identity(path):
     return os.path.normcase(os.path.realpath(path))
@@ -20,6 +26,10 @@ def timestamp(value):
     if result.tzinfo is None:
         raise ValueError("task timestamps require a timezone")
     return result
+
+
+def within_window(when, effective, deadline):
+    return (effective is None or effective <= when) and (deadline is None or when < deadline)
 
 
 def request_count(entries, scope, start):
@@ -93,6 +103,14 @@ def approval_record(path, files, expected=None):
             or data.get("revoked") is not False):
         raise ValueError("task approval is invalid or revoked")
     source = data["approval_source"]
+    if "recipient" in data:
+        recipient_scope = data["recipient"]
+        if (not isinstance(recipient_scope, dict) or set(recipient_scope) != set(RECIPIENT_FIELDS)
+                or any(not isinstance(recipient_scope[key], str) or not recipient_scope[key]
+                       for key in ("url", "provider"))
+                or recipient_scope["api_key_env"] is not None
+                and (not isinstance(recipient_scope["api_key_env"], str) or not recipient_scope["api_key_env"])):
+            raise ValueError("task recipient must bind URL, provider and credential environment variable name")
     if "allow_version_rechecks" in data and type(data["allow_version_rechecks"]) is not bool:
         raise ValueError("allow_version_rechecks must be a boolean in the initial task approval")
     if identity(source["path"]) == identity(path):
@@ -102,13 +120,20 @@ def approval_record(path, files, expected=None):
     legacy_counts = {"max_requests", "reserved_requests"} & data.keys()
     if legacy_counts and legacy_counts != {"max_requests", "reserved_requests"}:
         raise ValueError("legacy request budget requires both count fields")
-    for key in ("closeout_seconds", *sorted(legacy_counts)):
+    for key in ({"closeout_seconds"} & data.keys()) | legacy_counts:
         if type(data.get(key)) is not int or data[key] < 0:
             raise ValueError("task budget requires nonnegative integers")
-    start, deadline = timestamp(data["started_at"]), timestamp(data["deadline"])
-    link = data.get("continuation")
-    effective = timestamp(link["effective_at"]) if "continuation" in data else start
-    if not start <= effective < deadline:
+    start = timestamp(data["started_at"])
+    deadline = timestamp(data["deadline"]) if "deadline" in data else None
+    if "continuation" in data:
+        link = data["continuation"]
+        effective = timestamp(link["effective_at"]) if "effective_at" in link else None
+        if deadline is not None and effective is None:
+            raise ValueError("dated task continuation requires an effective time")
+    else:
+        effective = start
+    if (effective is not None and effective < start
+            or deadline is not None and effective >= deadline):
         raise ValueError("task time budget is invalid")
     if legacy_counts and data["max_requests"] <= data["reserved_requests"]:
         raise ValueError("legacy task request budget is invalid")
@@ -167,20 +192,26 @@ def approval_chain(path, file_rows):
         if successor is not None:
             newer, cutoff, new_deadline = successor
             resumed = "resumption" in newer
-            mutable = {"approval_source", "deadline", "continuation", "resumption"}
+            mutable = {"approval_source", "deadline", "continuation", "resumption", "recipient"}
+            if new_deadline is None:
+                mutable.add("closeout_seconds")
             if resumed:
                 mutable |= {"resumption", "task_id", "started_at", "mode", "closeout_seconds",
                             "allow_version_rechecks"}
             relaxable = {"max_requests", "reserved_requests"}
             core = {k: v for k, v in data.items() if k not in mutable | relaxable}
             newer_core = {k: v for k, v in newer.items() if k not in mutable | relaxable}
-            if (core != newer_core or not effective < cutoff
-                    or (not resumed and not deadline < new_deadline)):
+            if (core != newer_core
+                    or (effective is not None and cutoff is not None and effective >= cutoff)
+                    or (not resumed and deadline is not None and new_deadline is not None
+                        and deadline >= new_deadline)):
                 raise ValueError("continuation must preserve task scope and start")
+            if "recipient" in data and "recipient" not in newer:
+                raise ValueError("continuation cannot drop the approved recipient")
             for field in relaxable:
                 if field in newer and field in data and newer[field] != data[field]:
                     raise ValueError("continuation cannot change the request budget")
-            window_end = min(deadline, cutoff)
+            window_end = min((end for end in (deadline, cutoff) if end is not None), default=None)
         else:
             window_end = deadline
         chain[key] = (data, sha, effective, window_end)
@@ -205,11 +236,10 @@ def validate_receipt(receipt, chain):
     match = chain.get(identity(info["path"]))
     if match is None:
         raise ValueError("task approval changed without a bound continuation")
-    data, sha, effective, deadline = match
+    data, sha, _, _ = match
     if (info["sha256"] != sha or info["task_id"] != data["task_id"]
-            or info["mode"] != data["mode"]
-            or not effective <= timestamp(receipt["created_at"]) < deadline):
-        raise ValueError("receipt is outside its bound task approval window")
+            or info["mode"] != data["mode"]):
+        raise ValueError("historical receipt differs from its bound task approval")
 
 
 def claim_authority(path, binding, scope, entries):
@@ -256,7 +286,7 @@ def register_stop(terminal_path, approval_path, home, audit):
     approval = binding["task_approval"]
     if identity(approval["path"]) != identity(approval_path):
         raise ValueError("task stop requires the approval of the final receipt")
-    task, approval_sha, effective, deadline = approval_record(approval_path, files, approval["sha256"])
+    task, approval_sha, _, _ = approval_record(approval_path, files, approval["sha256"])
     _, items = audit.load_checklist(binding["point"], audit.REFERENCE_MD)
     receipt = audit.load_receipt(link["path"], len(items), raw=receipt_raw)
     observed = timestamp(terminal["observed_at"])
@@ -266,7 +296,7 @@ def register_stop(terminal_path, approval_path, home, audit):
             or terminal["task_id"] != task["task_id"]
             or terminal.get("terminal_for_current_user_authorization") is not True
             or not isinstance(terminal["status"], str) or not terminal["status"].strip()
-            or not (effective <= received < deadline and received <= observed <= dt.datetime.now(dt.timezone.utc))):
+            or not received <= observed <= dt.datetime.now(dt.timezone.utc)):
         raise ValueError("task terminal record does not match the final counted receipt and approval")
     scope = ledger.validate_scope(receipt["pack"]["path"], binding)
     if scope["project_id"] != task["project_id"]:
@@ -287,7 +317,7 @@ def register_stop(terminal_path, approval_path, home, audit):
     return task["task_id"]
 
 
-def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
+def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent_at=None):
     chain = approval_chain(path, binding["files"])
     data, sha, effective, deadline = chain[identity(path)]
     if (data.get("project_id") != scope["project_id"]
@@ -297,9 +327,13 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
             or any(type(p) is not int or p not in (1, 2, 3) for p in data["points"])
             or binding["point"] not in data["points"]):
         raise ValueError("task approval does not cover this project/object/point")
-    now = dt.datetime.now(dt.timezone.utc)
-    if (not effective <= now < deadline or
-            (for_send and (timeout <= 0 or (deadline - now).total_seconds() < timeout + data["closeout_seconds"]))):
+    route = binding.get("route", {})
+    if "recipient" in data and route.get("url") and recipient(route) != data["recipient"]:
+        raise ValueError("review recipient is outside the current task approval")
+    now = sent_at if sent_at is not None else dt.datetime.now(dt.timezone.utc)
+    if (not within_window(now, effective, deadline)
+            or (for_send and deadline is not None
+                and (deadline - now).total_seconds() < timeout + data.get("closeout_seconds", 0))):
         raise ValueError("task time budget exhausted or insufficient closeout time")
     if entries is not None:
         start = min(timestamp(item["started_at"]) for item, *_ in chain.values())

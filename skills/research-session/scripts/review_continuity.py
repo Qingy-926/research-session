@@ -211,6 +211,14 @@ def inspect_send_state(pack, review_id, point):
                         and hashlib.sha256(expected).hexdigest() == digest and expected.startswith(pack_raw)):
                     pack_proof["sha256"] = hashlib.sha256(pack_raw).hexdigest()
                     state["local_closeout_available"] = True
+        elif content["state"] == "available":
+            draft = record.get("receipt_draft")
+            if (isinstance(draft, dict) and "unattended" not in draft
+                    and draft.get("binding") == binding
+                    and draft.get("intent_id") == record["intent_id"]
+                    and draft.get("guard_id") == guard["guard_id"]
+                    and review_evidence.identity(draft["pack"]["path"]) == review_evidence.identity(original_pack)):
+                state["local_closeout_available"] = True
         for row in [pack_proof, *binding["files"]]:
             try:
                 if hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest() == row["sha256"]:
@@ -257,7 +265,8 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         require("rules_sha256", rules.get("reason", "No exact verified rules transition."))
     expired = authorization.get("state") in {"expired", "revoked", "invalid"}
     if expired:
-        require("task_authorization", authorization.get("reason", "Current task approval is not effective."))
+        require("task_authorization", authorization.get("reason", "Current task approval is not effective."),
+                ("send",))
     changed_pass = receipt.get("decision") == "通过" and files.get("state") == "changed"
     if changed_pass and authorization.get("version_rechecks") is not True:
         require("version_authorization", "Explicit authorization for this version review is missing.", ("send",))
@@ -277,10 +286,10 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         action = "recover_evidence"
     elif rules.get("state") not in {"current", "compatible"}:
         action = "establish_rules_compatibility"
-    elif expired:
-        action = "renew_task_authorization"
     elif send_state and send_state.get("state") in {"received_unreconciled", "unknown", "unverifiable"}:
         action = send_state["next_action"]
+    elif expired and (receipt.get("decision") != "通过" or files.get("state") != "unchanged"):
+        action = "renew_task_authorization"
     elif receipt.get("state") == "absent":
         action = "prepare_initial_review"
     elif changed_pass:
@@ -330,15 +339,16 @@ def inspect_authorization(path, binding, scope, *, changed_pass=False, version_a
         chain = review_task.approval_chain(path, binding["files"])
         data, _, effective, deadline = chain[review_task.identity(path)]
         now = review_task.dt.datetime.now(review_task.dt.timezone.utc)
-        if not effective <= now < deadline:
-            return {"state": "expired", "deadline": deadline.isoformat(),
+        time_limit = {"deadline": deadline.isoformat()} if deadline is not None else {}
+        if not review_task.within_window(now, effective, deadline):
+            return {"state": "expired", **time_limit,
                     "reason": "Current approval is outside its effective time window."}
         review_task.validate(path, binding, scope, 0, for_send=False)
         enabled = data.get("allow_version_rechecks") is True
         result = {"state": "valid", "version_rechecks": enabled, "mode": data["mode"],
-                "deadline": deadline.isoformat(), "budget": "not_checked",
+                **time_limit, "budget": "not_checked",
                 "version_approval": "not_checked" if version_approval else "absent",
-                "reason": "Only scope, evidence and time checked; ledger and request balance not inspected."}
+                "reason": "Checked scope, evidence and any recorded time limits. Ledger and usage not inspected."}
         if version_approval and previous is not None:
             import review_version
             try:

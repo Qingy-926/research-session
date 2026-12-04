@@ -84,8 +84,8 @@ are not substantive progress; all controlled source changes must be accounted fo
 Inside the ledger lock the CLI rechecks the latest passed predecessor, inputs
 and permission, allocates `revision`, then records intent. One competing process
 can send. Version rounds start at 1. Continue from the latest receipt when
-there is verified progress and effective authorization. Task windows and
-cumulative request budgets still apply. Reconcile unfinished sends before
+there is verified progress and current user authorization. Prior approval terms
+that explicitly limit new sends still apply. Reconcile unfinished sends before
 another request. A revision with an adverse verdict requires remediation.
 
 ## Authorization
@@ -105,8 +105,6 @@ Instead bind a separate `research-session/version-approval/v1` record and invoke
   "approval_source": {"path": "<separate user decision>", "sha256": "<source SHA>"},
   "task_approval": {"path": "<current task approval>", "sha256": "<task SHA>",
                     "task_id": "<unchanged task ID>"},
-  "effective_at": "<ISO time with timezone>",
-  "deadline": "<no later than current task deadline>",
   "revoked": false
 }
 ```
@@ -114,8 +112,9 @@ Instead bind a separate `research-session/version-approval/v1` record and invoke
 The host verifies the user's version-review decision. Include `task_approval`
 for a reusable task authorization, including verified legacy task approvals.
 A verified per-action decision uses the same record without `task_approval`
-and applies only to the stated action. Task deadlines, scope and cumulative
-budget continue to apply.
+and applies only to the stated action. New approvals need no deadline, closeout
+reserve or request quota. Current task scope and any explicit terms of a bound
+legacy approval still govern new sends.
 
 ## Report and consumer contracts
 
@@ -135,9 +134,8 @@ initial `research-session/review-task/v1` record:
 }
 ```
 
-Keep the new task's real `task_id`, `started_at`, user decision source and
-deadline. Do not combine this initial link with `continuation`. The previous
-task must cover the same project, review IDs and points; its ID and start
+Keep the new task's real `task_id`, `started_at` and user decision source.
+This initial link goes in place of `continuation`. The previous task must cover the same project, review IDs and points; its ID and start
 cannot be reused. Bind both approval sources, both tasks, the final adverse
 receipt and terminal record in `files`. The terminal record must contain
 `task_id`, a nonempty `status`, `observed_at`,
@@ -154,11 +152,11 @@ Resumption records and terminal evidence alone are not remediation progress.
 
 The CLI retains the same object, point, cycle, revision, original decisions and
 all send history. A legacy request ceiling remains cumulative from the earliest
-linked start; changing the task ID cannot free requests. Current scope, time,
-resources, unknown-send locks, scientific gates and consumer compatibility still
-apply. Old evidence is not revived as current authority. A frozen version
-permission is checked against its original initial-review time when a current
-task approval exists. A per-action permission retains its wall-clock expiry.
+linked start. Check current scope, explicitly approved limits, unknown-send locks,
+scientific gates and consumer compatibility before sending. A historical receipt continues to attest to its frozen materials and verdict.
+With a current task approval, a frozen version permission identifies the
+original version decision. After a time-limited per-action permission ends, a
+new task approval can authorize remediation of that same version.
 Project consumers must support these distinctions before execution.
 
 `audit_dispatch.py --show-contract --point N` and `--validate-report "<receipt>"`

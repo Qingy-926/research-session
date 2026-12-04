@@ -47,15 +47,19 @@ def validate_consumer(path, binding, target):
 
 
 def validate_authorization(path, previous_path, previous, binding, scope, timeout, *, for_send=True,
-                           historical_receipt=None):
+                           historical_receipt=None, sent_at=None):
     files = file_map(binding)
     if previous["binding"].get("task_approval") and not binding.get("task_approval"):
         raise ValueError("task-bound version reviews must retain the current task approval and cumulative budget")
-    chain = review_task.approval_chain(binding["task_approval"]["path"], binding["files"]) if binding.get("task_approval") else {}
+    task_approval = binding.get("task_approval")
+    chain = review_task.approval_chain(task_approval["path"], binding["files"]) if task_approval else {}
     if not chain:
         historical_receipt = None
     if chain:
-        current_task = chain[review_task.identity(binding["task_approval"]["path"])][0]
+        review_task.validate_receipt(previous, chain)
+        if historical_receipt is not None:
+            review_task.validate_receipt(historical_receipt, chain)
+        current_task = chain[review_task.identity(task_approval["path"])][0]
         if current_task.get("allow_version_rechecks") is True and not path:
             return {"kind": "initial_task_permission",
                     "task_approval": binding["task_approval"],
@@ -78,46 +82,40 @@ def validate_authorization(path, previous_path, previous, binding, scope, timeou
         raise ValueError("version approval source must be a separate user decision")
     if not evidence.bound_file(source["path"], files, source["sha256"]).strip():
         raise ValueError("empty version approval source")
-    effective, deadline = evidence.timestamp(data["effective_at"]), evidence.timestamp(data["deadline"])
-    now = dt.datetime.now(dt.timezone.utc)
+    effective = evidence.timestamp(data["effective_at"]) if "effective_at" in data else None
+    deadline = evidence.timestamp(data["deadline"]) if "deadline" in data else None
+    now = sent_at if sent_at is not None else dt.datetime.now(dt.timezone.utc)
     if historical_receipt is not None:
-        # A frozen version permission proves its initial review, not current task authority.
-        original = historical_receipt
-        while original["round"] > 1:
-            baseline = json.loads(evidence.bound_file(original["previous"], files))
-            if (baseline.get("revision") != original.get("revision")
-                    or baseline.get("round") != original["round"] - 1
-                    or baseline["binding"].get("version") != original["binding"].get("version")):
-                raise ValueError("historical version authorization requires an adjacent immutable chain")
-            original = baseline
-        now = evidence.timestamp(original["created_at"])
-    if (not effective <= now < deadline
-            or effective < evidence.timestamp(previous["created_at"])
-            or (for_send and historical_receipt is None
+        # Current task authority governs remediation. The frozen permission binds
+        # the version decision, including versions originally approved per action.
+        original = historical_receipt["binding"]["version"]["authorization"]
+        if original.get("sha256") != evidence.sha(raw):
+            raise ValueError("historical version permission differs from the receipt binding")
+    elif (not review_task.within_window(now, effective, deadline)
+            or (effective is not None and effective < evidence.timestamp(previous["created_at"]))
+            or (for_send and deadline is not None
                 and (deadline - now).total_seconds() < timeout)):
         raise ValueError("version authorization has expired or is outside its effective window")
-    if chain:
-        expected = data.get("task_approval")
+    expected = data.get("task_approval")
+    if chain and (historical_receipt is None or expected is not None):
         current_key = (evidence.identity(expected["path"])
                        if historical_receipt is not None and isinstance(expected, dict)
                        else evidence.identity(binding["task_approval"]["path"]))
         if current_key not in chain:
             raise ValueError("historical version permission is not linked to the current task")
         task, task_sha, start, task_deadline = chain[current_key]
-        if historical_receipt is not None:
-            task_deadline = review_task.timestamp(task["deadline"])
         if (not isinstance(expected, dict) or evidence.identity(expected["path"]) != current_key
                 or expected.get("sha256") != task_sha or expected.get("task_id") != task["task_id"]
-                or effective < start or deadline > task_deadline):
+                or (historical_receipt is None and (
+                    (effective is not None and start is not None and effective < start)
+                    or (deadline is not None and task_deadline is not None and deadline > task_deadline)))):
             raise ValueError("version authorization must bind the current task chain and remaining window")
-        review_task.validate_receipt(previous, chain)
-        if historical_receipt is not None:
-            review_task.validate_receipt(historical_receipt, chain)
-    elif data.get("task_approval") is not None:
-        raise ValueError("task-bound version authorization cannot become a controlled approval")
+    elif expected is not None:
+        raise ValueError("task-bound version authorization cannot become a per-action approval")
     return {"kind": "explicit_version_permission", "path": os.path.realpath(path),
             "sha256": evidence.sha(raw), "approval_source": source,
-            "previous_sha256": evidence.sha(old_raw), "deadline": deadline.isoformat()}
+            "previous_sha256": evidence.sha(old_raw),
+            **({"deadline": deadline.isoformat()} if deadline is not None else {})}
 
 
 def validate_changes(binding, previous, previous_path, authorization):
@@ -248,7 +246,7 @@ def validate_changes(binding, previous, previous_path, authorization):
     return {"changed_old": len(affected_old), "changed_new": len(affected_new)}
 
 
-def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, for_send=True):
+def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, for_send=True, sent_at=None):
     import review_ledger
     prior_scope = review_ledger.validate_scope(previous["pack"]["path"], previous["binding"])
     if prior_scope != scope:
@@ -260,10 +258,11 @@ def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, 
     for key in ("review_id", "point", "model", "reasoning_effort_requested"):
         if binding.get(key) != previous["binding"].get(key):
             raise ValueError("version review changes the object, point or reviewer binding")
+    review_ledger.validate_recipient(binding, previous["binding"])
     files = file_map(binding)
     old_raw = evidence.bound_file(previous_path, files)
     approval = validate_authorization(approval_path, previous_path, previous, binding, scope,
-                                      timeout, for_send=for_send)
+                                      timeout, for_send=for_send, sent_at=sent_at)
     changes = validate_changes(binding, previous, previous_path, approval)
     return {"parent": {"path": os.path.realpath(previous_path), "sha256": evidence.sha(old_raw),
                         "revision": revision(previous), "cycle": previous.get("cycle", 1)},

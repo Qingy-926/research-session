@@ -260,8 +260,20 @@ class TaskResumptionTest(unittest.TestCase):
         binding = {"files": [pin(p) for p in (previous, source, permission)],
                    "review_id": self.review_id, "point": 1}
         historical = {"round": 1, "created_at": (now - dt.timedelta(minutes=90)).isoformat()}
+        scope = {"project_id": "fixture/project-991"}
         with self.assertRaisesRegex(ValueError, "expired|window"):
             review_version.validate_authorization(
-                str(permission), str(previous), parent, binding,
-                {"project_id": "fixture/project-991"}, 5, for_send=False,
+                str(permission), str(previous), parent, binding, scope, 5,
                 historical_receipt=historical)
+
+        approval = self.approval()
+        record = json.loads(approval.read_bytes())
+        for field in ("deadline", "closeout_seconds", "max_requests", "reserved_requests"):
+            del record[field]
+        approval.write_text(json.dumps(record), encoding="utf-8")
+        binding["files"] += [pin(path) for path in self.approval_files]
+        binding["task_approval"] = dict(pin(approval), task_id=record["task_id"], mode=record["mode"])
+        historical["binding"] = {"version": {"authorization": pin(permission)}}
+        checked = review_version.validate_authorization(
+            str(permission), str(previous), parent, binding, scope, 5, historical_receipt=historical)
+        self.assertEqual(checked["sha256"], pin(permission)["sha256"])

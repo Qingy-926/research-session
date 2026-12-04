@@ -70,9 +70,9 @@ def case(monkeypatch):
     state = {"report": closure.report(), "on_return": None, "calls": []}
 
     def reply(route, token, timeout, prompt, *args):
-        assert route["url"] == "https://offline.invalid/v1/responses"
         assert token == state.get("credential")
         state["calls"].append(timeout)
+        assert route["url"] == state.get("recipient", "https://offline.invalid/v1/responses")
         if state["on_return"]:
             state["on_return"]()
         return 200, state.get("raw") or json.dumps({
@@ -111,6 +111,167 @@ def test_second_round_continuity_recommends_verified_remediation(case):
     assert "user_decision" not in local["blocked_conditions"]
     assert local["gate_passed"] is False
     assert len(state["calls"]) == 2
+
+
+def test_remediation_cannot_change_the_responses_recipient(case):
+    t, state = case
+    state["report"] = closure.report("待整改", blocker=True)
+    _, first = t.invoke(t.pack())
+    t.remediation("0.1")
+    state["report"] = closure.report()
+    state["report"]["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "Fixture passes."}]
+    pack = t.pack("recipient.md", "Verified correction.")
+    other = ("--responses-url", "https://other.invalid/v1/responses")
+    for option in (("--dry-run",), ()):
+        run, refused = t.invoke(pack, first["receipt"], extra=(*other, *option))
+        assert run.returncode == 2, run.stdout
+        assert "recipient" in refused["error"]
+        assert len(state["calls"]) == 1
+    run, result = t.invoke(pack, first["receipt"])
+    assert run.returncode == 0 and result["round"] == 2, run.stdout
+    assert len(state["calls"]) == 2
+
+
+def test_recipient_change_uses_a_linked_approval_without_resetting_budget(case):
+    t, state = case
+    approval = t.approval(max_requests=2)
+    t.update_manifest(extra=t.approval_files)
+    state["report"] = closure.report("待整改", blocker=True)
+    _, first = t.invoke(t.pack(), extra=("--task-approval", approval))
+    t.remediation("0.1")
+    original = json.loads(t.manifest.read_bytes())
+    renewed = t.project / "recipient-approval.json"
+    decision = t.project / "recipient-decision.md"
+    decision.write_bytes(b"Authorize sending the fixture to https://other.invalid/v1/responses.")
+
+    def proof(path):
+        return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    new_url = "https://other.invalid/v1/responses"
+    value = json.loads(approval.read_bytes())
+    value.update(approval_source=proof(decision),
+                 deadline=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).isoformat(),
+                 continuation={"previous": proof(approval), "effective_at": dt.datetime.now(dt.timezone.utc).isoformat()},
+                 recipient={"url": new_url, "provider": "responses", "api_key_env": None})
+    del value["max_requests"], value["reserved_requests"]
+    renewed.write_text(json.dumps(value), encoding="utf-8")
+    approvals = [*t.approval_files, renewed, decision]
+    original["files"].extend(proof(path) for path in approvals)
+    t.manifest.write_text(json.dumps(original), encoding="utf-8")
+    state["recipient"] = new_url
+    state["report"]["closed_findings"] = [{"id": "B1", "status": "未解决", "evidence": "Fixture still fails."}]
+    options = ("--task-approval", renewed, "--responses-url", new_url)
+    run, second = t.invoke(t.pack("new-recipient.md", "Verified correction."), first["receipt"], extra=options)
+    assert run.returncode == 3 and second["round"] == 2, run.stdout
+    t.remediation("0.2")
+    original = json.loads(t.manifest.read_bytes())
+    original["files"].extend(proof(path) for path in approvals)
+    t.manifest.write_text(json.dumps(original), encoding="utf-8")
+    run, refused = t.invoke(t.pack("over-budget.md", "Another correction."), second["receipt"], extra=options)
+    assert run.returncode == 2 and "request budget exhausted" in refused["error"], run.stdout
+    assert len(state["calls"]) == 2
+
+
+def test_local_closeout_recovers_saved_response_before_receipt_staging(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    original = pack.read_bytes()
+    original_link = os.link
+
+    def fail_staging(source, destination):
+        if ".audit-receipt-" in str(destination):
+            raise OSError("injected receipt staging failure")
+        return original_link(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", fail_staging)
+        run, result = t.invoke(pack)
+    assert run.returncode == 2 and result["stage"] == "append", run.stdout
+    assert pack.read_bytes() == original and not list(t.directory.glob(".audit-receipt-*.pending"))
+    monkeypatch.setattr(dispatch.review_ledger, "_pid_started_at", lambda pid: None)
+    local = inspect_new_process(t, pack)
+    assert local["send_state"]["local_closeout_available"]
+    for _ in range(2):
+        run, result = t.invoke(pack, extra=("--finish-review",))
+        assert run.returncode == 0 and result["closeout_complete"], run.stdout
+    assert pack.read_bytes().startswith(original)
+    assert len(state["calls"]) == 1
+    assert not list(t.directory.glob(".review-send-*.lock"))
+
+
+def test_local_closeout_uses_original_authorization_window(case, monkeypatch):
+    t, state = case
+    approval = t.approval()
+    t.update_manifest(extra=t.approval_files)
+    pack = t.pack()
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "stage_receipt", mock.Mock(side_effect=OSError("injected write failure")))
+        run, result = t.invoke(pack, extra=("--task-approval", approval))
+    assert run.returncode == 2 and result["stage"] == "append", run.stdout
+    monkeypatch.setattr(dispatch.review_ledger, "_pid_started_at", lambda pid: None)
+    real_clock = dt.datetime
+
+    class ExpiredClock(real_clock):
+        @classmethod
+        def now(cls, tz=None):
+            return real_clock.now(tz) + dt.timedelta(hours=2)
+
+    monkeypatch.setattr(dt, "datetime", ExpiredClock)
+    run, result = t.invoke(pack, extra=("--task-approval", approval, "--finish-review"))
+    assert run.returncode == 0 and result["closeout_complete"], run.stdout
+    assert len(state["calls"]) == 1
+
+
+def test_saved_verdict_remains_usable_after_send_authorization_expires(case, monkeypatch):
+    t, state = case
+    approval = t.approval()
+    t.update_manifest(extra=t.approval_files)
+    options = ("--task-approval", approval)
+    pack = t.pack()
+    run, first = t.invoke(pack, extra=options)
+    assert run.returncode == 0, run.stdout
+    receipt_path = Path(first["receipt"])
+    original_receipt = receipt_path.read_bytes()
+    clock = dt.datetime
+
+    class ExpiredClock(clock):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now(tz) + dt.timedelta(hours=2)
+
+    monkeypatch.setattr(dt, "datetime", ExpiredClock)
+    run, reused = t.invoke(pack, extra=options)
+    assert run.returncode == 0 and reused["reused"] and reused["gate_passed"], run.stdout
+    run, local = t.inspect(pack, receipt_path, extra=options)
+    assert run.returncode == 0 and local["receipt_current"], run.stdout
+    assert local["authorization"]["state"] == "expired"
+    assert local["next_action"] == "use_current_binding_with_existing_authorization"
+    assert next(row for row in local["requirements"]
+                if row["condition"] == "task_authorization")["affected_actions"] == ["send"]
+    run, refused = t.invoke(t.pack("new.md", "Requires a new request."), extra=options)
+    assert run.returncode == 2 and "task time budget" in refused["error"], run.stdout
+    assert receipt_path.read_bytes() == original_receipt
+    assert len(state["calls"]) == 1
+
+
+def test_response_after_authorization_deadline_retains_timely_send(case, monkeypatch):
+    t, state = case
+    approval = t.approval()
+    t.update_manifest(extra=t.approval_files)
+    deadline = dt.datetime.fromisoformat(json.loads(approval.read_bytes())["deadline"])
+    clock = dt.datetime
+
+    class ExpiredClock(clock):
+        @classmethod
+        def now(cls, tz=None):
+            return (deadline + dt.timedelta(seconds=1)).astimezone(tz)
+
+    state["on_return"] = lambda: monkeypatch.setattr(dt, "datetime", ExpiredClock)
+    run, result = t.invoke(t.pack(), extra=("--task-approval", approval))
+    assert run.returncode == 0 and result["gate_passed"], run.stdout
+    receipt = json.loads(Path(result["receipt"]).read_bytes())
+    assert clock.fromisoformat(receipt["sent_at"]) < deadline < clock.fromisoformat(receipt["created_at"])
+    assert len(state["calls"]) == 1
 
 
 def test_ordinary_send_scans_once_at_claim(case, monkeypatch):
