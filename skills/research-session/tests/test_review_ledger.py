@@ -98,6 +98,49 @@ def entry(kind, root, review_id="fixture-review", point=1, **extra):
     return value
 
 
+def test_legacy_cycles_require_an_unbroken_verified_predecessor_chain(tmp_path):
+    from test_review_closure import report
+
+    project = tmp_path / "project-991"
+    canonical = project / "01-资料" / "reviews"
+    canonical.mkdir(parents=True)
+    scope = {"project_id": ledger.project_identity(project), "project_root": str(project),
+             "canonical": str(canonical)}
+
+    def legacy_receipt(cycle, previous=None):
+        review_id = "object" if cycle == 1 else f"object__c{cycle}"
+        pack = canonical / f"legacy-{cycle}.md"
+        prefix = f"Historical review {cycle}\n".encode()
+        verdict = report("不通过", blocker=True)
+        text = json.dumps(verdict, ensure_ascii=False)
+        body = prefix + text.encode()
+        pack.write_bytes(body)
+        binding = {"review_id": review_id, "point": 1, "pack_sha256": hashlib.sha256(prefix).hexdigest()}
+        receipt = {"schema": "research-session/review/v1", "binding": binding, "round": 1,
+                   "cycle": cycle, "raw_report": text, "report": verdict,
+                   "pack": {"path": str(pack), "before_bytes": len(prefix),
+                            "after_sha256": hashlib.sha256(body).hexdigest()}}
+        if previous:
+            receipt["new_cycle"] = {"source_receipt": previous["receipt"],
+                                    "source_receipt_sha256": previous["receipt_sha256"],
+                                    "previous_cycle": cycle - 1, "cycle": cycle}
+        path = pack.with_suffix(".md.review.json")
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        return ledger.receipt_entry(scope, binding, path, receipt, cycle)
+
+    root = legacy_receipt(1)
+    child = legacy_receipt(2, root)
+    grandchild = legacy_receipt(3, child)
+    aliases = lambda rows: ledger.verified_cycle_aliases(rows, scope["project_id"], 1)
+    assert aliases([grandchild, child, root]) == {"object__c2": "object", "object__c3": "object"}
+    assert aliases([root, grandchild]) == {}
+    assert aliases([child, grandchild]) == {}
+    assert len(ledger.history_for([root, child, grandchild], scope["project_id"], "object", 1)) == 3
+
+    pathlib.Path(child["pack"]).write_bytes(b"Changed after the receipt was issued.")
+    assert aliases([root, child, grandchild]) == {}
+
+
 class ProjectIdentityTest(unittest.TestCase):
     def test_changed_marker_identity_cannot_start_a_fresh_ledger_history(self):
         with tempfile.TemporaryDirectory() as td:
