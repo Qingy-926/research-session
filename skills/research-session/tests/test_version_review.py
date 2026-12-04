@@ -32,6 +32,7 @@ class VersionReviewTest(unittest.TestCase):
     _restore_model_env = staticmethod(closure.ReviewClosureTest._restore_model_env)
     approval = task.TaskReviewTest.approval
     progress = task.TaskReviewTest.progress
+    remediation = closure.ReviewClosureTest.remediation
 
     def first_pass(self, approval=None):
         self.old_source = self.source.read_bytes()
@@ -180,6 +181,11 @@ class VersionReviewTest(unittest.TestCase):
         closure.Proxy.response["closed_findings"] = [
             {"id": "B1", "status": "已解决", "evidence": "Synthetic evidence reviewed."}]
         material = json.loads(self.manifest.read_bytes())
+        self.remediation(0.3, source=self.project / "version-repair-evidence.txt")
+        progress = json.loads(self.manifest.read_bytes())
+        material["files"] = list({row["path"]: row for row in material["files"] + progress["files"]}.values())
+        material["verifications"] += progress["verifications"]
+        material["remediation_progress"] = progress["remediation_progress"]
         material["files"].append({"path": second["receipt"], "sha256": digest(pathlib.Path(second["receipt"]))})
         self.manifest.write_text(json.dumps(material), encoding="utf-8")
         consumer_options = self.consumer_materials(round_number=2)

@@ -105,7 +105,11 @@ def receipt_action(receipt):
             ("unattended_limit", "apply_bounded_repairs_validate_then_continue_independent_work_only")
             if receipt["round"] >= 3 else
             ("unattended_revise", "verify_bounded_repairs_before_next_preapproved_round"))
-    elif receipt.get("binding", {}).get("task_approval") and receipt.get("report") is not None:
+    elif receipt.get("report") is None and (receipt.get("context") or {}).get("review_policy") == "unified":
+        disposition, action = "incomplete_stop", "reconcile_response_before_continuation"
+    elif receipt.get("report") is not None and (
+            (receipt.get("context") or {}).get("review_policy") == "unified"
+            or receipt.get("binding", {}).get("task_approval")):
         disposition, action = "task_revise", "repair_verify_progress_then_continue_within_task_budget"
     elif receipt["round"] >= 2 and receipt.get("report") is not None:
         disposition, action = "needs_user_decision", "stop_dependent_steps_record_disagreement_no_third_round"

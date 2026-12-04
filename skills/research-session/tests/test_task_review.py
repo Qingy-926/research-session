@@ -48,7 +48,7 @@ class TaskReviewTest(unittest.TestCase):
         self.approval_files = [path, source]
         return path
 
-    def progress(self, index, *, evidence=None):
+    def progress(self, index, *, evidence=None, kind="verified_fix"):
         target = evidence or self.source
         target.write_text("threshold = %d\n" % index, encoding="utf-8")
         self.check_serial = getattr(self, "check_serial", 0) + 1
@@ -62,12 +62,12 @@ class TaskReviewTest(unittest.TestCase):
         ], capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         result = json.loads(run.stdout)
-        self.update_manifest(extra=[*self.approval_files, verification, result["log"],
+        self.update_manifest(extra=[*getattr(self, "approval_files", []), verification, result["log"],
                                     *([evidence] if evidence else [])])
         data = json.loads(self.manifest.read_text())
         data["verifications"] = [str(verification)]
         data["remediation_progress"] = [
-            {"finding_id": "B1", "path": str(target), "verification": str(verification)}
+            {"finding_id": "B1", "path": str(target), "verification": str(verification), "kind": kind}
         ]
         self.manifest.write_text(json.dumps(data), encoding="utf-8")
 
@@ -266,7 +266,7 @@ class TaskReviewTest(unittest.TestCase):
         self.assertIn("task request budget exhausted", stopped["error"])
         self.assertEqual(len(closure.Proxy.requests), 4)
 
-    def test_continuation_may_omit_request_budget(self):
+    def test_continuation_keeps_request_budget_when_fields_are_omitted(self):
         approval = self.approval(max_requests=1)
         self.update_manifest(extra=self.approval_files)
         self.adverse()
@@ -276,7 +276,7 @@ class TaskReviewTest(unittest.TestCase):
         old = json.loads(approval.read_bytes())
         now = dt.datetime.now(dt.timezone.utc)
         decision = self.project / "uncapped.md"
-        decision.write_text("Approved: continue without a request cap.", encoding="utf-8")
+        decision.write_text("Approved: extend the deadline.", encoding="utf-8")
         renewed = self.project / "uncapped.json"
         new = {key: value for key, value in old.items() if key not in ("max_requests", "reserved_requests")}
         new.update(deadline=(now + dt.timedelta(hours=2)).isoformat(),
@@ -289,7 +289,28 @@ class TaskReviewTest(unittest.TestCase):
         self.adverse(previous=True)
         run, second = self.invoke(self.pack("uncapped-round.md"), first["receipt"],
                                   extra=("--task-approval", str(renewed), "--timeout", "5"))
-        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("request budget exhausted", second["error"])
+        self.assertEqual(len(closure.Proxy.requests), 1)
+
+    def test_valid_incomplete_receipt_can_continue_after_checklist_evidence(self):
+        approval = self.approval()
+        self.update_manifest(extra=self.approval_files)
+        options = ("--task-approval", str(approval), "--timeout", "5")
+        response = closure.report("未完成")
+        response["checklist"][0].update(status="存疑", reason="Missing original threshold evidence.")
+        closure.Proxy.response = response
+        _, first = self.invoke(self.pack(), extra=options)
+        self.assertTrue(first["review_completed"], first)
+
+        missing = self.project / "threshold-evidence.txt"
+        self.progress(1, evidence=missing)
+        data = json.loads(self.manifest.read_bytes())
+        data["remediation_progress"][0]["finding_id"] = "checklist:1"
+        self.manifest.write_text(json.dumps(data), encoding="utf-8")
+        closure.Proxy.response = closure.report("通过")
+        run, second = self.invoke(self.pack("evidence-added.md"), first["receipt"], extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(second["round"], 2)
         self.assertEqual(len(closure.Proxy.requests), 2)
 
@@ -337,11 +358,14 @@ class TaskReviewTest(unittest.TestCase):
     def test_task_legacy_two_round_stop_continues_without_new_cycle(self):
         self.adverse()
         _, first = self.invoke(self.pack())
-        self.source.write_text("threshold = 1\n", encoding="utf-8")
-        self.update_manifest()
+        self.progress(1)
         self.adverse(previous=True)
         _, second = self.invoke(self.pack("legacy-second.md"), first["receipt"])
-        self.assertEqual(second["disposition"], "needs_user_decision")
+        path = Path(second["receipt"])
+        legacy = json.loads(path.read_bytes())
+        legacy["context"].pop("review_policy")
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.register_fixture_as_historical()
         approval = self.approval()
         self.progress(2)
         run, third = self.invoke(self.pack("continued.md"), second["receipt"],

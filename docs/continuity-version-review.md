@@ -83,10 +83,10 @@ are not substantive progress; all controlled source changes must be accounted fo
 
 Inside the ledger lock the CLI rechecks the latest passed predecessor, inputs
 and permission, allocates `revision`, then records intent. One competing process
-can send. Version rounds start at 1; controlled reviews have at most two per
-revision. Autonomous tasks retain verified-progress continuation within the same
-task window and cumulative request budget. Unfinished sends block replay; an
-adverse new revision must be remediated, not replaced by an earlier pass.
+can send. Version rounds start at 1. Continue from the latest receipt when
+there is verified progress and effective authorization. Task windows and
+cumulative request budgets still apply. Reconcile unfinished sends before
+another request. A revision with an adverse verdict requires remediation.
 
 ## Authorization
 
@@ -111,10 +111,11 @@ Instead bind a separate `research-session/version-approval/v1` record and invoke
 }
 ```
 
-This works for current autonomous and verified legacy unattended approvals.
-Controlled reviews use the same explicit user-decision record without
-`task_approval`. Records validate bindings, not user identity. New permission
-cannot enlarge the task's remaining time, scope or request budget.
+The host verifies the user's version-review decision. Include `task_approval`
+for a reusable task authorization, including verified legacy task approvals.
+A verified per-action decision uses the same record without `task_approval`
+and applies only to the stated action. Task deadlines, scope and cumulative
+budget continue to apply.
 
 ## Report and consumer contracts
 
@@ -156,9 +157,9 @@ all send history. A legacy request ceiling remains cumulative from the earliest
 linked start; changing the task ID cannot free requests. Current scope, time,
 resources, unknown-send locks, scientific gates and consumer compatibility still
 apply. Old evidence is not revived as current authority. A frozen version
-permission is checked against its original initial-review time only when a
-current task approval exists; controlled review permissions retain wall-clock
-expiry. Project consumers must support these distinctions before execution.
+permission is checked against its original initial-review time when a current
+task approval exists. A per-action permission retains its wall-clock expiry.
+Project consumers must support these distinctions before execution.
 
 `audit_dispatch.py --show-contract --point N` and `--validate-report "<receipt>"`
 use the same parser as dispatch. `context` distinguishes formal/isolated-candidate

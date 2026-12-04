@@ -39,7 +39,7 @@ def event(kind, response):
         kind, json.dumps({"type": kind, "response": response}))).encode()
 
 
-def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, exit_code=2):
+def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, lookup=None, exit_code=2):
     project = tmp_path / "project-991-stream-evidence"
     reviews = project / "01-资料" / "reviews"
     reviews.mkdir(parents=True)
@@ -64,6 +64,8 @@ def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, exit_code=2)
     opener = mock.Mock()
     if isinstance(response, urllib.error.HTTPError):
         opener.open.side_effect = response
+    elif lookup is not None:
+        opener.open.side_effect = [response, lookup]
     else:
         opener.open.return_value = response
     with mock.patch.object(dispatch.urllib.request, "build_opener", return_value=opener):
@@ -71,7 +73,12 @@ def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, exit_code=2)
             dispatch.main()
     output = capsys.readouterr()
     assert stopped.value.code == exit_code
-    assert opener.open.call_count == 1
+    assert [call.args[0].get_method() for call in opener.open.call_args_list] == (
+        ["POST", "GET"] if lookup is not None else ["POST"])
+    if lookup is not None:
+        request = opener.open.call_args.args[0]
+        assert request.full_url.endswith("/v1/responses/resp_lookup")
+        assert request.data is None
     assert "fixture-private-token" not in output.out + output.err
     if exit_code == 0:
         assert Path(str(pack) + ".review.json").exists()
@@ -87,6 +94,28 @@ def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, exit_code=2)
     assert attempt["gate_passed"] is False
     assert attempt["review_completed"] is False
     return json.loads(output.out), attempt
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_one_lookup_recovers_original_response_or_keeps_unknown(tmp_path, monkeypatch, capsys, available):
+    from test_review_closure import report
+
+    class LookupResponse(MemoryResponse):
+        headers = {"Content-Type": "application/json"}
+
+        def read(self):
+            return self.read1(-1)
+
+    created = event("response.created", {"id": "resp_lookup", "status": "in_progress"})
+    payload = {"id": "resp_lookup", "status": "completed" if available else "in_progress",
+               "output_text": json.dumps(report())}
+    result, attempt = invoke(tmp_path, monkeypatch, capsys, [created, ConnectionResetError()],
+                             lookup=LookupResponse([json.dumps(payload).encode()]), exit_code=0 if available else 2)
+    if available:
+        assert result["gate_passed"] is True
+    else:
+        assert attempt["delivery_lookup"] == "lookup_unresolved"
+        assert attempt["upstream"]["response_status"] == "in_progress"
 
 
 @pytest.mark.parametrize("error", [ConnectionResetError, TimeoutError])

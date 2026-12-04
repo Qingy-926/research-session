@@ -498,9 +498,9 @@ class LedgerHistoryTest(unittest.TestCase):
         blocked = ledger.claim_send(str(home), scope, binding, str(self.project / "first-pack.md"), 1)
         self.assertFalse(blocked["claimed"])
         self.assertEqual(blocked["reason"][0], "review_history")
-        allowed = ledger.claim_send(str(home), scope, binding, str(self.project / "repair-pack.md"), 1,
-                                    allow_existing_receipt=True, previous_path=receipt["receipt"])
-        self.assertTrue(allowed["claimed"])
+        with self.assertRaisesRegex(ValueError, "回执格式"):
+            ledger.claim_send(str(home), scope, binding, str(self.project / "repair-pack.md"), 1,
+                              allow_existing_receipt=True, previous_path=receipt["receipt"])
 
 
     def test_old_skipped_coverage_cannot_authorize_send(self):
@@ -542,7 +542,7 @@ class LedgerHistoryTest(unittest.TestCase):
         claim = ledger.claim_send(home, scope, binding, str(self.project / "repair.md"), 1,
                                   allow_existing_receipt=True, previous_path=first["receipt"])
         self.assertFalse(claim["claimed"])
-        self.assertEqual(claim["reason"][0], "review_limit")
+        self.assertEqual(claim["reason"][0], "review_history")
 
 
     def test_unreadable_records_for_distinct_paths_are_not_deduplicated(self):

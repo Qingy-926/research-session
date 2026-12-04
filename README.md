@@ -4,7 +4,7 @@ research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当�
 
 ## What this project is
 
-research-session packages a research workflow as skills plus small standard-library CLIs. Three scientific review points, evidence binding, a cross-project ledger and send locks apply to every mode. Controlled reviews retain a two-round ceiling. New autonomous tasks continue incremental reviews after verified progress within the approved scope, without review-round or HTTP request caps.
+research-session packages a research workflow as skills plus small standard-library CLIs. Formal reviews use three scientific review points, evidence binding, a cross-project ledger and send locks. Continue an incremental review on the same review ID when there is verified progress and the current authorization covers the request.
 
 What it deliberately does **not** do:
 
@@ -43,11 +43,14 @@ Both hosts share one source tree; the three manifests must stay identical in ver
 
 ### Codex++ Research Session
 
-配套拓展位于输入框上方的 **Research Session**。用 Codex 原生 Plan 制定计划，展开 Research Session 查看该会话的计划与待办进度。推进方式按会话设置。已有批准的动作继续按原范围执行，正式复核使用 `--task-approval` 沿同一 ID 累计。
+配套拓展位于输入框上方的 **Research Session**。用 Codex 原生 Plan 制定计划，展开 Research Session 查看该会话的计划与待办进度。正式复核按已有授权范围沿同一 ID 累计。可复用的任务授权通过 `--task-approval` 绑定。
 
 ## Run it offline (no provider)
 
-No gateway, model, or credential is required for local checks. From the plugin root:
+No gateway, model, or credential is required for local checks. For formal review
+preparation, generate a SHA256 manifest from the selected files using
+[`review_manifest.py`](skills/research-session/references/review-evidence.md#正式送审材料).
+To check whether the dispatcher has a provider configured:
 
 ```bash
 python skills/research-session/scripts/audit_dispatch.py --probe
@@ -111,11 +114,8 @@ acceptance. Blockers are routed `local` (exact wording correction in a bound Mar
 or `recheck` (a specific judgment is still required). `audit_dispatch.py --verify-local-edits`
 reconstructs the reviewed bytes offline, rejects duplicates, omissions, extra edits and hash drift,
 and reports `locally_verified` with `gate_passed=false`. A mixed remediation round only re-reviews
-remaining judgments and affected dependencies while accounting for every old blocker. The three
-scientific gates, authorization, xhigh effort, receipts and the controlled two-round ceiling per `review_id`
-are unchanged; local verification is not a gate pass, not a receipt rewrite, and not new
-authorization. This is a process change; it is not evidence of stronger model reasoning or general
-research-quality gains.
+remaining judgments and affected dependencies while accounting for every old blocker.
+Formal gate decisions and authorization follow the current review workflow.
 
 ## Evidence-driven retrieval and judgment
 

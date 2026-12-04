@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 import re
+from pathlib import Path
 
 import review_evidence
 
@@ -177,8 +178,8 @@ def approval_chain(path, file_rows):
                     or (not resumed and not deadline < new_deadline)):
                 raise ValueError("continuation must preserve task scope and start")
             for field in relaxable:
-                if field in newer and (field not in data or newer[field] != data[field]):
-                    raise ValueError("continuation cannot change the request budget; omit both to continue without a cap")
+                if field in newer and field in data and newer[field] != data[field]:
+                    raise ValueError("continuation cannot change the request budget")
             window_end = min(deadline, cutoff)
         else:
             window_end = deadline
@@ -188,6 +189,10 @@ def approval_chain(path, file_rows):
         elif "continuation" in data:
             previous = data["continuation"]["previous"]
         else:
+            budgets = {(item["max_requests"], item["reserved_requests"])
+                       for item, *_ in chain.values() if "max_requests" in item}
+            if len(budgets) > 1 or (budgets and "max_requests" not in data):
+                raise ValueError("continuation cannot change the request budget")
             return chain
         successor = data, effective, deadline
         path, expected = previous["path"], previous["sha256"]
@@ -298,10 +303,10 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
         raise ValueError("task time budget exhausted or insufficient closeout time")
     if entries is not None:
         start = min(timestamp(item["started_at"]) for item, *_ in chain.values())
-        if "max_requests" in data:
-            # Preserve the approved allocation for legacy tasks.
+        capped = next((item for item, *_ in chain.values() if "max_requests" in item), None)
+        if capped is not None:
             used = request_count(entries, scope, start)
-            if used + data["reserved_requests"] >= data["max_requests"]:
+            if used + capped["reserved_requests"] >= capped["max_requests"]:
                 raise ValueError("task request budget exhausted")
         import review_ledger
 
@@ -329,7 +334,9 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True):
 def progress_history(summary, cycle, revision):
     history = []
     for row in summary["canonical_receipts"]:
-        if row.get("cycle", 1) != cycle or row.get("revision", 1) != revision or row["round"] == 0:
+        if ((row.get("cycle", 1), row.get("revision", 1)) > (cycle, revision)
+                or row.get("cycle", 1) == cycle and row.get("revision", 1) != revision
+                or row["round"] == 0):
             continue
         with open(row["receipt"], "rb") as handle:
             raw = handle.read()
@@ -343,9 +350,12 @@ def validate_progress(binding, previous, history=()):
     report = previous.get("report")
     if not isinstance(report, dict) or report.get("decision") == "通过":
         raise ValueError("task progress requires a valid adverse baseline, never an unknown response")
-    approval_path = binding["task_approval"]["path"]
-    chain = approval_chain(approval_path, binding["files"])
-    validate_receipt(previous, chain)
+    approval = binding.get("task_approval")
+    chain = approval_chain(approval["path"], binding["files"]) if approval else {}
+    if approval:
+        validate_receipt(previous, chain)
+    elif previous["binding"].get("task_approval"):
+        raise ValueError("continuation requires the original task approval or its successor")
     files = {identity(row["path"]): row for row in binding["files"]}
     previous_task = previous["binding"].get("task_approval")
     for task, *_ in chain.values():
@@ -356,6 +366,10 @@ def validate_progress(binding, previous, history=()):
             if any(previous.get(key) != value for key, value in original.items()):
                 raise ValueError("resumption must use the terminal record's exact final receipt")
     active = {row["id"] for row in report["findings"] if row["kind"] == "blocking"}
+    if report["decision"] == "未完成":
+        active.update(f"checklist:{row['item']}" for row in report["checklist"]
+                      if row["status"] == "存疑" and
+                      (row.get("missing_evidence") or not row.get("finding_ids")))
     progress = binding.get("remediation_progress")
     if not isinstance(progress, list) or not progress:
         raise ValueError("task progress evidence is required before another review")
@@ -365,9 +379,11 @@ def validate_progress(binding, previous, history=()):
     for task, *_ in chain.values():
         if "resumption" in task:
             excluded.update(identity(task["resumption"][key]["path"]) for key in ("receipt", "terminal"))
+    findings = set()
     for row in progress:
         if not isinstance(row, dict) or row.get("finding_id") not in active:
             raise ValueError("task progress must address an active blocking ID")
+        findings.add(row["finding_id"])
         path, verification = identity(row["path"]), identity(row["verification"])
         if verification not in {identity(p) for p in binding.get("verifications", [])}:
             raise ValueError("task progress verification must be declared in verifications")
@@ -381,18 +397,62 @@ def validate_progress(binding, previous, history=()):
                 or timestamp(checked["started_at"]) < timestamp(previous["created_at"])):
             raise ValueError("task progress needs a changed controlled source and fresh successful verification")
         repeated = repeated_failure(history, previous, row["finding_id"])
+        normalized = progress_source_digest(path)
         for prior in (*history, previous):
             prior_files = prior["binding"]["files"]
             if any(r["sha256"] == files[path]["sha256"] and (identity(r["path"]) == path or repeated)
                    for r in prior_files):
                 raise ValueError("task progress repeats previously reviewed source bytes")
+            if normalized in (prior["binding"].get("progress_source_digests") or {}).get(row["finding_id"], []):
+                raise ValueError("task progress repeats previously reviewed material after normalization")
+        if repeated and row.get("kind") not in {"new_evidence", "verified_fix", "counterevidence"}:
+            raise ValueError("repeated remediation is paused; provide new_evidence, verified_fix or counterevidence")
+    return findings
+
+
+def progress_source_digest(path):
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return review_evidence.sha(raw)
+    try:
+        value = json.loads(text)
+    except ValueError:
+        canonical = "".join(text.split())
+    else:
+        canonical = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return review_evidence.sha(canonical.encode("utf-8"))
+
+
+def progress_source_digests(binding):
+    result = {}
+    if not isinstance(binding.get("remediation_progress"), list):
+        return result
+    files = {identity(row["path"]) for row in binding["files"]}
+    for row in binding["remediation_progress"]:
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key]
+                                               for key in ("path", "verification", "finding_id")):
+            raise ValueError("remediation progress requires finding_id, path and verification")
+        if identity(row["path"]) not in files:
+            raise ValueError("remediation progress source is not bound")
+        result.setdefault(row["finding_id"], []).append(progress_source_digest(row["path"]))
+    return result
 
 
 def repeated_failure(history, previous, finding):
-    recent = sorted((item for item in history if item["round"] < previous["round"]),
-                    key=lambda item: item["round"])
-    if not recent:
-        return False
-    return all(any(row["id"] == finding and row["status"] == "\u672a\u89e3\u51b3"
-                   for row in (item.get("report") or {}).get("closed_findings", ()))
-               for item in (recent[-1], previous))
+    def outcome(item):
+        report = item.get("report") or {}
+        addressed = item["binding"].get("remediation_progress", [])
+        if not any(row["finding_id"] == finding for row in addressed):
+            return None
+        if finding.startswith("checklist:"):
+            return any(f"checklist:{row['item']}" == finding and row["status"] == "存疑"
+                       for row in report.get("checklist", []))
+        return any(row["id"] == finding and row["status"] == "未解决"
+                   for row in report.get("closed_findings", []))
+
+    order = lambda item: (item.get("cycle", 1), item["round"])
+    recent = sorted((item for item in history if order(item) < order(previous)), key=order, reverse=True)
+    outcomes = [state for item in (previous, *recent) if (state := outcome(item)) is not None]
+    return outcomes[:2] == [True, True]

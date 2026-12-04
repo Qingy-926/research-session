@@ -98,16 +98,18 @@ def _main(argv: list[str] | None = None) -> int:
     try:
         if args.receipt:
             _, checks = dispatch.load_checklist(args.point, dispatch.REFERENCE_MD)
-            receipt = dispatch.load_receipt(args.receipt, len(checks))
+            receipt_raw = Path(args.receipt).read_bytes()
+            receipt = dispatch.load_receipt(args.receipt, len(checks), raw=receipt_raw)
             context = dispatch.receipt_context(receipt)
             dimensions["receipt"] = {
                 "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
                 "round": receipt["round"], "revision": receipt.get("revision", 1),
                 "point": receipt["binding"]["point"],
-                "sha256": hashlib.sha256(Path(args.receipt).read_bytes()).hexdigest(),
+                "sha256": hashlib.sha256(receipt_raw).hexdigest(),
                 "report_contract": context["report_contract"],
                 "plugin_version": context["plugin_version"], "stage": context["stage"],
                 "schema": receipt["schema"],
+                **({"review_policy": "unified"} if context.get("review_policy") == "unified" else {}),
                 "actionable_blockers": len(dispatch.review_continuity.actionable_blockers(receipt.get("report") or {})),
             }
             if "runtime" in result:
@@ -226,7 +228,8 @@ def _main(argv: list[str] | None = None) -> int:
             and "continuation" not in dimensions["receipt"]):
         # 材料变化不撤销原回执要求的停点，也不使历史回执可继续执行。
         historical = receipt_action(receipt)
-        if historical["disposition"] in {"needs_user_decision", "rejected_stop", "incomplete_stop"}:
+        if (historical["disposition"] in {"needs_user_decision", "rejected_stop", "incomplete_stop"}
+                or dimensions["receipt"].get("review_policy") == "unified"):
             dimensions["receipt"]["continuation"] = historical
     result["send_state"] = (inspect_send_state(args.pack, candidate["review_id"], args.point)
                             if "candidate" in locals() and isinstance(candidate, dict)

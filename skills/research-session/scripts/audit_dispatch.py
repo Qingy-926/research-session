@@ -16,12 +16,10 @@
 
 用法（Git Bash）：
   python audit_dispatch.py --pack <包绝对路径> --point 1 --inputs <清单JSON> [--previous <回执>]
-  python audit_dispatch.py ... --previous <上周期最终回执> --new-cycle <用户决定记录>
   python audit_dispatch.py --probe
 
-退出码：0 = 当前绑定版本通过；3 = 待整改/不通过/达到轮次上限；2 = 未完成。
+退出码：0 = 当前绑定版本通过；3 = 待整改/不通过；2 = 未完成。
 实际送审须 --inputs；整改复核须 --previous <上一轮 .review.json>。
-新周期须 --new-cycle 决定记录 + --previous 上周期最终回执，且二者列入 --inputs 的 files。
 stdout 只输出一行 ASCII 转义 JSON；过程信息走 stderr。
 """
 
@@ -187,7 +185,8 @@ def build_prompt(point, title, items, pack_text, previous=None, metadata=None):
             "\n本次是整改复核：只检查旧阻断项、实际差异及受影响的依赖；"
             "旧问题沿用原 id。与修改无关的新问题只有在新证据使旧结论失效时才新增阻断；"
             "数据泄漏、协议矛盾或缺原始证据等科学硬门不受此限，原硬门仍须阻断。"
-            "新增阻断须说明具体证据及受影响的原主张，"
+            "新增阻断须指出原判据、具体新证据和受影响的原主张。"
+            "按原 checklist.item 编号核对上轮缺证项；仍缺证时填 missing_evidence，说明所缺原件或字段。"
             "不重审无变化的历史。closed_findings 必须逐项回应旧 blocking 项，"
             "状态只用 已解决/未解决，每项给具体验证证据；未解决项仍列入 findings。\n"
             "上一轮裁决与问题（不是整份旧包）：\n%s\n"
@@ -198,11 +197,6 @@ def build_prompt(point, title, items, pack_text, previous=None, metadata=None):
                 "混合整改先逐项对照首审验收条件：local 项只核提交的精确变更及验收证据；"
                 "recheck 项核查首审指出的待判断问题；所有旧编号仍须返回销项状态。\n"
             )
-    if metadata.get("new_cycle"):
-        incremental += (
-            "\n本次是用户决定的新周期首次送审：新周期不继承上一周期结论；"
-            "须核对包内用户决定原话与上一周期未解决 blocking 的对应关系。\n"
-        )
     return (
         "你是独立审计模型。任务：对下面这份「复核包」做复核点 {point}（{title}）的裁决。\n"
         "\n"
@@ -559,6 +553,32 @@ def http_get_models(url, timeout, token=None):
         return resp.status, raw.replace(token, "[redacted]") if token else raw
 
 
+def retrieve_interrupted_response(route, token, timeout, raw):
+    """Try the original response once, without resending any review material."""
+    diagnostic = upstream_diagnostic(raw)
+    response_id = diagnostic.get("response_id")
+    if not isinstance(response_id, str) or not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,200}", response_id):
+        return None, "response_id_unavailable"
+    if not has_failed_response(raw) and diagnostic.get("response_status") == "completed" and extract_text(raw):
+        return raw, "complete_response_already_received"
+    if diagnostic.get("response_status") in {"failed", "incomplete", "cancelled"}:
+        return None, "terminal_failure_observed"
+    req = urllib.request.Request(route["url"].rstrip("/") + "/" + response_id, method="GET",
+                                 headers={"Accept": "application/json", "User-Agent": DISPATCH_USER_AGENT})
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        status, recovered = _request_with_deadline(req, min(timeout, 10), False, no_redirect=True)
+        payload = json.loads(recovered)
+        if (status == 200 and isinstance(payload, dict) and payload.get("id") == response_id
+                and payload.get("status") == "completed" and not has_failed_response(recovered)
+                and extract_text(recovered)):
+            return recovered.replace(token, "[redacted]") if token else recovered, "retrieved"
+    except (OSError, ValueError, ResponseReadError, http.client.HTTPException):
+        pass
+    return None, "lookup_unresolved"
+
+
 def http_post_responses(port, timeout, model, prompt, max_output_tokens, stream=True, reasoning_effort=None):
     """显式本地端口的低层测试入口；生产发送走 responses_route/responses_post。"""
     url = "http://127.0.0.1:%d/v1/responses" % port
@@ -767,6 +787,14 @@ def load_inputs(path):
             raise ValueError("输入 SHA256 漂移: %s" % target)
         files.append({"path": target, "sha256": actual})
     result = {"review_id": data["review_id"], "files": sorted(files, key=lambda row: row["path"])}
+    if "review_subject" in data:
+        subject = data["review_subject"]
+        if not isinstance(subject, str) or not subject.strip():
+            raise ValueError("review_subject requires a primary input path")
+        subject = os.path.normcase(os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(path)), subject)))
+        if subject not in seen:
+            raise ValueError("review_subject must be a bound input")
+        result["review_subject"] = subject
     if "first_review" in data:
         validate_first_review_scope(data["first_review"], files)
         result["first_review"] = data["first_review"]
@@ -841,6 +869,9 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
             review_version.validate_authorization(result["version"]["authorization"].get("path"),
                 parent_path, parent, result, review_ledger.validate_scope(pack_path, result),
                 args.timeout, for_send=for_send, historical_receipt=previous)
+    if result.get("remediation_progress"):
+        import review_task
+        result["progress_source_digests"] = review_task.progress_source_digests(result)
     return result
 
 
@@ -895,66 +926,6 @@ def derived_cycle_root(review_id):
         return None
     match = re.match(r"^(.+)__c\d+$", review_id.strip(), re.IGNORECASE)
     return match.group(1) if match else None
-
-
-def prepare_new_cycle(args, previous, binding):
-    """Validate a user-decided new cycle; return evidence metadata, not an approval."""
-    if previous.get("unattended"):
-        raise ValueError("离线夹具回执不得开启正式复核周期")
-    decision = (previous.get("report") or {}).get("decision")
-    terminal_two_rounds = previous["round"] == 2 and previous.get("report") is not None
-    rejected_first = previous["round"] == 1 and decision == "不通过"
-    if not (terminal_two_rounds or rejected_first):
-        raise ValueError("新周期只能在上周期两轮结束或首轮明确否决后开启")
-    previous_cycle = cycle_of(previous)
-    previous_id = previous["binding"]["review_id"]
-    root = derived_cycle_root(previous_id) or previous_id
-    required = "%s__c%d" % (root, previous_cycle + 1)
-    if binding["review_id"] != required:
-        raise ValueError("新周期 review_id 必须为 %s" % required)
-    if os.path.normcase(os.path.realpath(os.path.dirname(args.pack))) != os.path.normcase(
-            os.path.realpath(os.path.dirname(args.previous))):
-        raise ValueError("新周期包须与上一周期回执放在同一 reviews 目录")
-    bound = {os.path.normcase(f["path"]) for f in binding["files"]}
-    for label, path in (("决定记录", args.new_cycle), ("上一周期回执", args.previous)):
-        if os.path.normcase(os.path.realpath(path)) not in bound:
-            raise ValueError("新周期%s必须列入 --inputs 的 files" % label)
-    record_raw = open_bytes(args.new_cycle)
-    try:
-        text = record_raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("新周期决定记录须为 UTF-8")
-    if not text.strip():
-        raise ValueError("新周期决定记录为空")
-    previous_sha = sha256_hex(open_bytes(args.previous))
-    checks = (
-        ("上一周期 review_id",
-         r"(?m)^[ \t]*(?:[-*][ \t]*)?上一周期[ \t]*review_id[ \t]*[：:][ \t]*%s[ \t]*\r?$"
-         % re.escape(previous_id)),
-        ("上一周期回执 SHA256",
-         r"(?m)^[ \t]*(?:[-*][ \t]*)?上一周期(?:最终)?回执[ \t]*SHA256[ \t]*[：:][ \t]*%s[ \t]*\r?$"
-         % re.escape(previous_sha)),
-        ("新周期 review_id",
-         r"(?m)^[ \t]*(?:[-*][ \t]*)?新周期[ \t]*review_id[ \t]*[：:][ \t]*%s[ \t]*\r?$"
-         % re.escape(binding["review_id"])),
-    )
-    missing = [label for label, pattern in checks if not re.search(pattern, text)]
-    if missing:
-        raise ValueError("新周期决定记录缺少或未引用: %s" % "、".join(missing))
-    previous_files = {os.path.normcase(f["path"]) for f in previous["binding"].get("files", [])
-                      if not str(f["path"]).endswith(".review.json")}
-    current_files = {os.path.normcase(f["path"]) for f in binding["files"]
-                     if not str(f["path"]).endswith(".review.json")}
-    if not (previous_files & current_files):
-        raise ValueError("新周期与上一周期没有共同的受控原件，不能作为同一对象的延续")
-    return {
-        "source_receipt": os.path.abspath(args.previous),
-        "source_receipt_sha256": previous_sha,
-        "decision_record": os.path.abspath(args.new_cycle),
-        "decision_record_sha256": sha256_hex(record_raw),
-        "previous_cycle": previous_cycle,
-        "cycle": previous_cycle + 1,
-    }
 
 
 def read_saved_report(path, checklist_count):
@@ -1540,7 +1511,7 @@ def parse_command():
     ap.add_argument("--reference", default=REFERENCE_MD, help="必查项真源 md")
     ap.add_argument("--inputs", help="受控文件 JSON 清单：review_id 与 files[{path,sha256}]")
     ap.add_argument("--previous", help="上一轮 .review.json；整改复核必填")
-    ap.add_argument("--new-cycle", help="用户决定的新周期决定记录；须同时给 --previous 与派生 review_id")
+    ap.add_argument("--new-cycle", help="已移除；使用 --previous 沿原复核记录继续")
     ap.add_argument("--task-approval", help="自主/无人值守任务批准记录；同一ID累计整改，不开新周期")
     ap.add_argument("--version-review", action="store_true", help="同一对象通过后的新版首审；不继承旧通过")
     ap.add_argument("--version-approval", help="绑定上一通过回执的追加版本复核授权")
@@ -1728,6 +1699,9 @@ def _dispatch_main(*, offline_transport=None):
     REQUEST_STARTED = RECEIPT_PUBLISHED = False
     GUARDED_ID = GUARD_INSTANCE = None
     args = parse_command()
+    if args.new_cycle is not None:
+        emit({"ok": False, "stage": "migration", "local_only": True,
+              "error": "--new-cycle 已移除；使用 --previous、原 review_id 和经本地核验的整改证据继续"}, 2)
     _dispatch_recovery(args)
     if args.probe and (args.dry_run or args.finish_review):
         emit({"ok": False, "stage": "args", "error": "provider probe cannot be combined with a local operation"}, 2)
@@ -1750,15 +1724,15 @@ def _dispatch_main(*, offline_transport=None):
             or args.validate_report or args.show_contract
             or args.verify_local_edits or args.expected_receipt_sha256):
         emit({"ok": False, "stage": "args", "error": "--finish-review requires original send arguments"}, 2)
-    if args.version_review and (not args.previous or args.new_cycle or args.unattended_state
+    if args.version_review and (not args.previous or args.unattended_state
             or args.recover_previous_format or args.corrected_previous
             or args.retry_truncated_tokens is not None):
-        emit({"ok": False, "stage": "args", "error": "version review needs --previous and cannot mix cycle, recovery, fixture or retry"}, 2)
+        emit({"ok": False, "stage": "args", "error": "version review needs --previous and cannot mix recovery, fixture or retry"}, 2)
     if args.version_approval and not args.version_review:
         emit({"ok": False, "stage": "args", "error": "--version-approval is only for --version-review"}, 2)
-    if args.task_approval and (args.new_cycle or args.unattended_state or args.unattended_action
+    if args.task_approval and (args.unattended_state or args.unattended_action
             or args.retry_truncated_tokens is not None or args.ledger_backfill):
-        emit({"ok": False, "stage": "args", "error": "task continuation cannot mix maintenance, fixture, new-cycle or retry operations"}, 2)
+        emit({"ok": False, "stage": "args", "error": "task continuation cannot mix maintenance, fixture or retry operations"}, 2)
     if args.verify_local_edits is not None or args.expected_receipt_sha256 is not None:
         try:
             if (len(sys.argv) != 5 or not args.verify_local_edits
@@ -1790,23 +1764,18 @@ def _dispatch_main(*, offline_transport=None):
         if offline_transport is None:
             emit({"ok": False, "stage": "unattended", "error": "此版本仅支持离线运行夹具；不开放真实无人送审"}, 2)
         if (not args.unattended_state or not args.unattended_action or args.retry_truncated_tokens is not None or
-            args.recover_previous_format or args.new_cycle or args.model or args.ledger_dir or args.probe or
+            args.recover_previous_format or args.model or args.ledger_dir or args.probe or
             args.ledger_backfill or args.reference != REFERENCE_MD or
             args.port != DEFAULT_PORT or args.no_stream or args.transport != "responses" or
             args.provider_config or args.responses_url or args.api_key_env):
             emit({"ok": False, "stage": "unattended", "error": "无人值守只接受固定路由；不得重试、换模或新建周期"}, 2)
 
-    if args.corrected_previous and (not args.previous or args.recover_previous_format or args.new_cycle
+    if args.corrected_previous and (not args.previous or args.recover_previous_format
             or args.validate_report or args.show_contract or args.lint_pack or args.probe
             or args.unattended_state or args.ledger_backfill):
         emit({"ok": False, "stage": "args", "error": "格式纠正侧件仅用于原回执的有界增量复核"}, 2)
     if args.recover_previous_format and (not args.previous or args.validate_report or args.show_contract or args.lint_pack):
         emit({"ok": False, "stage": "args", "error": "格式恢复仅用于带--previous的增量包/预检"}, 2)
-    if args.new_cycle and (not args.previous or not args.inputs
-                           or args.validate_report or args.show_contract or args.lint_pack
-                           or args.probe or args.recover_previous_format):
-        emit({"ok": False, "stage": "args",
-              "error": "--new-cycle 仅用于带 --previous、--inputs 的首次送审/预检；不得与离线校验或格式恢复同用"}, 2)
     if args.timeout <= 0:
         emit({"ok": False, "stage": "args", "error": "timeout须为正"}, 2)
     if args.max_output_tokens <= 0 or (args.retry_truncated_tokens is not None
@@ -1901,7 +1870,7 @@ def _dispatch_main(*, offline_transport=None):
              0 if status == 200 else 2)
 
     if args.replace_unknown and (not args.task_approval or args.retry_truncated_tokens
-                                 or args.new_cycle or args.version_review or args.unattended_state):
+                                 or args.version_review or args.unattended_state):
         emit({"ok": False, "stage": "args", "error": "replacement needs the original task and permits one request"}, 2)
     if not args.pack or not args.point:
         emit({"ok": False, "stage": "args", "error": "--pack 与 --point 均为必填"}, 2)
@@ -1952,7 +1921,6 @@ def _run_review(args, offline_transport):
 
     receipt_path = os.path.abspath(args.pack) + ".review.json"
     previous = None
-    new_cycle = None
     baseline = None
     recovered_previous = None
     def reuse_receipt(receipt, path):
@@ -2033,8 +2001,9 @@ def _run_review(args, offline_transport):
         # A dry run has no later claim. A send refreshes history at its atomic claim.
         if args.dry_run:
             try:
-                ledger_summary = review_ledger.preflight(
-                    args.ledger_dir, scope, binding["review_id"], binding["point"], read_only=True)
+                task_history = review_ledger.preview_history(args.ledger_dir, scope)
+                ledger_summary = review_ledger.summarize(
+                    task_history, scope["project_id"], binding["review_id"], binding["point"], scope["canonical"])
             except review_ledger.HistoryReconciliationError as exc:
                 emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
             if args.replace_unknown:
@@ -2044,7 +2013,7 @@ def _run_review(args, offline_transport):
             if blocked is not None:
                 emit({"ok": False, "stage": blocked[0], "error": blocked[1], **blocked[2]}, 2)
         related = related_receipts(args.pack, binding, len(items), fixture=bool(unattended))
-        if (not args.previous or args.new_cycle) and re.search(
+        if not args.previous and re.search(
                 r"(?m)^## 5\. 复核结论（[^\r\n]*自动填写）", pack_text):
             raise ValueError("已有审查意见但缺少有效回执；不得把旧包全文重新送审")
         if args.previous:
@@ -2068,7 +2037,7 @@ def _run_review(args, offline_transport):
                         os.path.realpath(os.path.dirname(args.previous))):
                     raise ValueError("格式恢复增量包须与原回执同目录，以核对已有轮次")
                 previous, recovered_previous = recover_format_baseline(args.previous, previous, len(items))
-            baseline = None if args.new_cycle or args.version_review else previous
+            baseline = None if args.version_review else previous
             if previous["schema"] == review_version.V2_SCHEMA and not args.version_review:
                 related = [(p, r) for p, r in related
                            if r.get("revision", 1) == previous["revision"] and cycle_of(r) == cycle_of(previous)]
@@ -2077,14 +2046,13 @@ def _run_review(args, offline_transport):
                                previous.get("report") is None or previous["round"] != unattended["round"] - 1 or
                                previous["report"]["decision"] == "通过"):
                 raise ValueError("无人值守续轮必须使用同一运行上一有效未通过回执")
-            if not unattended and not args.new_cycle and previous.get("unattended"):
+            if not unattended and previous.get("unattended"):
                 raise ValueError("不得从无人值守回执切换到普通整改以重置轮次")
-            keys = ("point", "model", "reasoning_effort_requested") if args.new_cycle else (
-                "review_id", "point", "model", "reasoning_effort_requested")
-            for key in keys:
+            for key in ("review_id", "point", "model", "reasoning_effort_requested"):
                 if binding[key] != previous["binding"][key]:
-                    label = "新周期" if args.new_cycle else "整改复核"
-                    raise ValueError("%s与基线的 %s 不一致" % (label, key))
+                    raise ValueError("整改复核与基线的 %s 不一致" % key)
+            if previous["binding"].get("review_subject") and binding.get("review_subject") != previous["binding"]["review_subject"]:
+                raise ValueError("continuation must retain the original review_subject")
             rules_changed = binding["rules_sha256"] != previous["binding"]["rules_sha256"]
             if rules_changed and (recovered_previous is None or args.corrected_previous):
                 rules_transition = compatible_rules_transition(previous["binding"]["rules_sha256"], binding,
@@ -2093,18 +2061,10 @@ def _run_review(args, offline_transport):
                 recovered_previous.update(rules_changed=rules_changed,
                                           previous_rules_sha256=previous["binding"]["rules_sha256"],
                                           current_rules_sha256=binding["rules_sha256"])
-            if args.new_cycle:
-                for path, record in related:
-                    if record["binding"] == binding:
-                        review_evidence.lint_pack(original, binding)
-                        reuse_receipt(record, path)
-                if related:
-                    raise ValueError("该新周期 review_id 已有审查记录；不得用 --new-cycle 重开")
-                new_cycle = prepare_new_cycle(args, previous, binding)
             if binding == previous["binding"]:
                 review_evidence.lint_pack(original, binding)
                 reuse_receipt(previous, args.previous)
-            consumed_recovery = (previous.get("recovered_previous") or {}) if args.task_approval else {}
+            consumed_recovery = previous.get("recovered_previous") or {}
             if consumed_recovery:
                 if sha256_hex(open_bytes(consumed_recovery["source_receipt"])) != consumed_recovery["source_sha256"]:
                     raise ValueError("已消费的格式恢复原回执发生变化")
@@ -2114,26 +2074,11 @@ def _run_review(args, offline_transport):
                     and sha256_hex(open_bytes(path)) != consumed_recovery.get("source_sha256")
                     for path, record in related):
                 raise ValueError("已有未完成的审查响应；先离线诊断，不得更换包重复送审")
-            if args.task_approval and not args.version_review:
-                import review_task
-                review_task.validate_progress(binding, previous)
-            if not unattended and not args.task_approval and baseline and (baseline.get("report") or {}).get("decision") == "不通过":
-                emit({"ok": False, "stage": "review_limit", "decision": "不通过",
-                      "disposition": "rejected_stop",
-                      "error": "首轮明确否决；不得作为普通整改轮送审，新周期须用户明确决定"}, 3)
-            round_limit = 3 if unattended else 2
-            if not args.task_approval and baseline and (baseline["round"] >= round_limit or any(
-                    record.get("report") is not None and record["round"] >= round_limit for _, record in related)):
-                emit({"ok": False, "stage": "review_limit",
-                      "decision": (previous.get("report") or {}).get("decision", "未完成"),
-                      "disposition": "needs_user_decision", "next_action": "stop_dependent_steps_no_third_round",
-                      "error": "已完成一次主审和一次整改复核；保留分歧，交用户裁决，不自动重送",
-                      "previous": os.path.abspath(args.previous)}, 3)
             if baseline and (baseline.get("report") or {}).get("decision") == "通过":
                 raise ValueError("changed material after a pass requires an authorized --version-review")
         else:
             if derived_cycle_root(binding["review_id"]):
-                raise ValueError("派生 review_id %s 须使用 --new-cycle 并提供用户决定记录" % binding["review_id"])
+                raise ValueError("不得再创建派生 review_id；使用历史回执作为原链的基线")
             if related:
                 for path, record in related:
                     if record["binding"] == binding:
@@ -2142,12 +2087,14 @@ def _run_review(args, offline_transport):
                 raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
         if args.task_approval and args.dry_run:
             import review_task
-            task_history = review_ledger.read_entries(args.ledger_dir)
             review_task.validate(args.task_approval, binding, scope, args.timeout, task_history)
             review_task.claim_authority(args.task_approval, binding, scope, task_history)
-            if baseline and not args.version_review:
-                review_task.validate_progress(binding, previous, review_task.progress_history(
-                    ledger_summary, cycle_of(previous), previous.get("revision", 1)))
+        if args.dry_run and not previous and not unattended:
+            review_ledger.validate_first_send(task_history, scope, binding)
+        if args.dry_run and baseline and not unattended:
+            review_ledger.validate_continuation(
+                ledger_summary, binding, args.previous, baseline, cycle_of(previous),
+                recovered_previous=recovered_previous)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
 
@@ -2176,8 +2123,6 @@ def _run_review(args, offline_transport):
             "instead of approving continuity. No prior closed blocker needs artificial reopening.\n"
             + json.dumps({"version": binding["version"], "version_changes": binding["version_changes"]},
                          ensure_ascii=False) + "\n\n" + pack_text)
-    if new_cycle:
-        metadata["new_cycle"] = new_cycle
     provider = "offline-fixture" if unattended else binding.get("route", {}).get("provider", "responses")
     prompt = build_prompt(args.point, title, items, pack_text, baseline, metadata)
 
@@ -2198,8 +2143,7 @@ def _run_review(args, offline_transport):
                 "model": model,
                 "provider": provider,
                 "point": args.point,
-                "cycle": new_cycle["cycle"] if new_cycle else (cycle_of(previous) if previous else 1),
-                "new_cycle": new_cycle,
+                "cycle": cycle_of(previous) if previous else 1,
                 "checklist_count": len(items),
                 "pack_sha256": body_sha,
                 "prompt_chars": len(prompt),
@@ -2212,7 +2156,7 @@ def _run_review(args, offline_transport):
                                   "http_attempt_limit_per_send": RETRY_ATTEMPTS},
                 "contract": contract,
                 "recovered_previous": recovered_previous or (
-                    previous.get("recovered_previous") if args.task_approval and previous else None),
+                    previous.get("recovered_previous") if previous else None),
                 "rules_transition": rules_transition,
                 "ledger": {"path": review_ledger.ledger_path(args.ledger_dir),
                            "project_id": scope["project_id"], "project_root": scope["project_root"],
@@ -2228,7 +2172,7 @@ def _run_review(args, offline_transport):
     stream = not args.no_stream
     log("point=%d model=%s provider=%s stream=%s" % (args.point, model, provider, stream))
     attempt_paths = []
-    cycle_value = new_cycle["cycle"] if new_cycle else (cycle_of(previous) if previous else 1)
+    cycle_value = cycle_of(previous) if previous else 1
     intent_recorded = False
     claimed_intent_id = None
     revision_value = previous.get("revision", 1) if previous else 1
@@ -2252,12 +2196,13 @@ def _run_review(args, offline_transport):
                     review_ticket(args.unattended_state, args.unattended_action, args, binding, consume=True)
                 claim = review_ledger.claim_send(
                     args.ledger_dir, scope, binding, args.pack, cycle_value,
-                    allow_existing_receipt=bool(args.previous) and not bool(args.new_cycle),
-                    previous_path=args.previous if not args.new_cycle else None,
-                    new_cycle=new_cycle,
+                    allow_existing_receipt=bool(args.previous),
+                    previous_path=args.previous,
                     replaces_unknown=args.replace_unknown,
                     output_cap=cap,
                     recovered_previous=recovered_previous is not None,
+                    effective_baseline=baseline,
+                    recovery_proof=recovered_previous,
                     version_review=args.version_review,
                     task_timeout=args.timeout,
                     **({"task_approval": args.task_approval,
@@ -2314,6 +2259,13 @@ def _run_review(args, offline_transport):
                        "error": "上游返回中没有可提取的文本", "raw_bytes": len(raw.encode("utf-8"))}
         if failure is None:
             break
+        if not unattended and (failure["failure_kind"] in {"transport", "response_incomplete"}
+                               or status in {408, 409, 499} or status is not None and 500 <= status <= 599):
+            recovered, lookup = retrieve_interrupted_response(binding["route"], response_credential, args.timeout, raw)
+            if recovered is not None:
+                raw = recovered
+                break
+            failure["delivery_lookup"] = lookup
         failure.update({"ok": False, "upstream": diagnostic, "model": model, "provider": provider,
                         "intent_id": claimed_intent_id, "guard_id": GUARD_INSTANCE, "cycle": cycle_value,
                         "disposition": "response_incomplete" if failure["failure_kind"] == "response_truncated" else "incomplete_stop"})
@@ -2431,10 +2383,10 @@ def _run_review(args, offline_transport):
                                   "effective_cap": cap, "http_attempt_limit_per_send": RETRY_ATTEMPTS},
                 "binding": binding, "report": report, "error": validation_error,
                 "created_at": now.isoformat() if args.task_approval else ts,
-                "previous": None if new_cycle else (os.path.abspath(args.previous) if args.previous else None),
-                "new_cycle": new_cycle or (previous.get("new_cycle") if previous else None),
+                "previous": os.path.abspath(args.previous) if args.previous else None,
+                "new_cycle": previous.get("new_cycle") if previous else None,
                 "recovered_previous": recovered_previous or (
-                    previous.get("recovered_previous") if args.task_approval and previous else None),
+                    previous.get("recovered_previous") if previous else None),
                 "rules_transition": rules_transition,
                 "pack": {"path": os.path.abspath(args.pack), "before_bytes": len(original),
                          "after_sha256": sha256_hex(expected_after), "appendix": block},
@@ -2445,6 +2397,7 @@ def _run_review(args, offline_transport):
                 "report_contract": review_contract(len(items), baseline, first_review=first_review)["version"],
                 "plugin_version": run_manifest.component_versions().get("plugin", "unknown"),
                 "revision": revision_value, "interpretation": "declared",
+                **({"review_policy": "unified"} if not unattended and not binding.get("first_review") else {}),
             }
             if "version" in binding:
                 receipt.update(revision=revision_value, version_parent=binding["version"]["parent"])

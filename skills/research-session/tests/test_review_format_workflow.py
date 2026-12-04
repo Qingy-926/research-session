@@ -85,7 +85,7 @@ def correction(w):
     return review_format.main(w["args"], transport=transport(w["candidate"]))
 
 
-def test_format_recovery_preserves_original_and_allows_only_one_round2(workflow, monkeypatch):
+def test_format_recovery_preserves_original_and_rejects_reusing_the_same_baseline(workflow, monkeypatch):
     w = workflow
     before = w["receipt"].read_bytes()
     assert correction(w) == 0
@@ -96,11 +96,20 @@ def test_format_recovery_preserves_original_and_allows_only_one_round2(workflow,
     assert w["receipt"].read_bytes() == before
     protocol = w["protocol"]
     protocol.write_text("synthetic remediation", encoding="utf-8")
-    files = [protocol, w["receipt"], w["output"],
+    verification = w["reviews"] / "verify-format-remediation.json"
+    proof = audit.review_evidence.run_verification(
+        verification, [sys.executable, "-c",
+                       "from pathlib import Path; import sys; "
+                       "assert Path(sys.argv[1]).read_text() == 'synthetic remediation'", str(protocol)],
+        [protocol], protocol.parent)
+    files = [protocol, verification, Path(proof["log"]), w["receipt"], w["output"],
              *[Path(row["path"]) for row in info["artifact_files"]]]
     manifest = w["reviews"] / "second.inputs.json"
     write(manifest, {"review_id": "format-demo", "files": [
-        {"path": str(p), "sha256": audit.sha256_hex(p.read_bytes())} for p in dict.fromkeys(files)]})
+        {"path": str(p), "sha256": audit.sha256_hex(p.read_bytes())} for p in dict.fromkeys(files)],
+        "verifications": [str(verification)],
+        "remediation_progress": [{"finding_id": "B1", "path": str(protocol),
+                                  "verification": str(verification)}]})
     pack = w["reviews"] / "second.md"
     pack.write_text("Bound synthetic changes and closure evidence.", encoding="utf-8")
     answer = {"decision": "通过", "summary": "Synthetic closure only.",
@@ -116,8 +125,8 @@ def test_format_recovery_preserves_original_and_allows_only_one_round2(workflow,
     saved = json.loads(Path(result["receipt"]).read_bytes())
     assert saved["recovered_previous"]["source_sha256"] == audit.sha256_hex(before)
     third = w["reviews"] / "third.md"
-    third.write_text("Must not obtain a third substantive round.", encoding="utf-8")
-    assert w["run"]("--pack", third, *options)[0] == 3
+    third.write_text("Must not reuse a consumed format baseline.", encoding="utf-8")
+    assert w["run"]("--pack", third, *options)[0] == 2
     assert len(Proxy.requests) == 2
     assert w["receipt"].read_bytes() == before
 

@@ -147,6 +147,34 @@ class ReviewClosureTest(unittest.TestCase):
             "files": [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for p in files],
         }), encoding="utf-8")
 
+    def remediation(self, threshold, *, finding_id="B1", kind=None, source=None, manifest=None):
+        source = self.source if source is None else source
+        manifest = self.manifest if manifest is None else manifest
+        expected = f"threshold = {threshold}"
+        source.write_text(expected + "\n", encoding="utf-8")
+        self.verification_serial = getattr(self, "verification_serial", 0) + 1
+        verification = source.parent / f"verification-{self.verification_serial}.json"
+        result = subprocess.run([
+            sys.executable, "-B", str(ROOT / "scripts" / "review_evidence.py"),
+            "--verify", str(verification), "--input", str(source), "--cwd", str(source.parent),
+            "--", sys.executable, "-c",
+            "from pathlib import Path; import sys; "
+            "assert Path(sys.argv[1]).read_text().strip() == sys.argv[2]",
+            str(source), expected,
+        ], capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = pathlib.Path(json.loads(result.stdout)["log"])
+        progress = {"finding_id": finding_id, "path": str(source), "verification": str(verification)}
+        if kind is not None:
+            progress["kind"] = kind
+        manifest.write_text(json.dumps({
+            "review_id": self.review_id,
+            "files": [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                      for p in (source, verification, log)],
+            "verifications": [str(verification)],
+            "remediation_progress": [progress],
+        }), encoding="utf-8")
+
     def register_fixture_as_historical(self):
         # Tests construct historical receipts by editing a synthetic receipt. Register
         # that final fixture into a fresh ledger, just as a first backfill would.
@@ -188,7 +216,7 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertTrue(data["review_completed"])
         self.assertFalse(data["gate_passed"])
         self.assertFalse(data["ok"])
-        self.assertEqual(data["disposition"], "revise_once")
+        self.assertEqual(data["disposition"], "task_revise")
         self.assertTrue(pack.read_bytes().startswith(original))
         self.assertTrue(pathlib.Path(data["receipt"]).is_file())
 
@@ -263,6 +291,7 @@ class ReviewClosureTest(unittest.TestCase):
         Proxy.response = report("待整改", blocker=True)
         first, baseline = self.invoke(self.pack("baseline.md"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        self.remediation("0.1")
         Proxy.requests.clear()
         entered = threading.Event()
         second_seen = threading.Event()
@@ -301,11 +330,8 @@ class ReviewClosureTest(unittest.TestCase):
         previous = copy_reviews / "baseline.md.review.json"
         previous.write_bytes(pathlib.Path(baseline["receipt"]).read_bytes())
         source = copy_project / "protocol.md"
-        source.write_text("threshold = 0.1\n", encoding="utf-8")
         manifest = copy_project / "inputs.json"
-        manifest.write_text(json.dumps({"review_id": self.review_id, "files": [
-            {"path": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
-        ]}), encoding="utf-8")
+        self.remediation("0.1", source=source, manifest=manifest)
         pack = copy_reviews / "repair-b.md"
         pack.write_text("B1 fixed in the copied project.", encoding="utf-8")
         process = subprocess.Popen(
@@ -314,8 +340,7 @@ class ReviewClosureTest(unittest.TestCase):
              "--no-stream", "--inputs", str(manifest), "--previous", str(previous)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
-            self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-            self.update_manifest()
+            self.remediation("0.1")
             Proxy.response = report()
             Proxy.response["closed_findings"] = [
                 {"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
@@ -376,6 +401,38 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertEqual(data["stage"], "ledger")
         self.assertEqual(len(Proxy.requests), 0)
+
+    def test_owned_receipt_fault_is_local_until_its_bytes_change(self):
+        first, data = self.invoke(self.pack("object-a.md", "Review of object A."))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        receipt = pathlib.Path(data["receipt"])
+        damaged = json.loads(receipt.read_bytes())
+        damaged["schema"] = "research-session/review/v2"
+        damaged.pop("revision", None)
+        original_fault = json.dumps(damaged).encode("utf-8")
+        receipt.write_bytes(original_fault)
+
+        run, blocked_a = self.invoke(self.pack("candidate-a.md", "Retry object A."), extra=["--dry-run"])
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(blocked_a["stage"], "ledger")
+        self.assertEqual(len(Proxy.requests), 1)
+
+        self.source = self.directory / "independent.md"
+        self.source.write_text("Independent evidence for object B.\n", encoding="utf-8")
+        self.update_manifest(review_id="fixture-object-b")
+        run, reviewed_b = self.invoke(self.pack("object-b.md", "Review of independent object B."))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue(reviewed_b["gate_passed"])
+        self.assertEqual(len(Proxy.requests), 2)
+        self.assertEqual(receipt.read_bytes(), original_fault)
+
+        changed_fault = original_fault + b"\n"
+        receipt.write_bytes(changed_fault)
+        run, blocked_b = self.invoke(self.pack("candidate-b.md", "Preflight for object B."), extra=["--dry-run"])
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(blocked_b["stage"], "ledger")
+        self.assertEqual(len(Proxy.requests), 2)
+        self.assertEqual(receipt.read_bytes(), changed_fault)
 
     def test_moved_receipt_cannot_restart_review(self):
         Proxy.response = report("待整改", blocker=True)
@@ -618,6 +675,7 @@ class ReviewClosureTest(unittest.TestCase):
         Proxy.response = report("待整改", blocker=True)
         first, baseline = self.invoke(self.pack("baseline.md"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        self.remediation("0.1")
         Proxy.response = "invalid structured response"
         failed, data = self.invoke(self.pack("invalid-repair.md", "Attempted repair."), baseline["receipt"])
         self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
@@ -701,17 +759,25 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         self.assertTrue(data["review_completed"])
         self.assertEqual(data["decision"], "不通过")
-        self.assertEqual(data["disposition"], "rejected_stop")
+        self.assertEqual(data["disposition"], "task_revise")
 
-    def test_rejected_first_round_cannot_be_resent_as_normal_remediation(self):
+    def test_rejected_first_round_requires_verified_progress_before_resending(self):
         Proxy.response = report("不通过", blocker=True)
         first, data = self.invoke(self.pack("rejected.md"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
         second, result = self.invoke(self.pack("rejected-remediation.md", "Changed evidence."),
                                      data["receipt"])
-        self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
+        self.assertIn("progress evidence", result["error"])
         self.assertFalse(result["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
+        self.remediation("0.1")
+        Proxy.response = report()
+        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
+        second, result = self.invoke(self.pack("verified-remediation.md", "Verified correction."), data["receipt"])
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(result["round"], 2)
+        self.assertEqual(len(Proxy.requests), 2)
 
     def test_missing_binding_does_not_send_a_request(self):
         run, data = self.invoke(self.pack(), inputs=False)
@@ -778,6 +844,30 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
 
+    def test_changing_pack_and_id_does_not_reset_declared_subject(self):
+        def declare(review_id, subject, extra=()):
+            self.update_manifest(extra=extra)
+            data = json.loads(self.manifest.read_bytes())
+            data.update(review_id=review_id, review_subject=str(subject))
+            self.manifest.write_text(json.dumps(data), encoding="utf-8")
+
+        declare(self.review_id, self.source)
+        first, _ = self.invoke(self.pack())
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.source.write_text("threshold = 0.42\n", encoding="utf-8")
+        declare("different-id", self.source)
+        rejected, data = self.invoke(self.pack("rewritten.md", "Rewritten review package."))
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("another review_id", data["error"])
+        self.assertEqual(len(Proxy.requests), 1)
+
+        independent = self.project / "independent.md"
+        independent.write_text("An independently reviewed object.\n", encoding="utf-8")
+        declare("independent-id", independent, extra=(independent,))
+        accepted, _ = self.invoke(self.pack("independent.md", "Independent review package with shared evidence."))
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        self.assertEqual(len(Proxy.requests), 2)
+
     def test_truncated_stream_with_complete_json_text_is_not_approval(self):
         import importlib.util
 
@@ -795,19 +885,18 @@ class ReviewClosureTest(unittest.TestCase):
         Proxy.response = report("待整改", blocker=True)
         first, first_data = self.invoke(self.pack(text="ORIGINAL-LARGE-CONTENT"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         Proxy.response = report()
         second, data = self.invoke(self.pack("second.md", "Actual change and passing fixture."), first_data["receipt"])
         self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
         self.assertFalse(data["gate_passed"])
+        self.assertEqual(len(Proxy.requests), 2)
 
     def test_incremental_prompt_uses_findings_not_the_entire_old_pack(self):
         Proxy.response = report("待整改", blocker=True)
         first, first_data = self.invoke(self.pack(text="ORIGINAL-LARGE-CONTENT"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         Proxy.response = report()
         Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "protocol.md:1 and fixture.json::passed=true"}]
         second, data = self.invoke(self.pack("second.md", "Actual change and passing fixture."), first_data["receipt"])
@@ -820,8 +909,7 @@ class ReviewClosureTest(unittest.TestCase):
         Proxy.response = report("待整改", blocker=True)
         first, first_data = self.invoke(self.pack())
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         evidence = {"actual_evidence": "fixture passes", "path": "protocol.md"}
         Proxy.response = report()
         Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": evidence}]
@@ -831,42 +919,72 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(json.loads(saved["report"]["closed_findings"][0]["evidence"]), evidence)
         self.assertEqual(saved["round"], 2)
         third, out = self.invoke(self.pack("third.md"), data["receipt"])
-        self.assertEqual(third.returncode, 3)
-        self.assertEqual(out["stage"], "review_limit")
+        self.assertEqual(third.returncode, 2, third.stdout + third.stderr)
+        self.assertIn("--version-review", out["error"])
         self.assertEqual(len(Proxy.requests), 2)
 
-    def test_third_round_is_blocked_before_network_even_with_new_evidence(self):
+    def test_third_round_with_new_evidence_keeps_original_review_id(self):
         Proxy.response = report("待整改", blocker=True)
         _, first_data = self.invoke(self.pack())
         self.assertIn("receipt", first_data)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         Proxy.response["closed_findings"] = [{"id": "B1", "status": "未解决", "evidence": "fixture still fails"}]
         second, second_data = self.invoke(self.pack("second.md", "First attempted correction."), first_data["receipt"])
         self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
-        self.assertEqual(second_data["disposition"], "needs_user_decision")
-        self.source.write_text("threshold = 0.2\n", encoding="utf-8")
-        self.update_manifest()
+        self.assertEqual(second_data["disposition"], "task_revise")
+        self.remediation("0.2", kind="new_evidence")
         third, data = self.invoke(self.pack("third.md", "Another attempted correction."), second_data["receipt"])
         self.assertEqual(third.returncode, 3, third.stdout + third.stderr)
-        self.assertEqual(data["stage"], "review_limit")
+        self.assertEqual(data["round"], 3)
+        self.assertEqual(data["binding"]["review_id"], self.review_id)
+        self.assertEqual(data["disposition"], "task_revise")
         self.assertFalse(data["gate_passed"])
-        self.assertEqual(len(Proxy.requests), 2)
+        self.assertEqual(len(Proxy.requests), 3)
 
-    def two_round_stop(self):
+    def test_repeated_remediation_rejects_replayed_evidence_and_allows_verified_fix(self):
+        second_receipt = self.unresolved_second_round()
+        self.remediation("0.2")
+        run, third = self.invoke(self.pack("third.md", "A second attempted correction."), second_receipt)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(third["round"], 3)
+        self.assertEqual(len(Proxy.requests), 3)
+
+        for name, value, kind, diagnostic in (
+            ("replay", "0.1", "new_evidence", "previously reviewed source bytes"),
+            ("cosmetic", "  0.1", "new_evidence", "after normalization"),
+            ("unclassified", "0.3", None, "repeated remediation is paused"),
+        ):
+            with self.subTest(attempt=name):
+                self.remediation(value, kind=kind)
+                run, refused = self.invoke(self.pack(f"{name}.md", "Another attempted correction."),
+                                           third["receipt"])
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertIn(diagnostic, refused["error"])
+                self.assertEqual(len(Proxy.requests), 3)
+
+        self.remediation("0.3", kind="verified_fix")
+        Proxy.response = report()
+        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
+        run, approved = self.invoke(self.pack("verified.md", "Substantive correction with a passing check."),
+                                    third["receipt"])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(approved["round"], 4)
+        self.assertEqual(approved["binding"]["review_id"], self.review_id)
+        self.assertEqual(len(Proxy.requests), 4)
+
+    def unresolved_second_round(self):
         Proxy.response = report("待整改", blocker=True)
         first, first_data = self.invoke(self.pack())
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         Proxy.response = report("待整改", blocker=True)
         Proxy.response["closed_findings"] = [{"id": "B1", "status": "未解决", "evidence": "fixture still fails"}]
         second, second_data = self.invoke(self.pack("second.md", "First attempted correction."), first_data["receipt"])
         self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
-        self.assertEqual(second_data["disposition"], "needs_user_decision")
+        self.assertEqual(second_data["disposition"], "task_revise")
         return pathlib.Path(second_data["receipt"])
 
-    def decision_record(self, name, old_id, old_receipt, new_id, replace_sha=None):
+    def decision_record(self, name, old_id, old_receipt, new_id):
         path = self.directory / name
         receipt_sha = hashlib.sha256(old_receipt.read_bytes()).hexdigest()
         path.write_text(
@@ -879,249 +997,77 @@ class ReviewClosureTest(unittest.TestCase):
             "未解决 blocking：B1\n"
             "变化原因：补充了新的阈值证据。\n"
             "不审范围：不重审已关闭项。\n"
-            % (old_id, replace_sha or receipt_sha, new_id),
+            % (old_id, receipt_sha, new_id),
             encoding="utf-8",
         )
         return path
 
-    def test_new_cycle_requires_explicit_entry_and_starts_at_round_one(self):
-        receipt = self.two_round_stop()
+    def test_new_cycle_emits_migration_diagnostic_even_with_bound_decision(self):
+        receipt = self.unresolved_second_round()
         old = receipt.read_bytes()
         new_id = self.review_id + "__c2"
         record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
+        record_before = record.read_bytes()
         self.update_manifest(extra=[record, receipt], review_id=new_id)
         pack = self.pack("cycle2.md", "New cycle evidence with decision and old blocker summary.")
+        pack_before = pack.read_bytes()
+        requests_before = len(Proxy.requests)
         Proxy.response = report()
         run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(data["cycle"], 2)
-        self.assertEqual(data["round"], 1)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(data["stage"], "migration")
+        self.assertTrue(data["local_only"])
+        self.assertIn("--previous", data["error"])
+        self.assertIn("review_id", data["error"])
+        self.assertEqual(len(Proxy.requests), requests_before)
         self.assertEqual(receipt.read_bytes(), old)
-        saved = json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["cycle"], 2)
-        self.assertEqual(saved["round"], 1)
-        self.assertIsNone(saved["previous"])
-        self.assertEqual(saved["new_cycle"]["source_receipt_sha256"], hashlib.sha256(old).hexdigest())
-        self.assertIn("用户决定的新周期", Proxy.requests[-1]["input"])
+        self.assertEqual(record.read_bytes(), record_before)
+        self.assertEqual(pack.read_bytes(), pack_before)
+        self.assertFalse(pack.with_suffix(".md.review.json").exists())
 
-    def test_derived_review_id_without_new_cycle_flag_is_refused(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "Stealth cycle attempt.")
-        before = len(Proxy.requests)
-        run, data = self.invoke(pack)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("--new-cycle", data.get("error", ""))
-        self.assertEqual(len(Proxy.requests), before)
+    def test_new_derived_review_ids_are_rejected_case_insensitively(self):
+        for suffix in ("__c2", "__C2"):
+            with self.subTest(suffix=suffix):
+                self.update_manifest(review_id=self.review_id + suffix)
+                pack = self.pack(f"derived-{suffix}.md", "A free-form object with a cycle-shaped id.")
+                run, data = self.invoke(pack)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertIn("历史回执", data["error"])
+                self.assertEqual(Proxy.requests, [])
 
-    def test_new_cycle_requires_the_next_derived_id(self):
-        receipt = self.two_round_stop()
-        wrong_id = self.review_id + "__c3"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, wrong_id)
-        self.update_manifest(extra=[record, receipt], review_id=wrong_id)
-        pack = self.pack("cycle3.md", "Wrong cycle number.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("__c2", data.get("error", ""))
-
-    def test_new_cycle_before_two_rounds_is_refused(self):
+    def test_historical_derived_receipt_can_be_validated_locally(self):
         Proxy.response = report("待整改", blocker=True)
-        first, first_data = self.invoke(self.pack())
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        receipt = pathlib.Path(first_data["receipt"])
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "Too early for a new cycle.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("两轮结束", data.get("error", ""))
+        pack = self.pack()
+        run, first = self.invoke(pack)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        receipt = pathlib.Path(first["receipt"])
+        historical = json.loads(receipt.read_bytes())
+        historical.pop("terminal_response", None)
+        historical["context"].pop("review_policy", None)
+        historical["binding"]["review_id"] += "__c2"
+        historical["cycle"] = 2
+        receipt.write_text(json.dumps(historical), encoding="utf-8")
+        before = receipt.read_bytes()
+        checked, data = self.invoke(pack, inputs=False, extra=["--validate-report", str(receipt)])
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertTrue(data["schema_validated"])
+        self.assertEqual(data["report"]["findings"][0]["id"], "B1")
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(len(Proxy.requests), 1)
 
-    def test_new_cycle_record_and_previous_receipt_must_be_in_inputs(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        pack = self.pack("cycle2.md", "Unbound cycle evidence.")
-        self.update_manifest(review_id=new_id)
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("files", data.get("error", ""))
-        self.update_manifest(extra=[record], review_id=new_id)
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("上一周期回执", data.get("error", ""))
-
-    def test_new_cycle_record_must_reference_previous_receipt_sha(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id, replace_sha="0" * 64)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "Record with wrong receipt hash.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("SHA256", data.get("error", ""))
-
-    def test_new_cycle_remediation_keeps_cycle_and_hits_two_round_limit(self):
-        receipt = self.two_round_stop()
-        old = receipt.read_bytes()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "New cycle evidence.")
-        Proxy.response = report("待整改", blocker=True)
-        first, first_data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.assertEqual(first_data["cycle"], 2)
-        self.assertEqual(first_data["round"], 1)
-        self.source.write_text("threshold = 0.2\n", encoding="utf-8")
-        self.update_manifest(review_id=new_id)
-        Proxy.response = report("待整改", blocker=True)
-        Proxy.response["closed_findings"] = [{"id": "B1", "status": "未解决", "evidence": "fixture still fails"}]
-        second, second_data = self.invoke(self.pack("cycle2-second.md", "New cycle correction."),
-                                          first_data["receipt"])
-        self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
-        self.assertEqual(second_data["cycle"], 2)
-        self.assertEqual(second_data["round"], 2)
-        self.assertEqual(second_data["disposition"], "needs_user_decision")
-        saved = json.loads(pathlib.Path(second_data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["new_cycle"]["decision_record"], str(record))
-        self.assertEqual(saved["new_cycle"]["source_receipt_sha256"], hashlib.sha256(old).hexdigest())
-        self.assertEqual(receipt.read_bytes(), old)
-
-    def test_derived_review_id_is_always_reserved_for_new_cycle(self):
-        self.update_manifest(review_id=self.review_id + "__c2")
-        pack = self.pack("reserved.md", "A free-form object with a cycle-shaped id.")
-        run, data = self.invoke(pack)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("--new-cycle", data.get("error", ""))
-        self.assertEqual(Proxy.requests, [])
-
-    def test_cycle_suffix_is_reserved_case_insensitively(self):
-        self.update_manifest(review_id=self.review_id + "__C2")
-        pack = self.pack("reserved-case.md", "A free-form object with an uppercase cycle suffix.")
-        run, data = self.invoke(pack)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("--new-cycle", data.get("error", ""))
-        self.assertEqual(Proxy.requests, [])
-
-    def test_new_cycle_record_field_must_be_on_one_line(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        text = record.read_text(encoding="utf-8").replace("上一周期 review_id：", "上一周期\nreview_id：")
-        record.write_text(text, encoding="utf-8")
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "Split-line record field.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("上一周期 review_id", data.get("error", ""))
-
-    def test_new_cycle_pack_with_old_conclusion_is_not_resubmitted(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack(
-            "cycle2.md",
-            "# Cycle\n\n## 5. 复核结论（fixture-review-model 于 2026-11-07 自动填写）\n旧意见。\n",
-        )
-        before = len(Proxy.requests)
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("旧包全文", data.get("error", ""))
-        self.assertEqual(len(Proxy.requests), before)
-
-    def test_new_cycle_record_must_name_previous_review_id_line(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        lines = [line for line in record.read_text(encoding="utf-8").splitlines()
-                 if not line.startswith("上一周期 review_id")]
-        record.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "Record without explicit previous id line.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("上一周期 review_id", data.get("error", ""))
-
-    def test_new_cycle_requires_shared_controlled_object(self):
-        receipt = self.two_round_stop()
-        other = self.directory / "other-protocol.md"
-        other.write_text("other = true\n", encoding="utf-8")
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.manifest.write_text(json.dumps({
-            "review_id": new_id,
-            "files": [
-                {"path": str(other), "sha256": hashlib.sha256(other.read_bytes()).hexdigest()},
-                {"path": str(record), "sha256": hashlib.sha256(record.read_bytes()).hexdigest()},
-                {"path": str(receipt), "sha256": hashlib.sha256(receipt.read_bytes()).hexdigest()},
-            ],
-        }), encoding="utf-8")
-        pack = self.pack("cycle2.md", "Unrelated object evidence.")
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("共同的受控原件", data.get("error", ""))
-
-    def test_new_cycle_after_first_round_rejection_is_allowed(self):
-        Proxy.response = report("不通过", blocker=True)
-        first, first_data = self.invoke(self.pack())
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.assertEqual(first_data["disposition"], "rejected_stop")
-        receipt = pathlib.Path(first_data["receipt"])
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "New cycle after first-round rejection.")
-        Proxy.response = report()
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(data["cycle"], 2)
-        self.assertEqual(data["round"], 1)
-
-    def test_second_new_cycle_uses_next_root_number(self):
-        receipt = self.two_round_stop()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        Proxy.response = report("待整改", blocker=True)
-        first, first_data = self.invoke(self.pack("cycle2.md", "New cycle evidence."), receipt,
-                                        extra=["--new-cycle", str(record)])
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.assertEqual(first_data["cycle"], 2)
-        self.source.write_text("threshold = 0.3\n", encoding="utf-8")
-        self.update_manifest(review_id=new_id)
-        Proxy.response = report("待整改", blocker=True)
-        Proxy.response["closed_findings"] = [{"id": "B1", "status": "未解决", "evidence": "still fails"}]
-        second, second_data = self.invoke(self.pack("cycle2-second.md", "Cycle 2 correction."),
-                                          first_data["receipt"])
-        self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
-        self.assertEqual(second_data["cycle"], 2)
-        self.assertEqual(second_data["round"], 2)
-        cycle3_id = self.review_id + "__c3"
-        cycle2_receipt = pathlib.Path(second_data["receipt"])
-        record3 = self.decision_record("new-cycle-3.md", new_id, cycle2_receipt, cycle3_id)
-        self.update_manifest(extra=[record3, cycle2_receipt], review_id=cycle3_id)
-        pack3 = self.pack("cycle3.md", "Third cycle evidence.")
-        Proxy.response = report()
-        third, third_data = self.invoke(pack3, cycle2_receipt, extra=["--new-cycle", str(record3)])
-        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
-        self.assertEqual(third_data["cycle"], 3)
-        self.assertEqual(third_data["round"], 1)
-
-    def test_two_substantive_material_incomplete_reports_also_stop_for_user_decision(self):
-
-        Proxy.response = report("未完成")
+    def test_substantive_incomplete_reports_continue_with_verified_checklist_evidence(self):
+        response = report("未完成")
+        response["checklist"][0].update(status="存疑", reason="Missing original threshold evidence.")
+        Proxy.response = response
         first, first_data = self.invoke(self.pack(text="Current evidence lacks a source field."))
         self.assertEqual(first.returncode, 2, first.stdout + first.stderr)
+        self.assertTrue(first_data["review_counted"])
+        self.remediation("0.1", finding_id="checklist:1")
         second, data = self.invoke(self.pack("second.md", "The requested source field remains unavailable."), first_data["receipt"])
         self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
         self.assertEqual(data["round"], 2)
         self.assertTrue(data["review_counted"])
-        self.assertEqual(data["disposition"], "needs_user_decision")
+        self.assertEqual(data["disposition"], "task_revise")
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 2)
 
@@ -1202,7 +1148,8 @@ class ReviewClosureTest(unittest.TestCase):
             "review_id": "second-output-budget",
             "files": [{"path": str(self.source), "sha256": hashlib.sha256(self.source.read_bytes()).hexdigest()}],
         }), encoding="utf-8")
-        second, _ = self.invoke(self.pack("other.md"), extra=["--max-output-tokens", "48000"])
+        second, _ = self.invoke(self.pack("other.md", "Independent protocol and evidence: window size is explicit."),
+                                extra=["--max-output-tokens", "48000"])
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertEqual(Proxy.requests[-1]["max_output_tokens"], 48000)
 
@@ -1241,8 +1188,7 @@ class ReviewClosureTest(unittest.TestCase):
         old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
         self.register_fixture_as_historical()
         before = old_path.read_bytes()
-        self.source.write_text("fixed fixture\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         pack = self.pack("second.md", "Correction of B1 and fixture result.")
         run, data = self.invoke(pack, old_path, extra=["--recover-previous-format", "--dry-run"])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -1273,10 +1219,11 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertTrue(saved["recovered_previous"]["rules_changed"])
         self.assertEqual(old_path.read_bytes(), before)
         attempts = len(Proxy.requests)
+        self.remediation("0.2")
         run, data = self.invoke(self.pack("fourth.md", "Another correction."),
                                 old_path, extra=["--recover-previous-format"])
-        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "review_limit")
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("stale", data["error"])
         self.assertEqual(len(Proxy.requests), attempts)
 
     def test_format_recovery_rejects_modified_raw_report_and_unknown_failures(self):
@@ -1320,8 +1267,7 @@ class ReviewClosureTest(unittest.TestCase):
         receipt.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
         self.register_fixture_as_historical()
         before = receipt.read_bytes()
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         run, data = self.invoke(self.pack("second.md", "B1: correction and fixture result."), receipt, extra=["--dry-run"])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(data["contract"]["active_blocker_ids"], ["B1"])
@@ -1338,8 +1284,8 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(saved["rules_transition"]["previous_rules_sha256"], old["binding"]["rules_sha256"])
         self.assertEqual(receipt.read_bytes(), before)
         third, out = self.invoke(self.pack("third.md", "Another correction"), result["receipt"])
-        self.assertEqual(third.returncode, 3, third.stdout + third.stderr)
-        self.assertEqual(out["stage"], "review_limit")
+        self.assertEqual(third.returncode, 2, third.stdout + third.stderr)
+        self.assertIn("--version-review", out["error"])
         self.assertEqual(len(Proxy.requests), 2)
 
     def test_real_architecture_baseline_receipt_preserves_lifecycle(self):
@@ -1383,8 +1329,7 @@ class ReviewClosureTest(unittest.TestCase):
             "32a00a6aaa344e5c10a5a31eec984f3386e3a226f4da27e0273fe7f860dbdd34")
         receipt = receipt_path(first)
         before = receipt.read_bytes()
-        _ = self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         pack = self.pack("migration.md", "B1: actual correction and passing fixture.")
         preflight, current = invoke(SCRIPT, pack, receipt, dry_run=True)
         self.assertEqual(preflight.returncode, 0, preflight.stdout + preflight.stderr)
@@ -1401,9 +1346,10 @@ class ReviewClosureTest(unittest.TestCase):
         saved = mapping(cast(object, json.loads(receipt_path(second).read_text(encoding="utf-8"))))
         self.assertEqual(saved["round"], 2)
         third_run, third = invoke(SCRIPT, self.pack("third.md"), receipt_path(second))
-        self.assertEqual(third_run.returncode, 3)
-        self.assertEqual(third["stage"], "review_limit")
+        self.assertEqual(third_run.returncode, 2, third_run.stdout + third_run.stderr)
+        self.assertIn("--version-review", third["error"])
         self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(request_count(), 2)
         evidence = os.environ.get("RESEARCH_ARCHITECTURE_MIGRATION_EVIDENCE")
         if evidence:
             _ = pathlib.Path(evidence).write_text(json.dumps({
@@ -1433,8 +1379,7 @@ class ReviewClosureTest(unittest.TestCase):
     def test_dry_run_exports_active_ids_and_checks_contract_without_a_request(self):
         Proxy.response = report("待整改", blocker=True)
         _, first = self.invoke(self.pack())
-        self.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        self.update_manifest()
+        self.remediation("0.1")
         pack = self.pack("second.md", "B1: actual correction and fixture result.")
         run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
                               "--inputs", str(self.manifest), "--previous", first["receipt"], "--dry-run"],

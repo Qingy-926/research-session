@@ -303,7 +303,7 @@ def _fingerprint(value: dict[str, Any]) -> str:
         "recovery_id", "prepared_id", "archive", "pack_archive",
         "request_type", "source_receipt_sha256", "task_approval_sha256", "task_ancestors",
         "correction_sha256", "task_id", "task_started_at", "replaces_unknown_intent",
-        "prior_outcome", "recovery_request",
+        "prior_outcome", "recovery_request", "fault_sha256", "review_subject",
     )
     semantic = {key: value.get(key) for key in keys if key in value}
     raw = json.dumps(semantic, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
@@ -446,14 +446,54 @@ def append_entries(home: str | None, values: list[dict[str, Any]]) -> list[dict[
             pass
 
 
+def validate_continuation(summary, binding, previous_path, previous, cycle, *, recovered_previous=None):
+    import review_task
+
+    revision = previous.get("revision", 1)
+    previous_sha = _file_sha256(previous_path)
+    rows = summary["canonical_receipts"]
+    expected_round = recovered_previous["original_round"] if recovered_previous else previous["round"]
+    if recovered_previous and recovered_previous["source_sha256"] != previous_sha:
+        raise ValueError("format recovery source changed before continuation")
+    if not any(row["receipt_sha256"] == previous_sha and row["round"] == expected_round
+               and row.get("cycle", 1) == cycle and row.get("revision", 1) == revision for row in rows):
+        raise ValueError("previous receipt missing or stale")
+    if any((row.get("cycle", 1), row.get("revision", 1), row["round"]) >
+           (cycle, revision, expected_round) for row in rows):
+        raise ValueError("a newer review exists; previous receipt is stale")
+    if previous.get("report") is None or previous["report"]["decision"] == "通过":
+        raise ValueError("continuation requires a valid unresolved review")
+    review_task.validate_progress(binding, previous, review_task.progress_history(summary, cycle, revision))
+
+
+def validate_first_send(entries, scope, binding):
+    aliases = verified_cycle_aliases(entries, scope["project_id"], binding["point"])
+    current = aliases.get(binding["review_id"], binding["review_id"])
+    cancelled = {row.get("resolves") for row in entries if row.get("resolution_type") in {
+        "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+    if any(row["kind"] in {"receipt", "send_intent"} and row.get("entry_id") not in cancelled
+           and row.get("project_id") == scope["project_id"] and row.get("point") == binding["point"]
+           and (row.get("pack_sha256") == binding["pack_sha256"]
+                or row.get("review_subject") and row["review_subject"] == subject_key(scope, binding))
+           and aliases.get(row.get("review_id"), row.get("review_id")) != current for row in entries):
+        raise ValueError("the same review package or subject is already associated with another review_id")
+
+
+def subject_key(scope, binding):
+    subject = binding.get("review_subject")
+    if subject:
+        return os.path.relpath(norm_path(subject), norm_path(scope["project_root"]))
+    return None
+
+
 def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                pack: str, cycle: int, allow_existing_receipt: bool = False,
                previous_path: str | None = None,
                recovered_previous: bool = False, *, unattended_round: int | None = None,
                task_approval: str | None = None, task_timeout: int = 1200,
                task_round: int | None = None, version_review: bool = False,
-               new_cycle: dict[str, Any] | None = None, replaces_unknown: str | None = None,
-               output_cap: int | None = None) -> dict[str, Any]:
+               replaces_unknown: str | None = None,
+               output_cap: int | None = None, effective_baseline=None, recovery_proof=None) -> dict[str, Any]:
     """Atomically check history and claim the object before any model request."""
     verify_ledger_scope(home, scope["project_root"])
     path = ledger_path(home)
@@ -476,23 +516,6 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
         blocked = blocking_reason(summary, replaces_unknown=replaces_unknown)
         if blocked is not None:
             return {"claimed": False, "reason": blocked, "summary": summary}
-        if new_cycle:
-            raw, source = _read_json_snapshot(new_cycle["source_receipt"])
-            old = summarize(entries, scope["project_id"], source["binding"]["review_id"],
-                            binding["point"], scope["canonical"])
-            if blocking_reason(old) is not None:
-                raise ValueError("previous cycle has unreconciled review history")
-            latest = max(old["canonical_receipts"],
-                         key=lambda row: (row.get("revision", 1), row["round"]), default=None)
-            if (latest is None or latest["receipt_sha256"] != new_cycle["source_receipt_sha256"]
-                    or hashlib.sha256(raw).hexdigest() != latest["receipt_sha256"]):
-                raise ValueError("new cycle requires the latest terminal receipt of the previous cycle")
-        elif previous_path:
-            derived_id = "%s__c%d" % (re.sub(r"__c\d+$", "", binding["review_id"], flags=re.IGNORECASE), cycle + 1)
-            if any(row.get("project_id") == scope["project_id"] and row.get("point") == binding["point"]
-                   and row.get("review_id") == derived_id and row["kind"] in {"receipt", "send_intent"}
-                   and row["entry_id"] not in cancelled for row in entries):
-                raise ValueError("a successor review cycle already started")
         task_authority = {}
         if task_approval:
             import review_task
@@ -502,15 +525,6 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             if verified != binding.get("task_approval"):
                 raise ValueError("task approval changed before claim")
             task_authority = review_task.claim_authority(task_approval, binding, scope, entries)
-            if previous_path:
-                previous_data = _read_json(previous_path)
-                if recovered_previous:
-                    # The dispatcher validates the effective format-recovered view.
-                    # It is still round0 in the immutable original receipt.
-                    previous_data = None
-                if previous_data is not None and not version_review:
-                    review_task.validate_progress(binding, previous_data, review_task.progress_history(
-                        summary, cycle, previous_data.get("revision", 1)))
         revision_value = 1
         if previous_path:
             import review_version
@@ -563,6 +577,7 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                 raise ValueError("version send intent was not recorded")
             return {"claimed": True, "entry": added[0], "summary": summary}
         if not allow_existing_receipt:
+            validate_first_send(entries, scope, binding)
             prior_receipts = [row for row in summary["group"] if row["kind"] == "receipt"]
             if prior_receipts:
                 return {
@@ -584,25 +599,37 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                 raise ValueError("a newer material revision exists; previous receipt is stale")
             if previous_path is None:
                 return {"claimed": False, "reason": ("review_history", "previous receipt required", {}), "summary": summary}
-            with open(previous_path, "rb") as previous_file:
-                previous_sha = hashlib.sha256(previous_file.read()).hexdigest()
-            accepted_previous_round = (0 if recovered_previous else task_round - 1) if task_approval else (
-                unattended_round - 1 if unattended_round else (0 if recovered_previous else 1))
+            previous_sha = _file_sha256(previous_path)
+            accepted_previous_round = 0 if recovered_previous else (
+                unattended_round - 1 if unattended_round else previous_data["round"])
             if not any(row.get("receipt_sha256") == previous_sha and row.get("round") == accepted_previous_round for row in receipts):
                 return {"claimed": False, "reason": ("review_history", "previous receipt missing or stale", {}), "summary": summary}
-            if not recovered_previous and previous_data.get("binding", {}).get("task_approval") and not task_approval:
-                raise ValueError("an approved task cannot continue through the manual remediation entry")
+            recovered_source = (previous_data.get("recovered_previous") or {}).get("source_sha256")
             for row in receipts:
                 round_number = row.get("round")
-                if type(round_number) is not int or round_number > accepted_previous_round and round_number >= 2:
-                    return {"claimed": False, "reason": ("review_limit", "review round limit or unknown round", {}), "summary": summary}
-                recovered_source = None
-                if task_approval and previous_path:
-                    recovered_source = (_read_json(previous_path).get("recovered_previous") or {}).get("source_sha256")
+                if type(round_number) is not int or round_number > accepted_previous_round:
+                    return {"claimed": False, "reason": ("review_history", "previous receipt is stale or another review round is unknown", {}), "summary": summary}
                 if round_number <= 0 and not (round_number == 0 and (
                         recovered_previous and row.get("receipt_sha256") == previous_sha
                         or recovered_source and row.get("receipt_sha256") == recovered_source)):
                     return {"claimed": False, "reason": ("review_history", "unfinished receipt requires investigation", {}), "summary": summary}
+            if unattended_round is None:
+                import audit_dispatch
+                _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
+                checked = audit_dispatch.load_receipt(previous_path, len(checks))
+                if recovery_proof:
+                    correction = recovery_proof.get("correction_path")
+                    checked, proof = (audit_dispatch.recover_corrected_baseline(
+                        previous_path, checked, len(checks), correction, home) if correction else
+                        audit_dispatch.recover_format_baseline(previous_path, checked, len(checks)))
+                    if any(recovery_proof.get(key) != value for key, value in proof.items()):
+                        raise ValueError("format recovery changed before atomic claim")
+                if effective_baseline is not None and effective_baseline != checked:
+                    raise ValueError("previous receipt changed before atomic claim")
+                validate_continuation(summary, binding, previous_path, checked, cycle,
+                                      recovered_previous=recovery_proof)
+            if not recovered_previous and previous_data.get("binding", {}).get("task_approval") and not task_approval:
+                raise ValueError("an approved task cannot continue through the manual remediation entry")
         entry = send_intent(scope, binding, pack, cycle,
                             revision=revision_value if "version" in binding else None)
         if task_approval and output_cap is not None:
@@ -632,6 +659,7 @@ def send_intent(scope: dict[str, str], binding: dict[str, Any], pack: str, cycle
                 revision: int | None = None) -> dict[str, Any]:
     return _base("send_intent", scope, binding["review_id"], binding["point"], pack=os.path.abspath(pack),
                  pack_sha256=binding["pack_sha256"], cycle=cycle, intent_id=uuid.uuid4().hex,
+                 review_subject=subject_key(scope, binding),
                  revision=revision,
                  version_parent_sha256=(binding.get("version") or {}).get("parent", {}).get("sha256"))
 
@@ -647,6 +675,7 @@ def receipt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
                  pack_sha256=binding["pack_sha256"], receipt=os.path.abspath(path),
                  receipt_sha256=receipt_sha,
                  round=receipt.get("round"), cycle=cycle,
+                 review_subject=subject_key(scope, binding),
                  decision=(receipt.get("report") or {}).get("decision", "未完成"),
                  model=binding.get("model"), intent_id=receipt.get("intent_id"),
                  guard_id=receipt.get("guard_id"), classification="canonical_receipt",
@@ -700,13 +729,59 @@ def _review_related_failure(path: str) -> bool:
     return False
 
 
+def verified_cycle_aliases(entries, project_id, point):
+    parents = {}
+    receipts = [row for row in entries if row["kind"] == "receipt"
+                and row["project_id"] == project_id and row["point"] == point
+                and row.get("classification") == "canonical_receipt"]
+    candidates = [row for row in receipts if re.fullmatch(r".+__c\d+", row["review_id"], re.IGNORECASE)]
+    if not candidates:
+        return parents
+    import audit_dispatch
+    _, checks = audit_dispatch.load_checklist(point, audit_dispatch.REFERENCE_MD)
+    by_hash = {(row["receipt_sha256"], norm_path(row["receipt"])): row for row in receipts}
+    links = {}
+    for row in sorted(candidates, key=lambda r: int(r["review_id"].rsplit("__", 1)[1][1:])):
+        derived = re.fullmatch(r"(.+)__c(\d+)", row["review_id"], re.IGNORECASE)
+        try:
+            raw, data = _read_json_snapshot(row["receipt"])
+            if hashlib.sha256(raw).hexdigest() != row["receipt_sha256"]:
+                continue
+            link = data.get("new_cycle") or {}
+            prior = by_hash[(link["source_receipt_sha256"], norm_path(link["source_receipt"]))]
+            parent_cycle = int(derived[2]) - 1
+            parent_id = derived[1] if parent_cycle == 1 else f"{derived[1]}__c{parent_cycle}"
+            if (parent_cycle >= 1 and row.get("cycle") == int(derived[2])
+                    and link.get("previous_cycle") == parent_cycle and link.get("cycle") == row["cycle"]
+                    and prior["review_id"].casefold() == parent_id.casefold()
+                    and (parent_cycle == 1 or prior["receipt_sha256"] in links)
+                    and prior.get("cycle", 1) == parent_cycle
+                    and norm_path(prior["project_root"]) == norm_path(row["project_root"])):
+                prior_raw, _ = _read_json_snapshot(prior["receipt"])
+                if hashlib.sha256(prior_raw).hexdigest() != prior["receipt_sha256"]:
+                    continue
+                source = audit_dispatch.inspect_receipt(prior["receipt"], len(checks), raw=prior_raw)["receipt"]
+                child = audit_dispatch.inspect_receipt(row["receipt"], len(checks), raw=raw)["receipt"]
+                if (source["report"] is not None and source["binding"]["review_id"] == prior["review_id"]
+                        and child["binding"]["review_id"] == row["review_id"]
+                        and source["binding"]["point"] == child["binding"]["point"] == point):
+                    links[row["receipt_sha256"]] = prior["receipt_sha256"]
+                    parents[row["review_id"]] = derived[1]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return parents
+
+
 def history_for(entries: list[dict[str, Any]], project_id: str, review_id: str,
                 point: int) -> list[dict[str, Any]]:
+    aliases = verified_cycle_aliases(entries, project_id, point)
+    canonical_id = aliases.get(review_id, review_id)
     return [
         entry for entry in entries
         if entry.get("kind") != "coverage"
         and entry.get("project_id") == project_id
-        and entry.get("review_id") == review_id and entry.get("point") == point
+        and aliases.get(entry.get("review_id"), entry.get("review_id")) == canonical_id
+        and entry.get("point") == point
     ]
 
 
@@ -754,17 +829,43 @@ def _coverage_unreadables(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
             key = hashlib.sha256((row["entry_id"] + "\0" + norm_path(item["path"])).encode("utf-8")).hexdigest()[:32]
             recovered.append({"kind": "unreadable", "entry_id": "coverage-" + key,
                               "project_id": row["project_id"], "project_root": row["project_root"],
-                              "path": item["path"], "error": item.get("error", "unreadable")})
+                              **item})
     return recovered
 
 
-def _coverage_settled(coverage: dict[str, Any] | None, cleared_paths: set[str]) -> bool:
+def _coverage_settled(coverage: dict[str, Any] | None, cleared_paths: set[str], isolated=()) -> bool:
     """不可解析路径已逐条解除后，该次扫描不再算“待修复的不完整扫描”。"""
     if coverage is None or coverage.get("failed_paths") or coverage.get("skipped_paths"):
         return False
-    paths = [item["path"] for item in coverage.get("unreadable_paths") or []
-             if isinstance(item, dict) and isinstance(item.get("path"), str)]
-    return bool(paths) and all(norm_path(path) in cleared_paths for path in paths)
+    items = coverage.get("unreadable_paths") or []
+    return bool(items) and all(isinstance(item, dict) and isinstance(item.get("path"), str)
+        and (norm_path(item["path"]) in cleared_paths
+             or (norm_path(item["path"]), item.get("fault_sha256")) in isolated) for item in items)
+
+
+def _fault_owner(fault, entries):
+    path, expected = fault.get("path"), fault.get("fault_sha256")
+    if not path or not expected or not _ordinary_unlinked_file(path):
+        return None
+    try:
+        raw, data = _read_json_snapshot(path)
+        if hashlib.sha256(raw).hexdigest() != expected or data.get("unattended"):
+            return None
+        pack = data["pack"]["path"]
+        binding = data["binding"]
+        if norm_path(pack + ".review.json") != norm_path(path):
+            return None
+        owners = {(row["review_id"], row["point"]) for row in entries
+                  if row["kind"] == "send_intent" and not row.get("request_type")
+                  and row.get("intent_id") == data["intent_id"]
+                  and row["project_id"] == fault["project_id"]
+                  and norm_path(row["project_root"]) == norm_path(fault["project_root"])
+                  and row["review_id"] == binding["review_id"] and row["point"] == binding["point"]
+                  and row["pack_sha256"] == binding["pack_sha256"]
+                  and norm_path(row["pack"]) == norm_path(pack)}
+        return next(iter(owners)) if len(owners) == 1 else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
@@ -788,6 +889,11 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
     cleared_unreadable_paths = {
         norm_path(entry["path"]) for entry in entries_with_unreadables
         if entry.get("entry_id") in deadlock_cleared and isinstance(entry.get("path"), str)}
+    isolated = {(norm_path(row["path"]), row["fault_sha256"])
+                for row in entries_with_unreadables
+                if row.get("kind") == "unreadable" and row.get("project_id") == project_id
+                and row.get("fault_sha256")
+                and (owner := _fault_owner(row, entries)) is not None and owner != (review_id, point)}
     revoked = {row.get("resolves") for row in group if row.get("kind") == "resolution" and row.get("resolution_type") == "revoke_fixture"}
     corrections = [row for row in group if row.get("kind") == "resolution" and row.get("resolution_type") == "false_fixture" and row.get("entry_id") not in revoked]
     invalid_corrections = []
@@ -856,7 +962,7 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
     if coverage is not None:
         value = coverage.get("review_complete")
         # 只剩已逐条解除的不可解析项，或该根已显式解除，就按可复核处理。
-        forced = (_coverage_settled(coverage, cleared_unreadable_paths)
+        forced = (_coverage_settled(coverage, cleared_unreadable_paths, isolated)
                   or normalized_scope_root in cleared_coverage_roots)
         review_complete = (
             coverage.get("scan_version") == 2
@@ -870,7 +976,7 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
         if root in cleared_coverage_roots:
             continue
         root_coverage = coverage if root == normalized_scope_root else latest_coverage(entries, project_id, root)
-        if not _coverage_settled(root_coverage, cleared_unreadable_paths) and (
+        if not _coverage_settled(root_coverage, cleared_unreadable_paths, isolated) and (
                 root_coverage is None or root_coverage.get("complete") is not True
                 or root_coverage.get("scan_version") != 2):
             incomplete_roots.append(root)
@@ -881,6 +987,7 @@ def summarize(entries: list[dict[str, Any]], project_id: str, review_id: str,
         if entry.get("kind") == "unreadable" and entry.get("project_id") == project_id
         and entry.get("entry_id") not in resolutions
         and entry.get("entry_id") not in deadlock_cleared
+        and (norm_path(entry["path"]), entry.get("fault_sha256")) not in isolated
         and not (isinstance(entry.get("path"), str)
                  and norm_path(entry["path"]) in cleared_unreadable_paths)
     ]
@@ -992,8 +1099,8 @@ def _read_json_snapshot(path: str) -> tuple[bytes, Any]:
     return raw, json.loads(raw.decode("utf-8"))
 
 
-def _receipt_record(path: str, project_id: str, project_root: str) -> dict[str, Any] | None:
-    raw, data = _read_json_snapshot(path)
+def _receipt_record(path: str, project_id: str, project_root: str, snapshot=None) -> dict[str, Any] | None:
+    raw, data = snapshot if snapshot is not None else _read_json_snapshot(path)
     if (isinstance(data, dict) and "unattended" in data) != is_offline_fixture_path(project_root):
         return None
     binding = data.get("binding") if isinstance(data, dict) else None
@@ -1014,6 +1121,8 @@ def _receipt_record(path: str, project_id: str, project_root: str) -> dict[str, 
         "round": data.get("round"), "cycle": data.get("cycle", 1), "decision": decision,
         "model": binding.get("model"), "intent_id": data.get("intent_id"),
         "guard_id": data.get("guard_id"),
+        **({"review_subject": subject_key({"project_root": project_root}, binding)}
+           if binding.get("review_subject") else {}),
         **({"revision": data["revision"],
             "version_parent_sha256": data.get("version_parent", {}).get("sha256")}
            if data.get("schema") == "research-session/review/v2" else {}),
@@ -1163,9 +1272,11 @@ def scan_project(project_root: str, project_id: str, canonical: str,
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
             display = os.path.abspath(_strip_long_prefix(path))
+            snapshot = None
             try:
                 if name.endswith(".review.json"):
-                    entry = _receipt_record(path, project_id, project_root)
+                    snapshot = _read_json_snapshot(path)
+                    entry = _receipt_record(path, project_id, project_root, snapshot)
                 elif ".attempt-" in name and name.endswith(".json"):
                     entry = _attempt_record(path, project_id, project_root)
                 elif name.startswith(".review-send-") and name.endswith(".lock"):
@@ -1179,10 +1290,12 @@ def scan_project(project_root: str, project_id: str, canonical: str,
                     continue
                 message = "%s: %s" % (type(exc).__name__, exc)
                 item = {"path": display, "error": message}
+                if snapshot is not None:
+                    item["fault_sha256"] = hashlib.sha256(snapshot[0]).hexdigest()
                 unreadable.append(item)
                 records.append({
                     "kind": "unreadable", "project_id": project_id, "project_root": project_root,
-                    "path": item["path"], "error": message,
+                    **item,
                 })
     _classify(records, canonical)
     scope = {"project_id": project_id, "project_root": project_root, "canonical": canonical}
@@ -1262,6 +1375,11 @@ def preflight(home: str | None, scope: dict[str, str], review_id: str, point: in
     if not read_only:
         with refreshed_history(home, scope) as entries:
             return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+    entries = preview_history(home, scope)
+    return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+
+
+def preview_history(home, scope):
     check_authoritative_ledger(home, scope)
     entries = read_entries(home)
     for root in _known_roots(entries, scope):
@@ -1272,7 +1390,7 @@ def preflight(home: str | None, scope: dict[str, str], review_id: str, point: in
             if entry_id not in known:
                 entries.append(dict(value, entry_id=entry_id, created_at=utc_now(), schema=SCHEMA))
                 known.add(entry_id)
-    return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+    return entries
 
 
 @contextmanager

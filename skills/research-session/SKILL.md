@@ -41,7 +41,7 @@ description: Use when continuing a research project, designing or preregistering
 | 判断研究问题与瓶颈、处理目标/路径不确定 | `research-mentor` / `task-perspectives` 按需组合；常规执行不加载 |
 | 独立复核或整改 | [独立复核](references/independent-review.md)与其合同/证据参考；先本地预检，已授权修复直接落实 |
 | 隔离首审候选验证 | [候选首审合同](references/codex-review-pack.md#候选首审合同)；固定项和关键主张逐项查完，从结论反查原件、同根因横查影响；不替代正式科研门 |
-| 自主推进持续整改 | [独立复核](references/independent-review.md)按任务模式分流；绑定既有任务批准、进展和预算继续，不派生新周期 |
+| 正式复核与持续整改 | 按[独立复核](references/independent-review.md)准备材料，核对既有授权，同一对象按实际进展继续 |
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
@@ -53,16 +53,11 @@ description: Use when continuing a research project, designing or preregistering
 
 只读触发的参考；同时涉及多种产物再组合。模式名称不创造批准门。目标、科学口径或重大取舍未定时按宿主允许的提问渠道裁决，回答后续做。
 
-### 两种推进方式
+### 正式复核与任务授权
 
-| 模式 | 入口标记 | 前置 | 无人干预可做什么 | 停止 |
-|---|---|---|---|---|
-| 开发者受控 | `[Research Session: 开发者受控]` | 无 | 无；每个决定由用户裁决 | 主审 + 一次整改，两轮后交用户 |
-| 自主推进 | `[Research Session: 自主推进]` | 有效任务批准（`mode: autonomous`） | 自行补证、整改、验证和增量复核 | 按共同规则 |
+正式复核使用同一套材料和回执规则。宿主核对有效的用户授权，已有逐次授权可覆盖对应动作，可复用的任务授权通过 `--task-approval` 绑定。AI 可从现有任务书或对话整理授权绑定。草稿、检索、本地排障和材料诊断按已有授权继续，到正式送审时再固定材料。
 
-**共同规则**。自主推进不设复核轮数上限，新任务不设 HTTP 请求次数额度。按当前有效批准里的时间、费用和资源边界执行。有可验证的实质进展且授权、预算仍有效时，沿同一 `review_id` 累计复核，无需逐轮确认。发送状态不明、科研硬门未过，或同一问题连续两次失败且无新证据时，暂停受阻步骤及其依赖项。其余不受影响且仍在授权和预算内的步骤应继续执行。
-
-仅当前用户请求中的推进标记生效。无有效标记时默认自主推进。计划和待办记录当前任务，不产生时限或实施权限。旧对话中的预算提示仅为历史；旧批准中明确绑定当前动作且仍有效的限制继续执行。
+同一 `review_id` 的整改沿用累计记录。有可验证的新进展且本次动作落在有效授权、时间、费用和资源预算内时，继续增量复核。发送状态不明、科研硬门未过，或同一问题连续两次失败且无新证据时，暂停受阻步骤及其依赖项。现行批准明确绑定的限制继续生效。
 
 ## §6 三个独立复核点
 

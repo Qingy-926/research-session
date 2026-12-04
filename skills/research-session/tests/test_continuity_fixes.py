@@ -42,6 +42,7 @@ def invoke(fn, args):
 
 class OfflineCase(versions.VersionReviewTest):
     __test__ = False
+    remediation = closure.ReviewClosureTest.remediation
 
     def invoke(self, pack, previous=None, inputs=True, extra=()):
         args = ["--pack", pack, "--point", "1", "--provider-config", json.dumps({
@@ -90,13 +91,12 @@ def case(monkeypatch):
         case.doCleanups()
 
 
-def test_second_round_continuity_requires_user_decision(case):
+def test_second_round_continuity_recommends_verified_remediation(case):
     t, state = case
     state["report"] = closure.report("待整改", blocker=True)
     run, first = t.invoke(t.pack())
     assert run.returncode == 3, run.stdout
-    t.source.write_text("threshold = 0.1\n", encoding="utf-8")
-    t.update_manifest()
+    t.remediation("0.1")
     state["report"]["closed_findings"] = [
         {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
     pack = t.pack("second.md", "First attempted correction.")
@@ -105,9 +105,10 @@ def test_second_round_continuity_requires_user_decision(case):
     run, local = t.inspect(pack, second["receipt"])
     assert run.returncode == 0, run.stdout
     assert local["receipt_current"] is True
-    assert local["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
-    assert second["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
-    assert "user_decision" in local["blocked_conditions"]
+    assert second["round"] == 2
+    assert second["disposition"] == "task_revise"
+    assert local["next_action"] == second["next_action"] == "repair_verify_progress_then_continue_within_task_budget"
+    assert "user_decision" not in local["blocked_conditions"]
     assert local["gate_passed"] is False
     assert len(state["calls"]) == 2
 
@@ -352,7 +353,8 @@ def test_unchanged_v2_receipt_is_current_and_has_its_original_action(case):
     assert run.returncode == 0, run.stdout
     assert local["receipt_current"] is True
     assert local["receipt"]["revision"] == 2
-    assert local["next_action"] == "apply_bounded_reviewer_patch_verify_then_at_most_one_incremental_review"
+    assert result["disposition"] == "task_revise"
+    assert local["next_action"] == result["next_action"] == "repair_verify_progress_then_continue_within_task_budget"
     assert len(state["calls"]) == 2
 
 
@@ -785,16 +787,18 @@ PRIOR_RULE_PAIRS = [
 def test_prior_rule_pair_preserves_bounded_read_only_continuation(case, rules_hash, manifest_hash):
     t, state = case
     state["report"] = closure.report("待整改", blocker=True)
-    _, first = t.invoke(t.pack())
-    t.source.write_text("threshold = 0.1\n", encoding="utf-8")
-    t.update_manifest()
+    run, first = t.invoke(t.pack())
+    assert run.returncode == 3, run.stdout
+    t.remediation("0.1")
     state["report"]["closed_findings"] = [
         {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
     pack = t.pack("second.md", "First attempted correction.")
-    _, second = t.invoke(pack, first["receipt"])
+    run, second = t.invoke(pack, first["receipt"])
+    assert run.returncode == 3, run.stdout
     path = Path(second["receipt"])
     record = json.loads(path.read_bytes())
     record.pop("terminal_response", None)
+    record["context"].pop("review_policy", None)
     record["binding"]["rules_sha256"] = rules_hash
     record["binding"]["compatibility_manifest_sha256"] = manifest_hash
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -805,6 +809,7 @@ def test_prior_rule_pair_preserves_bounded_read_only_continuation(case, rules_ha
     assert local["receipt_current"] is False
     assert local["compatible_for_continuation"] is True
     assert local["next_action"] == "stop_dependent_steps_record_disagreement_no_third_round"
+    assert "user_decision" in local["blocked_conditions"]
     assert local["gate_passed"] is False
     assert path.read_bytes() == before
     assert len(state["calls"]) == 2
@@ -841,6 +846,7 @@ def test_prior_transition_preserves_adverse_verdict_and_request_count(case, acti
         previous = t.first_pass()
     baseline = json.loads(previous.read_bytes())
     baseline.pop("terminal_response", None)
+    baseline["context"].pop("review_policy", None)
     baseline["binding"]["rules_sha256"] = rules_hash
     baseline["binding"]["compatibility_manifest_sha256"] = manifest_hash
     previous.write_text(json.dumps(baseline), encoding="utf-8")
@@ -848,8 +854,7 @@ def test_prior_transition_preserves_adverse_verdict_and_request_count(case, acti
     t.register_fixture_as_historical()
     state["report"] = closure.report("待整改", blocker=True)
     if action == "remediation":
-        t.source.write_text("threshold = 0.1\n", encoding="utf-8")
-        t.update_manifest()
+        t.remediation("0.1")
         state["report"]["closed_findings"] = [
             {"id": "B1", "status": "未解决", "evidence": "The same counterexample remains."}]
         options = ()
@@ -859,7 +864,7 @@ def test_prior_transition_preserves_adverse_verdict_and_request_count(case, acti
     assert run.returncode == 3, run.stdout
     assert result["gate_passed"] is False
     assert result["decision"] == "待整改"
-    assert result["disposition"] == ("needs_user_decision" if action == "remediation" else "revise_once")
+    assert result["disposition"] == "task_revise"
     assert previous.read_bytes() == before
     assert len(state["calls"]) == 2
 

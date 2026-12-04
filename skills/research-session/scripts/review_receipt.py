@@ -425,7 +425,10 @@ def load_receipt(path, checklist_count, *, raw=None):
             raise ValueError("v2 parent receipt bytes changed")
     unattended = data.get("unattended")
     task = data.get("binding", {}).get("task_approval")
-    if data["round"] > 2 and not unattended and (
+    context = receipt_context(data)
+    if context.get("review_policy") not in {None, "unified"}:
+        raise ValueError("unsupported review policy")
+    if data["round"] > 2 and not unattended and context.get("review_policy") != "unified" and (
             not isinstance(task, dict) or task.get("mode") not in ("autonomous", "unattended")
             or not all(isinstance(task.get(k), str) and task[k] for k in ("path", "sha256", "task_id"))):
         raise ValueError("后续整改回执缺少任务批准绑定")
