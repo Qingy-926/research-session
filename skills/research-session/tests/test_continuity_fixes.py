@@ -20,6 +20,8 @@ import test_version_review as versions
 
 sys.path.insert(0, str(closure.ROOT / "scripts"))
 import audit_dispatch as dispatch
+import review_continuity
+import review_evidence
 import review_preflight
 import review_version
 
@@ -867,3 +869,34 @@ def test_terminal_artifact_keeps_a_valid_filename_for_long_package_names(tmp_pat
     record = Path(dispatch.review_continuity.response_record_path(pack, "a" * 32))
     assert record.parent == pack.parent
     assert len(record.name) <= 255
+
+
+def test_consumer_binding_accepts_path_aliases_and_rejects_identical_copies(tmp_path):
+    source = tmp_path / "consumer.py"
+    source.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    verification = tmp_path / "verification.json"
+    review_evidence.run_verification(
+        verification, [sys.executable, "-B", str(source)], [str(source)], str(tmp_path))
+
+    def inspected(name, evidence_path):
+        record = tmp_path / name
+        log = Path(json.loads(verification.read_bytes())["log"])
+        record.write_text(json.dumps({
+            "schema": "research-session/consumer-check/v1", "compatible": True,
+            "basis": "verified_execution", "reason": "Synthetic consumer binding check.",
+            "target": {"receipt_schema": "research-session/review/v2", "revision": 2, "round": 1},
+            "verification": {"path": str(verification),
+                             "sha256": hashlib.sha256(verification.read_bytes()).hexdigest()},
+            "evidence": [{"path": str(row), "sha256": hashlib.sha256(Path(row).read_bytes()).hexdigest()}
+                         for row in (evidence_path, log)],
+        }), encoding="utf-8")
+        return review_continuity.inspect_consumer(str(record))
+
+    (tmp_path / "sub").mkdir()
+    assert inspected("aliased.json", tmp_path / "sub" / ".." / "consumer.py")["state"] == "compatible"
+
+    copy = tmp_path / "consumer-copy.py"
+    copy.write_bytes(source.read_bytes())
+    rejected = inspected("copy.json", copy)
+    assert rejected["state"] != "compatible"
+    assert "bound" in rejected["error"]

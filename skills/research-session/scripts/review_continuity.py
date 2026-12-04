@@ -160,7 +160,7 @@ def inspect_send_state(pack, review_id, point):
         record = review_ledger._read_json(path)
         binding = record["binding"]
         if (record.get("schema") not in {"research-session/review-response/v1", "research-session/review-response/v2"}
-                or record.get("guard") != guard_proof
+                or not review_evidence.same_file_proof(record.get("guard"), guard_proof)
                 or record.get("guard_id") != guard["guard_id"]
                 or binding.get("review_id") != review_id or binding.get("point") != point
                 or binding.get("pack_sha256") != guard["pack_sha256"]
@@ -193,7 +193,7 @@ def inspect_send_state(pack, review_id, point):
         closeout_source = published if published.is_file() else pending
         if closeout_source.is_file():
             _, closeout = review_ledger._read_json_snapshot(closeout_source)
-            if (closeout.get("terminal_response") == proof
+            if (review_evidence.same_file_proof(closeout.get("terminal_response"), proof)
                     and closeout.get("intent_id") == record["intent_id"]
                     and closeout.get("guard_id") == guard["guard_id"]
                     and closeout.get("binding") == binding
@@ -385,7 +385,8 @@ def inspect_consumer(path, *, expected_target=None):
             if checked["exit_code"] != 0:
                 raise ValueError("consumer compatibility verification failed")
             inputs = json.loads(Path(verification["path"]).read_bytes())["inputs"]
-            if evidence[0]["path"] not in {row["path"] for row in inputs}:
+            bound = {review_evidence.identity(row["path"]) for row in inputs}
+            if review_evidence.identity(evidence[0]["path"]) not in bound:
                 raise ValueError("consumer verification does not bind the declared consumer source")
             state = "compatible"
         elif record.get("compatible") is False and record.get("basis") == "static_counterexample":

@@ -131,7 +131,7 @@ def resumption_previous(data, files, effective):
     if (data["task_id"] == old["task_id"]
             or any(data.get(key) != old.get(key) for key in ("project_id", "review_ids", "points"))
             or not isinstance(info, dict)
-            or any(info.get(key) != previous.get(key) for key in ("path", "sha256"))
+            or not review_evidence.same_file_proof(info, previous)
             or info.get("task_id") != old["task_id"] or info.get("mode") != old["mode"]
             or receipt.get("review_counted") is not True or receipt.get("error") is not None
             or (receipt.get("report") or {}).get("decision") not in ("待整改", "不通过", "未完成")
@@ -140,7 +140,7 @@ def resumption_previous(data, files, effective):
             or terminal.get("task_id") != old["task_id"]
             or terminal.get("terminal_for_current_user_authorization") is not True
             or not isinstance(terminal.get("status"), str) or not terminal["status"].strip()
-            or (terminal.get("review") or {}).get("receipt") != link["receipt"]
+            or not review_evidence.same_file_proof((terminal.get("review") or {}).get("receipt"), link["receipt"])
             or timestamp(terminal["observed_at"]) != ended
             or not timestamp(receipt["created_at"]) <= ended < effective
             or not timestamp(old["started_at"]) < effective):

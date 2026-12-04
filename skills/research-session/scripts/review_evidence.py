@@ -152,6 +152,16 @@ def run_verification(output, command, inputs, cwd):
     return value
 
 
+def same_file_proof(left, right):
+    """Compare two path/sha256 records by path identity, not by path spelling."""
+    if not (isinstance(left, dict) and isinstance(right, dict)):
+        return False
+    paths = (left.get("path"), right.get("path"))
+    if not all(isinstance(value, str) and value for value in paths):
+        return False
+    return identity(paths[0]) == identity(paths[1]) and left.get("sha256") == right.get("sha256")
+
+
 def bound_file(path, files, expected=None):
     row = files.get(identity(path))
     if row is None:
