@@ -52,7 +52,7 @@ class TaskResumptionTest(unittest.TestCase):
         )
         resumed = self.project / "resumed-task.json"
         record = dict(old, task_id="new-approved-task",
-                      started_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+                      started_at=(now + dt.timedelta(milliseconds=1)).isoformat(),
                       approval_source=pin(decision),
                       resumption={"previous": pin(old_path), "receipt": pin(receipt_path),
                                   "terminal": pin(terminal), "ended_at": now.isoformat()})
