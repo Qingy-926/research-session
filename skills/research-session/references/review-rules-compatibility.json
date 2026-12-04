@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23",
+  "current_rules_sha256": "7bd355952fca141e0b4fc399d4ca85113f6d810eafe799866deac5cafa2761d7",
   "compatible_previous": {
+    "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23": "Unified review candidate 27d0b99. The release clarifies approval order in the guide and retains the same review criteria and dispatch logic.",
     "c9ee288d6a5e34ef9146dddbe6ef4486631828a3f21344c434b0f76fc0126e3b": "Retain unified review verdicts for their bound evidence without an expiry check. New approvals may omit time and request limits. New sends recheck current recipient, authority, evidence and any explicit legacy limits. Journaled responses use the original send time when checking the originally bound approval.",
     "fa124add56f0904494fb39eda5e46072425a1181b030035bc97b83ae09c914cf": "Unified review preserves prior verdicts and supports same-chain remediation with fresh verification. Historical evidence and authority must be checked against the original scope.",
     "c4f41aa98edd673a8e344e996bccdae36d26509e84ecd777c814d447acda2e81": "Path-identity fix: consumer-check binding compares the declared consumer source with the verification inputs through the shared path identity instead of raw strings, so the same file reached through a path alias (for example a temporary directory reported under an 8.3 short name or a mapped drive) no longer fails closed. Bound SHA256 values, verification timestamps, target receipt revision and round, original receipts and verdicts, scientific gates, send locks, round limits and authorization are unchanged; a different file with identical bytes is still rejected. Revalidate original evidence before continuation; this compatibility grants no pass, resend or execution authority.",
@@ -79,6 +80,7 @@
     "ce9dff9e3dc05df390a7a4589408e87053b8fadd9237e48cc9a5be338046bffc": "7.1.0 merges the standalone research-reporting skill into the entry route and adds references/reporting.md (progress, advisor talk, slide walkthrough, audit modes). Review contracts, scientific gates, send locks, receipts, model/effort and round limits are unchanged. Revalidate original evidence before continuation; this compatibility grants no pass, resend or execution authority."
   },
   "verified_actions": {
+    "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23": ["historical_read", "local_preflight", "remediation", "version_review", "replace_unknown"],
     "c4f41aa98edd673a8e344e996bccdae36d26509e84ecd777c814d447acda2e81": ["historical_read", "local_preflight", "remediation"],
     "c570606d5b363b764ef2449ac8894ae134de099917b189d72b70e10c935c3f71": ["historical_read", "local_preflight", "remediation"],
     "8ced4685c341a9139d43eb11d4f5eeaf394d8628c81c8c2b8b60d15ad570539d": ["historical_read", "local_preflight", "remediation"],

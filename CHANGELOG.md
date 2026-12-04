@@ -14,6 +14,11 @@ online calls through a host/provider.
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.
 
+## [7.6.0] - local source date: 2026-12-05
+
+- 同一对象和复核点沿原链处理整改与补证。证据有进展才送审，通过后材料变化走新版复核。
+- 送审前核对本次批准，追加批准按前驱链接接续。支持将已保存的完整响应登记为回执。
+
 ## [7.5.0] - local source date: 2026-12-03
 
 ### Changed

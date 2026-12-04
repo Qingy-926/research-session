@@ -112,9 +112,8 @@ Instead bind a separate `research-session/version-approval/v1` record and invoke
 The host verifies the user's version-review decision. Include `task_approval`
 for a reusable task authorization, including verified legacy task approvals.
 A verified per-action decision uses the same record without `task_approval`
-and applies only to the stated action. New approvals need no deadline, closeout
-reserve or request quota. Current task scope and any explicit terms of a bound
-legacy approval still govern new sends.
+and applies only to the stated action. For a successor approval, bind its
+immediate predecessor by path and SHA-256 and follow the claimed approval chain.
 
 ## Report and consumer contracts
 
@@ -153,10 +152,8 @@ Resumption records and terminal evidence alone are not remediation progress.
 The CLI retains the same object, point, cycle, revision, original decisions and
 all send history. A legacy request ceiling remains cumulative from the earliest
 linked start. Check current scope, explicitly approved limits, unknown-send locks,
-scientific gates and consumer compatibility before sending. A historical receipt continues to attest to its frozen materials and verdict.
-With a current task approval, a frozen version permission identifies the
-original version decision. After a time-limited per-action permission ends, a
-new task approval can authorize remediation of that same version.
+scientific gates and consumer compatibility before sending. For remediation,
+bind the current task approval and the original version decision.
 Project consumers must support these distinctions before execution.
 
 `audit_dispatch.py --show-contract --point N` and `--validate-report "<receipt>"`
