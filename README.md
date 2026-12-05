@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.7.0** 从实际科研进度接续，直到本次交付边界。
+research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.8.0** 按交付范围加载对应流程，支持从已分析结果制图及从项目方法制作可编辑架构图。
 
 ## What this project is
 
@@ -15,7 +15,8 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout; editable figures are one output of that workflow.
+- Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
+- Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout.
 - Version **7.6.0** continues reviews on the same chain when there is verified progress. Check the current approval before each submission and bind its predecessor when adding a new approval.
 - Version **7.4.1** binds the updated pause-and-ask guidance and records compatibility for 7.4.0 receipt inspection and remediation. It grants no inherited pass or authority to send.
 - Version **7.4.0** adds a unified local recovery entry: `--review-recovery` diagnoses a blocked ledger record first and only then applies an explicitly chosen type and action; legacy recovery commands remain available under the same argument checks. Receipt clearances now require a retained original whose SHA256 matches the ledger, and a clearance no longer hides the receipt from the duplicate-first-review guard. Skills stay at 19; see the [upgrade notes](CHANGELOG.md#740---local-source-date-2026-12-02) for existing ledgers.
@@ -37,7 +38,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `7.7.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `7.8.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the three manifests must stay identical in version and metadata.
@@ -81,7 +82,7 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 | Experiment matrix, metrics, log governance | Frozen matrix checks, metric recomputation, log and archive lists | Built-in offline（内置离线）; data collection and training stay external | [experiment-matrix-audit](skills/experiment-matrix-audit/SKILL.md), [metric-verdict-audit](skills/metric-verdict-audit/SKILL.md), [research-log-governance](skills/research-log-governance/SKILL.md) |
 | Independent review and controlled recovery | Three review points, evidence binding, send lock, revocable recovery, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](skills/research-session/references/independent-review.md), [`audit_dispatch.py`](skills/research-session/scripts/audit_dispatch.py) |
 | In-session research progression | Prioritize the next authorized action and continue from actual results | Host or external dependency（宿主或外部依赖）for retrieval and the actual project runner | [research-progression](skills/research-session/references/research-progression.md) |
-| Figures and full manuscript | Deliver independently editable figure objects, reproducible data and a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering and optional Matplotlib | [scientific figures](skills/research-session/references/scientific-figures.md), [manuscript writing](skills/research-session/references/manuscript-writing.md), [figure helper](skills/research-session/scripts/research_figure.py) |
+| Figures and full manuscript | Render source-bound medical results, build editable PowerPoint diagrams, and revise a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering, optional Matplotlib and python-pptx | [figure contracts](skills/research-session/references/figure-inputs.md), [manuscript writing](skills/research-session/references/manuscript-writing.md) |
 | Background unattended controller | Startup card, bounded chain, pause/resume | Offline fixtures only（仅离线夹具） | [autonomous-start](skills/research-session/references/autonomous-start.md), [`autonomy_run.py`](skills/research-session/scripts/autonomy_run.py) |
 | Full response-letter workflow | End-to-end rebuttal letter generation | Not supported（未支持） | — |
 

@@ -1,0 +1,60 @@
+"""Local rendering helpers for figure exporters."""
+
+import hashlib
+import json
+import math
+
+
+def sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def object_at(value, field):
+    if not isinstance(value, dict):
+        raise ValueError(f"{field}: expected an object")
+    return value
+
+
+def text_at(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field}: expected nonempty text")
+    return value
+
+
+def real_at(value, field):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{field}: expected a finite number")
+    return value
+
+
+def json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+
+def save_bundle(output, files):
+    output.mkdir(parents=True, exist_ok=False)
+    created = []
+    try:
+        for name, contents in files.items():
+            path = output / name
+            with path.open("xb") as handle:
+                created.append(path)
+                handle.write(contents)
+    except OSError:
+        for path in created:
+            path.unlink(missing_ok=True)
+        if not any(output.iterdir()):
+            output.rmdir()
+        raise
+
+
+PRINT_STYLE = {
+    "font.family": "sans-serif",
+    "font.sans-serif": ["DejaVu Sans", "Microsoft YaHei", "Noto Sans CJK SC"],
+    "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 9,
+    "axes.linewidth": 0.65, "axes.spines.top": False, "axes.spines.right": False,
+    "axes.labelcolor": "#1d2939", "text.color": "#1d2939",
+    "xtick.labelsize": 7, "ytick.labelsize": 7,
+    "pdf.fonttype": 42, "svg.fonttype": "none", "svg.hashsalt": "research-session",
+    "text.parse_math": False,
+}

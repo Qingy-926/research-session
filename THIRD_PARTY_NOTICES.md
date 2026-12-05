@@ -62,6 +62,11 @@ is bundled. `skills/doc-coauthoring` was consulted without copying its text.
 
 The core and review scripts use the Python standard library. The optional `research_figure.py` helper calls separately installed Matplotlib under its own license. pytest is used for development and testing.
 
+The 7.8.0 authoring steps retain the adaptations above. The medical display contract
+and editable diagram generator are implemented here. The generators use external
+Matplotlib and the diagram generator also uses external python-pptx (MIT).
+The distribution includes neither library.
+
 ## Visual asset
 
 `assets/research-session-icon.png` was generated with AI assistance in an earlier project session. The repository owner confirmed this provenance on 2026-11-20 and distributes the asset under Apache-2.0 together with the repository (see [LICENSE](LICENSE)). No external icon set or stock artwork is bundled.

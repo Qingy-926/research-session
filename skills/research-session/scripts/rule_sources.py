@@ -37,6 +37,7 @@ RULE_FILES = (
     "references/manuscript-writing.md",
     "references/research-progression.md",
     "references/scientific-figures.md",
+    "references/figure-inputs.md",
     "references/journal-templates.md",
 )
 

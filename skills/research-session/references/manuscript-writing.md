@@ -10,18 +10,13 @@ For drafting, revising, and finalizing papers, research reviews, and research re
 
 ## Results to full draft
 
-1. Start with the research question, the strongest supported comparison, and the principal limitation. List the figures and tables that answer the question. For each, record the exact run and source fields, sample or resampling unit, metric, uncertainty method, and any exclusions.
-2. Use the [scientific figure recipe](scientific-figures.md) to deliver editable sources and checked exports from traceable data. For individual binomial proportions, run the optional Matplotlib helper on `label,successes,total` to draw marginal Wilson intervals:
+1. Frame one answer to the research question around the strongest supported comparison and its main limitation. In the working copy record one row for each planned result: question, method and analysis set, result ID and source field, unit and denominator, uncertainty and exclusions, figure or table, strongest supported claim.
+2. Write methods and results in that order. State what was compared, on which observations, and by how much. Attach the figure or table to its evidence row. Give the information needed to reproduce the comparison and include relevant negative findings. Use the [figure entry](scientific-figures.md) for reproducible figures.
+3. Write the other sections from the tested comparison. Introduce the specific gap and objective, discuss the main result against relevant alternatives, and include limitations and appropriate supplements. Write the abstract after checking the full argument. Follow the established author terminology and venue conventions.
+4. Run `claim_citation_guard.py` on the working copy's `[[cite:ID]]` and `[[result:ID]]` markers. Open the bound sources and verify each material claim. Fix inconsistent values in the manuscript, figures and tables against the analysis set, numerator, denominator and unit. Keep unresolved evidence in the delivery record and narrow or omit the affected claim in the draft.
+5. Revise the actual file section by section. Read the render without the project conversation and check whether the objective, comparison, figures and answer are intelligible. Deliver the editable file and render using the checks below. Record draft status while material facts, target venue or formal review are pending.
 
-   ```text
-   python <skill-root>/scripts/research_figure.py counts.csv figure-bundle --axis-label Accuracy --width-in 3.5
-   ```
-
-   For paired, repeated or clustered observations, use the protocol's analysis and plotting code.
-3. Before drafting, build an evidence outline with one row per planned result: question, method or analysis population, result ID, supporting figure or table, and claim boundary. Draft methods and results in that order. Align abstract, introduction, discussion, and conclusion with the comparison actually tested. Deliver the full argument, methods for reproduction, negative findings relevant to the argument, limitations, references and applicable supplement. Keep internal source markers in the working copy. Check `[[cite:ID]]` and `[[result:ID]]` with `claim_citation_guard.py`, then inspect the claim against the actual source and render citations in the output format.
-4. Revise one section at a time. Read the rendered manuscript as a reader without the project conversation: locate the objective, reconstruct the comparison, interpret each figure, and check whether the discussion answers the objective. Compare repeated values across the abstract, results, figures, and tables by concept and analysis set. Include numerator, denominator, unit, and source. Repair gaps in the actual manuscript. Apply the target journal template, produce an editable file, and inspect every rendered page. Mark pending scientific review, unresolved evidence or an unspecified journal as draft status in the delivery record. Confirm journal-specific requirements and point 3 before labeling a paper submission-ready.
-
-Follow established journal/school templates and author terminology. Ask under global authorization rules when an undecided audience, language, argument, or structural preference would materially change the product; make ordinary transitions and edits preserving scientific meaning independently. Do not silently change sample definitions, statistics, selection, causal interpretation, or research scope through polishing.
+Preserve sample definitions, statistics, selection, causal interpretation, and research scope during edits. Resolve material uncertainty about audience, argument or structure under the applicable authorization rules.
 
 ## Journal typography and page layout
 

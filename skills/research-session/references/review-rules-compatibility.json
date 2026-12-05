@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "0bb45db0610bf5b4585daae2808dc94c28d8ddcfdac36a7b989117bc4e6fb246",
+  "current_rules_sha256": "37b64e26ad94827aca9ed7f3e8f18f12e58e6ae1f8b05eeeaa9410bfe20a3a71",
   "compatible_previous": {
+    "0bb45db0610bf5b4585daae2808dc94c28d8ddcfdac36a7b989117bc4e6fb246": "7.7.0 to 7.8.0: authoring and figure routes change and existing review states are indexed in one guide. Revalidate the original binding, verdict, evidence and current authority. This exact pair supports bounded historical preflight and remediation and grants no pass or authority to send.",
     "7bd355952fca141e0b4fc399d4ca85113f6d810eafe799866deac5cafa2761d7": "7.6.0 is the baseline for the in-session progression and manuscript route. Review contracts, original verdicts, scientific gates, approval binding, send guards and cumulative rounds remain unchanged. Revalidate original evidence and live authority before continuing. This entry grants no pass or authority to send.",
     "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23": "Unified review candidate 27d0b99. The release clarifies approval order in the guide and retains the same review criteria and dispatch logic.",
     "c9ee288d6a5e34ef9146dddbe6ef4486631828a3f21344c434b0f76fc0126e3b": "Retain unified review verdicts for their bound evidence without an expiry check. New approvals may omit time and request limits. New sends recheck current recipient, authority, evidence and any explicit legacy limits. Journaled responses use the original send time when checking the originally bound approval.",

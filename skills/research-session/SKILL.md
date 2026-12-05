@@ -5,11 +5,19 @@ description: Use when starting or resuming a research project, reading papers, d
 
 # 科研任务入口
 
-版本 v7.7.0（2026-12-05）。
+版本 v7.8.0（2026-12-05）。
 
 ## 默认推进
 
-启动、接续或跨阶段交付时，按[科研推进](references/research-progression.md)定位当前阶段：定问题、核文献、立对照、做实验、判结果、成稿、收尾。直接执行下一项已授权工作；按结果决定接续或停止，不从头重来。单项任务只走对应入口。
+| 交付范围 | 首次读取 |
+|---|---|
+| 给定段落的局部润色 | [局部编辑](references/manuscript-writing.md#define-this-delivery)。直接修订并对照原文。 |
+| 已有材料制图 | [科研图制作](references/scientific-figures.md)及图件直接来源。 |
+| 单项科研工作 | 选 §2 对应入口。 |
+| 启动、接续或跨阶段交付 | 按[科研推进](references/research-progression.md)定位阶段，继续下一项已授权工作。 |
+| 正式复核或定稿 | 在对应阶段加载 [独立复核](references/independent-review.md)。 |
+
+按交付物分流。范围明确时直接做；科学口径或交付物待定时只问会改变做法的取舍。
 
 ## §0 职责
 
@@ -25,7 +33,7 @@ description: Use when starting or resuming a research project, reading papers, d
 
 当前动作依赖既有正式回执，且插件或绑定材料已变化时，用只读 `review_preflight.py`，读取 `rules/files/receipt/authorization/consumer/requirements/next_action`。文件漂移不消除旧判词，也不让旧通过覆盖新文件；按具体缺口准备材料。仅报告影响当前动作的冲突及未核验范围。新版回执的消费证据不足时，完成项目适配并纳入送审材料。
 
-只润色已给文字时直接读写作参考并修改，不先查Git、建卡或搜训练材料；需要新增事实才补证。课程报告不属于本技能，按普通写作处理，不启动实验治理。
+课程报告按普通写作处理。给定材料足以完成局部任务时跳过项目状态检查。
 
 ## §2 模式路由
 
@@ -42,9 +50,8 @@ description: Use when starting or resuming a research project, reading papers, d
 | 投稿前审查或预演审稿人质疑 | `research-reviewer`；攻击具体 idea 时结合 `innovation-stress-test`，审稿判断不冒充 CLI 复核 |
 | 起草或审计论文引言、贡献与边界表述 | `research-introduction`；先有核源、查新与已测证据，缺证显式标注 |
 | 判断研究问题与瓶颈、处理目标/路径不确定 | `research-mentor` / `task-perspectives` 按需组合；常规执行不加载 |
-| 独立复核或整改 | [独立复核](references/independent-review.md)与其合同/证据参考；先本地预检，已授权修复直接落实 |
+| 正式复核、整改或恢复 | [独立复核](references/independent-review.md)；由状态图定位证据、命令和停点 |
 | 隔离首审候选验证 | [候选首审合同](references/codex-review-pack.md#候选首审合同)；固定项和关键主张逐项查完，从结论反查原件、同根因横查影响；不替代正式科研门 |
-| 正式复核与持续整改 | 按[独立复核](references/independent-review.md)准备材料，核对既有授权，同一对象按实际进展继续 |
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
@@ -59,9 +66,7 @@ description: Use when starting or resuming a research project, reading papers, d
 
 ### 正式复核与任务授权
 
-送审前核对本次批准。用 `--task-approval` 绑定可复用的任务批准，按前驱链接核对追加顺序。
-
-沿同一 `review_id` 和复核点，凭可验证的新进展继续整改。发送状态不明、科研硬门未过，或同一问题连续两次整改未解决且无新证据时，暂停受阻步骤及其依赖项。
+按[授权和累计整改](references/independent-review.md#授权和累计整改)核对本次批准、前驱和新证据。发送状态未知按恢复入口处理；科学硬门未过时暂停依赖步骤。
 
 ## §6 三个独立复核点
 
@@ -72,8 +77,6 @@ description: Use when starting or resuming a research project, reading papers, d
 | 3 | 对外科研汇报定稿前：数字四要素、措辞边界、fragile处置 |
 
 三个点共用[独立复核流程](references/independent-review.md)。使用明确配置的 Responses provider、指定模型和 `xhigh`。报告复核是否完成、当前材料是否通过，并用平实中文说明对下一步的影响。历史意见按已验证的兼容范围接续，保留原判词及累计用量。回执丢失按该手册做一次有界查验，依据结果和原授权决定下一步。
-
-复核按 §2 共同条款沿同一 ID 累计。科研门未过时暂停依赖步骤。传输默认输出上限为 32768，可通过 `--max-output-tokens` 调整。截断与合同失败属未完成。命令、结构化修复与恢复边界见完整流程，不凭入口摘要送审。
 
 ## §8 缺证与停止
 

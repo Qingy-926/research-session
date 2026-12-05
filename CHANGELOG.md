@@ -10,6 +10,12 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.8.0] - local source date: 2026-12-05
+
+- Route local edits and figures directly. Start full drafts from a claim-to-evidence outline. Consolidate review authorization and recovery navigation.
+- Add presentation-only medical figures with explicit analysis metadata, source hashes, and opt-in approved table export.
+- Build editable PowerPoint, SVG and PDF diagrams from the same layout input.
+
 ## [7.7.0] - local source date: 2026-12-05
 
 ### Added
