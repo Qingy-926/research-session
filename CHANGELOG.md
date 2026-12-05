@@ -15,6 +15,7 @@ online calls through a host/provider.
 - Route local edits and figures directly. Start full drafts from a claim-to-evidence outline. Consolidate review authorization and recovery navigation.
 - Add presentation-only medical figures with explicit analysis metadata, source hashes, and opt-in approved table export.
 - Build editable PowerPoint, SVG and PDF diagrams from the same layout input.
+- Add the pinned ECG-InterpBench Fig. 2 renderer and a reference profile for its ACM LaTeX manuscript.
 
 ## [7.7.0] - local source date: 2026-12-05
 

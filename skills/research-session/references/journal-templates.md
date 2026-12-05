@@ -35,3 +35,9 @@ The [IEEE PES Transactions/OAJPE Word template, Version 1](https://ieee-pes.org/
 See Math and Equations in the PES template and Math in Text and Glossary of Typesetting Terms in the [IEEE Editorial Style Manual](https://journals.ieeeauthorcenter.ieee.org/wp-content/uploads/sites/7/IEEE-Editorial-Style-Manual-for-Authors.pdf). Check the saved Word math font and the font actually emitted by the renderer. Published production PDFs can mix a different set of fonts. Record any target-specific Word or LaTeX math settings in that target's own profile.
 
 When author names, index terms, declarations, or other submission elements are unavailable, record the open items with the draft.
+
+## ECG-InterpBench ACM LaTeX proof
+
+Use the [pinned upstream `paper/` project](https://github.com/JayDuan123/2027-kdd-ECG-InterpBench/tree/de4e19d9ee8786eadef9d6530a01d585f933e8fc/paper) when the author selects this example for a two-column research proof. Start from its `acmart` `sigconf,nonacm` configuration, section `\input` layout, `ACM-Reference-Format` bibliography, and `figure*` arrangement for cross-column results. Build from the paper directory with `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`. Keep `main.tex`, `sections/`, `generated/`, `references.bib`, and `figures/` together.
+
+Use original paper files together for the reference replay. In the user's manuscript, substitute the project's manuscript text, citations and figure PDFs and point generated macros and tables to its verified analysis. Keep the upstream distinction between audited results and clearly marked draft placeholders. Use native labels and `\ref` for exhibits. Inspect both the first page and the full-width result page in the rebuilt proof. Confirm the current venue class and mode when preparing a submission.

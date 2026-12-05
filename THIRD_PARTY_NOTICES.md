@@ -10,6 +10,7 @@ research-session is licensed under Apache-2.0 (see [LICENSE](LICENSE)). Adapted 
 | [obra/superpowers](https://github.com/obra/superpowers) `22f0b463e7a5e579904dd6211a520321035526f7` | `skills/executing-plans/SKILL.md`, MIT | [Research progression](skills/research-session/references/research-progression.md): adapted task-level execution, evidence and immediate continuation in the open session. |
 | [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) `4c84072e38c381581b8217a314211d24cc20a4d3` | `skills/scientific-visualization` v1.4, `SKILL.md`, `assets/publication.mplstyle`, `scripts/image_metadata.py`, MIT (`LICENSE.md`) | Adapted the print settings and figure checks. The local `research_figure.py` implements the count-table, Wilson interval and SVG object-ID logic using Matplotlib. Neither the complete prompt, style file nor metadata CLI is bundled. |
 | [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) `4c84072e38c381581b8217a314211d24cc20a4d3` | `skills/scientific-writing` v2.3, `SKILL.md`, `scripts/check_consistency.py`, MIT (`LICENSE.md`) | Adapted the evidence outline and cross-section comparisons in `manuscript-writing.md`. Retained the local citation guard. Neither the complete prompt nor consistency CLI is bundled. |
+| [JayDuan123/2027-kdd-ECG-InterpBench](https://github.com/JayDuan123/2027-kdd-ECG-InterpBench/tree/de4e19d9ee8786eadef9d6530a01d585f933e8fc) `de4e19d9ee8786eadef9d6530a01d585f933e8fc` | `scripts/make_multiscale_sae_figures.py`, `scripts/paper_figure_style.py`, and `configs/concepts.csv`, with their [MIT license](skills/research-session/upstream/ecg-interpbench/LICENSE) | Bundled byte for byte. The optional adapter invokes the upstream Fig. 2 renderer on aggregate inputs. The manuscript profile uses the upstream `paper/` build organization. Manuscript content, data, compiled figures, TeX and fonts are external. |
 
 Kassis, T., Agarwal, V., He, Y., Patel, D., and Brueckner, A. M. (2026).
 [Scientific Agent Skills: A Library of Procedural Knowledge for Research Agents](https://doi.org/10.48550/arXiv.2609.00065).
@@ -65,7 +66,7 @@ The core and review scripts use the Python standard library. The optional `resea
 The 7.8.0 authoring steps retain the adaptations above. The medical display contract
 and editable diagram generator are implemented here. The generators use external
 Matplotlib and the diagram generator also uses external python-pptx (MIT).
-The distribution includes neither library.
+The distribution includes neither library. The optional ECG-InterpBench adapter also uses external NumPy and pandas and locally installed Arial faces.
 
 ## Visual asset
 
