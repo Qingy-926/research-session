@@ -247,8 +247,12 @@ def draw_series(ax, kind, rows, analysis, panel_id):
         for field, label, style in (("bias", "Bias", "-"), ("lower", "Lower LoA", "--"),
                                     ("upper", "Upper LoA", "--")):
             value = analysis[field]
-            mark = ax.axhline(value, label=f"{label} {value:g}", color="#485364", linestyle=style, linewidth=0.85)
+            mark = ax.axhline(value, color="#485364", linestyle=style, linewidth=0.85)
             mark.set_gid(f"{panel_id}-{field}")
+            ax.annotate(f"{label} {value:g}", (1, value), xycoords=ax.get_yaxis_transform(),
+                        xytext=(-4, 2), textcoords="offset points", ha="right", va="bottom",
+                        fontsize=6.5, bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.4})
+        ax.margins(y=0.11)
     if kind in AI:
         if kind in {"roc", "calibration"}:
             ax.plot([0, 1], [0, 1], ":", color="#748091", linewidth=0.85)
@@ -293,9 +297,10 @@ def render(panels, width, columns):
                 for axis in ("x", "y"):
                     label = labels[axis]
                     unit = labels[f"{axis}_unit"]
-                    getattr(ax, f"set_{axis}label")(label if unit == "1" else f"{label} ({unit})")
-                if kind == "confusion" and analysis["threshold"]["status"] == "shown":
-                    ax.set_title(f"Threshold {analysis['threshold']['value']:g}", loc="right", fontsize=7)
+                    label = label if unit == "1" else f"{label} ({unit})"
+                    if axis == "x" and kind == "confusion" and analysis["threshold"]["status"] == "shown":
+                        label += f"\nThreshold {analysis['threshold']['value']:g}"
+                    getattr(ax, f"set_{axis}label")(label)
             for ax in list(axes.flat)[len(panels):]:
                 ax.remove()
             files = {}
