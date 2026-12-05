@@ -10,7 +10,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from figure_bundle import PRINT_STYLE, json_bytes, object_at, real_at, save_bundle, sha256, text_at
+from figure_bundle import json_bytes, object_at, print_style, real_at, save_bundle, sha256, text_at
 
 
 SENSOR = {"sensor-timeseries", "sensor-calibration", "sensor-drift", "sensor-repeatability"}
@@ -278,7 +278,7 @@ def render(panels, width, columns):
     from matplotlib import pyplot as plt
 
     rows = math.ceil(len(panels) / columns)
-    with plt.rc_context(PRINT_STYLE):
+    with plt.rc_context(print_style()):
         fig, axes = plt.subplots(rows, columns, squeeze=False, layout="constrained",
                                  figsize=(width, rows * max(2.15, width / columns * 0.73)))
         try:

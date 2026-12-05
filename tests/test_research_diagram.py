@@ -46,3 +46,31 @@ def test_diagram_links_editable_nodes_and_retains_uncertainty(tmp_path):
     assert svg.find(".//s:g[@id='label-input']//s:text", SVG).text == "Signal"
     assert (output / "diagram.pdf").read_bytes().startswith(b"%PDF")
     assert (output / "diagram.json").read_bytes() == spec.read_bytes()
+
+
+def test_bilingual_diagram_retains_chinese_in_vector_and_editable_slide(tmp_path):
+    pytest.importorskip("matplotlib")
+    from matplotlib.font_manager import fontManager
+
+    pptx = pytest.importorskip("pptx")
+    if not {entry.name for entry in fontManager.ttflist} & {
+        "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC",
+    }:
+        pytest.skip("a supported Simplified Chinese system font is required")
+    label = "ECG \u91c7\u96c6"
+    spec = tmp_path / "diagram.json"
+    spec.write_text(json.dumps({
+        "width_in": 4, "height_in": 1.5,
+        "nodes": [{"id": "input", "label": label, "box": [0.2, 0.3, 2, 0.5],
+                   "role": "input", "source": "fixture"}],
+        "edges": [],
+    }), encoding="utf-8")
+    output = tmp_path / "bundle"
+    result = subprocess.run([sys.executable, str(SCRIPT), str(spec), str(output)],
+                            capture_output=True, encoding="utf-8", errors="replace")
+    assert result.returncode == 0, result.stderr
+    assert "missing from font" not in result.stderr
+    node = pptx.Presentation(output / "diagram.pptx").slides[0].shapes[0]
+    assert node.text == label
+    east_asian = node._element.xpath(".//a:defRPr/a:ea")
+    assert east_asian and east_asian[0].get("typeface")

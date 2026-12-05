@@ -48,13 +48,28 @@ def save_bundle(output, files):
         raise
 
 
+LATIN_FONTS = ("Calibri", "Carlito", "Arial", "Liberation Sans")
+EAST_ASIAN_FONTS = ("Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC")
+
+
+def installed_font_families():
+    from matplotlib.font_manager import fontManager
+
+    return {entry.name for entry in fontManager.ttflist}
+
+
+def print_style():
+    installed = installed_font_families()
+    # Explicit families let the vector backends fall back glyph by glyph.
+    families = [family for family in (*LATIN_FONTS, *EAST_ASIAN_FONTS) if family in installed]
+    return {**PRINT_STYLE, "font.family": [*families, "DejaVu Sans"]}
+
+
 PRINT_STYLE = {
-    "font.family": "sans-serif",
-    "font.sans-serif": ["DejaVu Sans", "Microsoft YaHei", "Noto Sans CJK SC"],
-    "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 9,
+    "font.size": 8.5, "axes.labelsize": 8.5, "axes.titlesize": 9.5,
     "axes.linewidth": 0.65, "axes.spines.top": False, "axes.spines.right": False,
     "axes.labelcolor": "#1d2939", "text.color": "#1d2939",
-    "xtick.labelsize": 7, "ytick.labelsize": 7,
+    "xtick.labelsize": 7.5, "ytick.labelsize": 7.5,
     "pdf.fonttype": 42, "svg.fonttype": "none", "svg.hashsalt": "research-session",
     "text.parse_math": False,
 }

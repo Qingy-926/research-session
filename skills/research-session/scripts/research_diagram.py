@@ -7,7 +7,10 @@ import re
 import sys
 from pathlib import Path
 
-from figure_bundle import PRINT_STYLE, json_bytes, object_at, real_at, save_bundle, sha256, text_at
+from figure_bundle import (
+    EAST_ASIAN_FONTS, LATIN_FONTS, installed_font_families, json_bytes,
+    object_at, print_style, real_at, save_bundle, sha256, text_at,
+)
 
 
 PALETTE = {
@@ -18,6 +21,8 @@ PALETTE = {
 }
 SIDES = {"top": 0, "left": 1, "bottom": 2, "right": 3}
 EDGE_COLOR = "#485364"
+NODE_SIZE = 9.5
+CAPTION_SIZE = 8
 
 
 def read_layout(raw):
@@ -106,6 +111,20 @@ def render_powerpoint(width, height, nodes, edges):
     from pptx.oxml.xmlchemy import OxmlElement
     from pptx.util import Inches, Pt
 
+    installed = installed_font_families()
+    latin = next((family for family in LATIN_FONTS if family in installed), "DejaVu Sans")
+    east_asian = next((family for family in EAST_ASIAN_FONTS if family in installed), "Noto Sans SC")
+
+    def format_text(paragraph, size, color):
+        paragraph.alignment = PP_ALIGN.CENTER
+        paragraph.font.name = latin
+        paragraph.font.size = Pt(size)
+        paragraph.font.bold = False
+        paragraph.font.color.rgb = RGBColor.from_string(color)
+        fallback = OxmlElement("a:ea")
+        fallback.set("typeface", east_asian)
+        paragraph.font._element.append(fallback)
+
     deck = Presentation()
     deck.slide_width, deck.slide_height = Inches(width), Inches(height)
     slide = deck.slides.add_slide(deck.slide_layouts[6])
@@ -126,11 +145,7 @@ def render_powerpoint(width, height, nodes, edges):
         tf.vertical_anchor = MSO_ANCHOR.MIDDLE
         tf.text = node_label(node)
         for paragraph in tf.paragraphs:
-            paragraph.alignment = PP_ALIGN.CENTER
-            paragraph.font.name = "Arial"
-            paragraph.font.size = Pt(9)
-            paragraph.font.bold = True
-            paragraph.font.color.rgb = RGBColor.from_string("1D2939")
+            format_text(paragraph, NODE_SIZE, "1D2939")
     for name, edge in edges:
         start = anchor(nodes[edge["from"]], edge["from_side"])
         end = anchor(nodes[edge["to"]], edge["to_side"])
@@ -152,10 +167,7 @@ def render_powerpoint(width, height, nodes, edges):
             frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
             p = frame.paragraphs[0]
             p.text = edge["label"]
-            p.alignment = PP_ALIGN.CENTER
-            p.font.name = "Arial"
-            p.font.size = Pt(7.5)
-            p.font.color.rgb = RGBColor.from_string(EDGE_COLOR[1:])
+            format_text(p, CAPTION_SIZE, EDGE_COLOR[1:])
     buffer = io.BytesIO()
     deck.save(buffer)
     return buffer.getvalue()
@@ -168,7 +180,7 @@ def render_vector(width, height, nodes, edges):
     from matplotlib import pyplot as plt
     from matplotlib.patches import FancyArrowPatch, Rectangle
 
-    with plt.rc_context(PRINT_STYLE):
+    with plt.rc_context(print_style()):
         fig = plt.figure(figsize=(width, height))
         try:
             ax = fig.add_axes([0, 0, 1, 1], xlim=(0, width), ylim=(height, 0))
@@ -181,7 +193,7 @@ def render_vector(width, height, nodes, edges):
                 box.set_gid(f"node-{name}")
                 ax.add_patch(box)
                 label = ax.text(x + w / 2, y + h / 2, node_label(node), ha="center", va="center",
-                                fontsize=9, weight="bold", zorder=3)
+                                fontsize=NODE_SIZE, zorder=3)
                 label.set_gid(f"label-{name}")
             for name, edge in edges:
                 start = anchor(nodes[edge["from"]], edge["from_side"])
@@ -192,7 +204,7 @@ def render_vector(width, height, nodes, edges):
                 ax.add_patch(arrow)
                 if edge.get("label"):
                     caption = ax.text(*label_center(start, end), edge["label"], ha="center", va="center",
-                                      fontsize=7.5, color=EDGE_COLOR, zorder=3)
+                                      fontsize=CAPTION_SIZE, color=EDGE_COLOR, zorder=3)
                     caption.set_gid(f"label-{name}")
             files = {}
             for extension, metadata in (("svg", {"Date": None}), ("pdf", {"CreationDate": None})):
