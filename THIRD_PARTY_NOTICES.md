@@ -1,6 +1,47 @@
 # Third-Party Notices
 
-research-session is licensed under Apache-2.0 (see [LICENSE](LICENSE)). This file records third-party material that was **consulted for design orientation only**. No upstream code, SKILL.md text, or prompt text was copied into this repository.
+research-session is licensed under Apache-2.0 (see [LICENSE](LICENSE)). Adapted workflow passages retain their upstream licenses.
+
+## Adapted workflows
+
+| Upstream revision | Source and license | Adaptation |
+|---|---|---|
+| [karpathy/autoresearch](https://github.com/karpathy/autoresearch) `228791fb499afffb54b46200aca536f79142f117` | `program.md`, MIT as declared in the pinned `README.md` | [Research progression](skills/research-session/references/research-progression.md): translated and adapted the baseline, bounded comparison, logging and experiment loop to project authorization, run IDs, retention of all results and evidence-driven decisions. |
+| [obra/superpowers](https://github.com/obra/superpowers) `22f0b463e7a5e579904dd6211a520321035526f7` | `skills/executing-plans/SKILL.md`, MIT | [Research progression](skills/research-session/references/research-progression.md): adapted task-level execution, evidence and immediate continuation in the open session. |
+| [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) `4c84072e38c381581b8217a314211d24cc20a4d3` | `skills/scientific-visualization` v1.4, `SKILL.md`, `assets/publication.mplstyle`, `scripts/image_metadata.py`, MIT (`LICENSE.md`) | Adapted the print settings and figure checks. The local `research_figure.py` implements the count-table, Wilson interval and SVG object-ID logic using Matplotlib. Neither the complete prompt, style file nor metadata CLI is bundled. |
+| [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) `4c84072e38c381581b8217a314211d24cc20a4d3` | `skills/scientific-writing` v2.3, `SKILL.md`, `scripts/check_consistency.py`, MIT (`LICENSE.md`) | Adapted the evidence outline and cross-section comparisons in `manuscript-writing.md`. Retained the local citation guard. Neither the complete prompt nor consistency CLI is bundled. |
+
+Kassis, T., Agarwal, V., He, Y., Patel, D., and Brueckner, A. M. (2026).
+[Scientific Agent Skills: A Library of Procedural Knowledge for Research Agents](https://doi.org/10.48550/arXiv.2609.00065).
+IEEE's template and graphic instructions and Nature's Research Figure Guide
+are publisher references. The plugin includes a local style inventory and
+links to the publisher files.
+
+The pinned autoresearch README designates MIT. Preserve the designation and source reference. The following permission text applies to the Superpowers and Scientific Agent Skills adaptations.
+
+MIT License
+
+Copyright (c) 2025 Jesse Vincent
+
+Copyright (c) 2025 K-Dense Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ## Referenced projects (design review only)
 
@@ -10,11 +51,16 @@ research-session is licensed under Apache-2.0 (see [LICENSE](LICENSE)). This fil
 | [HaoYangJin/Research-workflow-Skill](https://github.com/HaoYangJin/Research-workflow-Skill) | `b089a37bfd9143426bf00f5cdf7eeff78db73568` | MIT | Reviewed the separation of mentor, reviewer, and mixed perspectives. No text copied; the task distinction is reimplemented as separate skills. |
 | [wanshuiyin/Auto-claude-code-research-in-sleep](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep) | `341f914024d270dc5c8fa51337d1ad38829273aa` | MIT | Reviewed problem anchoring, method refinement, and claim-driven experiments in `research-refine`. The overnight unattended chain, fixed model, multi-agent loop, and scoring gates were **not** adopted. |
 
-Because no upstream material was copied, no upstream license obligations are inherited by the distributed files. If future contributions copy, translate, or adapt upstream content, the corresponding license must be reviewed first — in particular the non-commercial and share-alike terms of Supervisor-Skills. This project does not claim endorsement by, or affiliation with, any referenced project.
+The progression workflow also consulted `papers-we-love/papers-we-love` (`0b33c953aae0c90e6d15c4ed41b01e76358f3c28`, topic indexes), `anthropics/skills` (`c82f95bc9d46711013adb11f692bcd915f559ce0`, writing and rendered-document QA), `d3/d3` (`7b634fc81455388e8ac4c2f7fbf79b20e16b94a8`, explicit scales), and `SakanaAI/AI-Scientist-v2` (`96bd51617cfdbb494a9fc283af00fe090edfae48`, experiment branching). Those references are not bundled. This project does not claim endorsement or affiliation.
 
 ## Runtime dependencies
 
-The plugin scripts use the Python standard library only. No third-party Python packages are required at runtime; pytest is used only for development and testing.
+The isolated trial used `anthropics/skills` `c82f95bc9d46711013adb11f692bcd915f559ce0`,
+`skills/docx` (Apache-2.0, `LICENSE.txt`), for XSD checks and D3 7.9.0 (ISC)
+for a reproducible SVG figure. Both are optional external tools and neither
+is bundled. `skills/doc-coauthoring` was consulted without copying its text.
+
+The core and review scripts use the Python standard library. The optional `research_figure.py` helper calls separately installed Matplotlib under its own license. pytest is used for development and testing.
 
 ## Visual asset
 

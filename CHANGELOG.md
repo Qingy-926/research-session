@@ -10,6 +10,13 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.7.0] - local source date: 2026-12-05
+
+### Added
+
+- Default in-session progression connects literature, authorized experiments, result-driven decisions, reproducible figures and the full manuscript.
+- Optional Matplotlib helper retains the count table and exports PDF, PNG and an SVG with separately editable labels, point estimates and intervals.
+
 ### Planned
 
 - Online CI execution, clean-host UI loading, and explicitly authorized live-provider checks.

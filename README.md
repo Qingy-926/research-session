@@ -1,10 +1,10 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.6.0** 源码候选沿同一复核链处理整改和补证。
+research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.7.0** 从实际科研进度接续，直到本次交付边界。
 
 ## What this project is
 
-research-session packages a research workflow as skills plus small standard-library CLIs. Formal reviews use three scientific review points, evidence binding, a cross-project ledger and send locks. Continue an incremental review on the same review ID when there is verified progress and the current authorization covers the request.
+Start with the current research question or last verified result. The [in-session workflow](skills/research-session/references/research-progression.md) turns literature into an experiment, uses each result to choose the next authorized action, and assembles the figures and full manuscript. The three scientific review points govern protocol, formal result registration, and finalization.
 
 What it deliberately does **not** do:
 
@@ -15,6 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
+- Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout; editable figures are one output of that workflow.
 - Version **7.6.0** continues reviews on the same chain when there is verified progress. Check the current approval before each submission and bind its predecessor when adding a new approval.
 - Version **7.4.1** binds the updated pause-and-ask guidance and records compatibility for 7.4.0 receipt inspection and remediation. It grants no inherited pass or authority to send.
 - Version **7.4.0** adds a unified local recovery entry: `--review-recovery` diagnoses a blocked ledger record first and only then applies an explicitly chosen type and action; legacy recovery commands remain available under the same argument checks. Receipt clearances now require a retained original whose SHA256 matches the ledger, and a clearance no longer hides the receipt from the duplicate-first-review guard. Skills stay at 19; see the [upgrade notes](CHANGELOG.md#740---local-source-date-2026-12-02) for existing ledgers.
@@ -36,7 +37,7 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `7.6.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json` (version `7.7.0`, same metadata as the Trae manifest).
 3. Confirm the entry skill and sub-skills are visible in a session.
 
 Both hosts share one source tree; the three manifests must stay identical in version and metadata.
@@ -79,7 +80,8 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 | Reproduction preflight and code audit | Read-only preflight, code causality audit, no PASS on unknown inputs | Built-in offline（内置离线） | [reproduction-preflight](skills/reproduction-preflight/SKILL.md), [research-code-audit](skills/research-code-audit/SKILL.md) |
 | Experiment matrix, metrics, log governance | Frozen matrix checks, metric recomputation, log and archive lists | Built-in offline（内置离线）; data collection and training stay external | [experiment-matrix-audit](skills/experiment-matrix-audit/SKILL.md), [metric-verdict-audit](skills/metric-verdict-audit/SKILL.md), [research-log-governance](skills/research-log-governance/SKILL.md) |
 | Independent review and controlled recovery | Three review points, evidence binding, send lock, revocable recovery, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](skills/research-session/references/independent-review.md), [`audit_dispatch.py`](skills/research-session/scripts/audit_dispatch.py) |
-| Writing, finalization, reviewer response | Evidence-cited drafting, finalization gate, reviewer-question mapping | Host or external dependency（宿主或外部依赖）for rendering and live review; review judgment is built in | [research-introduction](skills/research-introduction/SKILL.md), [research-reviewer](skills/research-reviewer/SKILL.md), [manuscript-writing](skills/research-session/references/manuscript-writing.md) |
+| In-session research progression | Prioritize the next authorized action and continue from actual results | Host or external dependency（宿主或外部依赖）for retrieval and the actual project runner | [research-progression](skills/research-session/references/research-progression.md) |
+| Figures and full manuscript | Deliver independently editable figure objects, reproducible data and a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering and optional Matplotlib | [scientific figures](skills/research-session/references/scientific-figures.md), [manuscript writing](skills/research-session/references/manuscript-writing.md), [figure helper](skills/research-session/scripts/research_figure.py) |
 | Background unattended controller | Startup card, bounded chain, pause/resume | Offline fixtures only（仅离线夹具） | [autonomous-start](skills/research-session/references/autonomous-start.md), [`autonomy_run.py`](skills/research-session/scripts/autonomy_run.py) |
 | Full response-letter workflow | End-to-end rebuttal letter generation | Not supported（未支持） | — |
 
