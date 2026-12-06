@@ -65,7 +65,8 @@ def _produce(args):
 
         build_bundle(args.spec, args.output_dir, share=share, include_tables=include_tables, preview=preview)
     else:
-        report = render(args.spec, args.output_dir, args.style, preview=preview)
+        report = render(args.spec, args.output_dir, args.style, preview=preview,
+                        pptx=getattr(args, "pptx", False))
         if report is not None:
             print(args.output_dir.resolve())
             _print_report(report)
@@ -90,6 +91,8 @@ def main(argv=None):
         if name == "render":
             producing.add_argument("--share", action="store_true", help="require approved medical panels")
             producing.add_argument("--include-tables", action="store_true", help="include approved medical tables")
+            producing.add_argument("--pptx", action="store_true",
+                                   help="also export an editable PowerPoint deck for supported templates")
 
     checking = commands.add_parser("check", help="recheck exports from an existing output directory")
     checking.add_argument("output_dir", type=Path)

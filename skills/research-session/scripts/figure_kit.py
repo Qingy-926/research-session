@@ -1079,7 +1079,7 @@ def _render_catalog_template(template, spec, style):
     raise ValueError(f"template: {template} has no renderer")
 
 
-def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False):
+def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False, pptx=False):
     if output_dir.exists():
         raise ValueError("output directory already exists")
     spec_path = spec_path.resolve()
@@ -1118,7 +1118,27 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False)
             files = _save_figure(fig, style, stem)
         finally:
             plt.close(fig)
+    if pptx:
+        from figure_pptx import flow_deck, matrix_deck, stages_deck, supported_templates
+
+        if template not in supported_templates():
+            raise ValueError(
+                f"pptx: template {template} has no editable PowerPoint emitter; "
+                f"supported: {', '.join(supported_templates())}")
+        catalog = meta.get("catalog_layout")
+        if catalog and catalog.get("kind") == "stages":
+            files[f"{stem}.pptx"] = stages_deck(catalog, style)
+        elif catalog and catalog.get("kind") == "matrix_kernel":
+            files[f"{stem}.pptx"] = matrix_deck(catalog, style)
+        elif meta.get("flow_layout"):
+            files[f"{stem}.pptx"] = flow_deck(meta["flow_layout"], style)
+        elif template == "matrix":
+            raise ValueError("pptx: matrix requires the kernel layout; omit --pptx for the legacy layout")
+        else:
+            raise ValueError("pptx: this layout is not supported yet; use a general style")
     checks.extend(_file_checks(files, style, meta["width_in"]))
+    if pptx:
+        checks.append(_pptx_checks(files[f"{stem}.pptx"], meta["width_in"], meta["height_in"]))
     output_hashes = {name: sha256(data) for name, data in sorted(files.items())} if template not in STEMS else None
     if output_hashes is not None:
         checks.append(_output_integrity(files, output_hashes))
@@ -1140,7 +1160,8 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False)
         "style_sha256": style["_sha256"],
         "input_sha256": _input_hashes(spec, spec_path.parent),
         "outputs": sorted(files),
-        "command": f"python figure.py render {spec_path.name} <new-output-dir> --style {style['_name']}",
+        "command": (f"python figure.py render {spec_path.name} <new-output-dir> --style {style['_name']}"
+                    + (" --pptx" if pptx else "")),
     }
     if "fonts" in meta:
         report["fonts"] = resolved["fonts"] = meta["fonts"]
@@ -1187,6 +1208,38 @@ def _check_renderer_bundle(output_dir: Path):
             "scope": "Export integrity and vector text only. Inspect layout and editor behavior separately."}
 
 
+def _pptx_checks(data: bytes, width_in: float, height_in: float):
+    from io import BytesIO
+
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    def descendants(shapes):
+        for shape in shapes:
+            yield shape
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                yield from descendants(shape.shapes)
+
+    deck = Presentation(BytesIO(data))
+    problems = []
+    if len(deck.slides) != 1:
+        problems.append(f"{len(deck.slides)} slides")
+    slide_width = deck.slide_width / 914400
+    slide_height = deck.slide_height / 914400
+    if abs(slide_width - width_in) > 0.02 or abs(slide_height - height_in) > 0.02:
+        problems.append(f"slide {slide_width:.2f} x {slide_height:.2f} in")
+    shapes = list(descendants(deck.slides[0].shapes)) if deck.slides else []
+    text = sum(len(shape.text_frame.text) for shape in shapes if shape.has_text_frame)
+    named = sum(1 for shape in shapes if shape.name and not shape.name.startswith("Shape"))
+    if text == 0:
+        problems.append("no editable text")
+    detail = (f"{len(shapes)} shapes, {text} text characters, {named} named objects, "
+              f"slide {slide_width:.2f} x {slide_height:.2f} in")
+    if problems:
+        detail += "; " + "; ".join(problems)
+    return {"name": "pptx_structure", "status": "fail" if problems else "pass", "detail": detail}
+
+
 def check_outputs(output_dir: Path):
     spec_path = output_dir / "figure-spec.json"
     if not spec_path.exists():
@@ -1215,6 +1268,10 @@ def check_outputs(output_dir: Path):
     integrity = _output_integrity(files, expected) if expected is not None else None
     if integrity is None or integrity["status"] == "pass":
         checks.extend(_file_checks(files, style, float(resolved["width_in"])))
+        deck = next((data for name, data in files.items() if name.endswith(".pptx")), None)
+        if deck is not None:
+            checks.append(_pptx_checks(deck, float(resolved["width_in"]),
+                                       float(resolved["height_in"])))
     if integrity is not None:
         checks.append(integrity)
     checks.append(_palette_entry(style))
