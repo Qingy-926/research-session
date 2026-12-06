@@ -242,6 +242,120 @@ def _window_matrix(spec, style, size, read_csv, series_values, text, real, obj):
     return fig
 
 
+def kernel_matrix_layout(spec, style, size, read_csv, series_values, text, real, obj):
+    """Resolve the ECG segment, kernel heatmap and response geometry without drawing."""
+    signal = obj(spec["signal"], "signal")
+    path = Path(spec["_base"]) / text(signal.get("csv"), "signal.csv")
+    times, values = _trace(path, read_csv, series_values)
+    start = signal.get("window_start")
+    view = signal.get("view", [0, len(values) - 1])
+    if (type(start) is not int or not isinstance(view, list) or len(view) != 2
+            or any(type(i) is not int for i in view)
+            or not 0 <= view[0] <= start < start + 2 <= view[1] < len(values)):
+        raise ValueError("signal: view must contain three consecutive samples starting at window_start")
+    kernel = obj(spec["kernel"], "kernel")
+    weights = kernel.get("weights")
+    if (not isinstance(weights, list) or len(weights) != 3 or
+            any(not isinstance(row, list) or len(row) != 3 for row in weights)):
+        raise ValueError("kernel.weights: expected a 3 x 3 matrix")
+    weights = [[real(value, "kernel.weights") for value in row] for row in weights]
+    rows = kernel.get("rows", ["High", "Mid", "Low"])
+    columns = kernel.get("columns", ["s1", "s2", "s3"])
+    for key, labels in (("rows", rows), ("columns", columns)):
+        if (not isinstance(labels, list) or len(labels) != 3
+                or any(not isinstance(label, str) or not label for label in labels)):
+            raise ValueError(f"kernel.{key}: expected three nonempty labels")
+    response = obj(spec["response"], "response")
+    response_values = response.get("values")
+    if (not isinstance(response_values, list) or len(response_values) != 3
+            or any(not isinstance(value, (int, float)) or not math.isfinite(value)
+                   for value in response_values)):
+        raise ValueError("response.values: expected three finite numbers")
+    unit = text(response.get("unit", "a.u."), "response.unit")
+    note = text(spec["note"], "note") if "note" in spec else None
+
+    width, height = size
+    grid_x, grid_y, grid_w, grid_h = 0.420, 0.17, 0.19, 0.62
+    side = min(grid_w * width, grid_h * height)
+    kernel_box = (grid_x + (grid_w * width - side) / width / 2,
+                  grid_y + (grid_h * height - side) / height / 2,
+                  side / width, side / height)
+    peak = max(abs(value) for row in weights for value in row) or 1
+    cells = []
+    for row in range(3):
+        for col in range(3):
+            value = weights[row][col]
+            shade = min(.9, max(.2, .55 + .30 * value / peak))
+            cells.append({"row": row, "col": col, "value": value, "shade": shade,
+                          "text": f"{value:+g}"})
+    return {
+        "width_in": width, "height_in": height,
+        "context": {
+            "box": (0.075, 0.26, 0.30, 0.52),
+            "times": times[view[0]:view[1] + 1], "values": values[view[0]:view[1] + 1],
+            "window": (times[start], times[start + 2], times[start + 1]),
+            "xlim": (times[view[0]], times[view[1]]),
+        },
+        "kernel": {"box": kernel_box, "cells": cells, "rows": rows, "columns": columns},
+        "response": {"box": (0.690, 0.22, 0.25, 0.52), "values": list(response_values),
+                     "labels": rows, "unit": unit},
+        "headings": [(0.055, .92, "(a) ECG segment"), (0.420, .92, "(b) 3 × 3 kernel"),
+                     (0.690, .92, "(c) Window response")],
+        "window_note": (0.055, .05, "Center line marks the selected window"),
+        "note": (0.420, .02, note) if note else None,
+    }
+
+
+def _draw_kernel_matrix(layout, style, size):
+    fig = plt.figure(figsize=size)
+    colors = style["colors"]
+    ink, muted, accent = colors["ink"], colors["muted"], colors["accent"][0]
+    small = style["font"]["small"]
+    context = fig.add_axes(layout["context"]["box"])
+    context.plot(layout["context"]["times"], layout["context"]["values"], color=ink, lw=.7,
+                 gid="ecg-context")
+    start, end, center = layout["context"]["window"]
+    context.axvspan(start, end, facecolor=accent, alpha=.16, lw=0)
+    context.axvline(center, color=accent, lw=.7, gid="ecg-window-center")
+    context.set_xlim(*layout["context"]["xlim"])
+    context.set_ylabel("mV", labelpad=1)
+    context.set_xlabel("time (s)", labelpad=1)
+    context.tick_params(labelsize=small, length=2, pad=2)
+    heading_a, heading_b, heading_c = (item[2] for item in layout["headings"])
+    fig.text(0.055, .92, heading_a, fontweight="bold")
+    fig.text(*layout["window_note"], fontsize=small, color=muted)
+
+    kernel = layout["kernel"]
+    grid_box = fig.add_axes(kernel["box"], xlim=(0, 3), ylim=(3, 0), aspect="equal")
+    grid_box.set_axis_off()
+    for cell in kernel["cells"]:
+        shade = cell["shade"]
+        patch = Rectangle((cell["col"], cell["row"]), 1, 1,
+                          facecolor=(shade, shade * .9, shade * .9),
+                          edgecolor="white", lw=1.2, clip_on=False)
+        patch.set_gid(f"kernel-{cell['row']}-{cell['col']}")
+        grid_box.add_patch(patch)
+        label = grid_box.text(cell["col"] + .5, cell["row"] + .5, cell["text"],
+                              ha="center", va="center", fontsize=small,
+                              color="white" if shade < .45 else ink)
+        label.set_gid(f"kernel-label-{cell['row']}-{cell['col']}")
+    fig.text(0.420, .92, heading_b, fontweight="bold")
+    if layout["note"]:
+        fig.text(*layout["note"], fontsize=small, color=muted)
+
+    response = layout["response"]
+    response_axis = fig.add_axes(response["box"])
+    positions = [2, 1, 0]
+    palette = [accent if value == max(response["values"]) else muted
+               for value in response["values"]]
+    response_axis.barh(positions, response["values"], color=palette, height=.5)
+    response_axis.set_yticks(positions, response["labels"], fontsize=small)
+    response_axis.set_xlabel(f"response ({response['unit']})", labelpad=1, fontsize=small)
+    response_axis.tick_params(labelsize=small, length=2, pad=2)
+    fig.text(0.690, .92, heading_c, fontweight="bold")
+    return fig
+
+
 def _amplitude_limits(spec, traces, real):
     times = traces[0][0]
     if any(other_times != times for other_times, _ in traces[1:]):
@@ -439,7 +553,11 @@ def render_diagram(spec, style, *, read_csv, series_values, text, real, obj):
     """Draw an editable matrix or a left-to-right band of stages."""
     size = _size(spec, style, real)
     meta = dict(zip(("width_in", "height_in"), size))
-    if spec["template"] == "matrix" and "signal" in spec:
+    if spec["template"] == "matrix" and "kernel" in spec:
+        layout = kernel_matrix_layout(spec, style, size, read_csv, series_values, text, real, obj)
+        fig = _draw_kernel_matrix(layout, style, size)
+        meta["catalog_layout"] = {"kind": "matrix_kernel", **layout}
+    elif spec["template"] == "matrix" and "signal" in spec:
         fig = _window_matrix(spec, style, size, read_csv, series_values, text, real, obj)
     elif spec["template"] == "matrix":
         fig = _matrix(spec, style, size, text)

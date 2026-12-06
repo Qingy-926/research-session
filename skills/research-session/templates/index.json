@@ -24,7 +24,7 @@
     {"name": "threshold-sweep", "label": "开集识别阈值扫描", "definition": "threshold-sweep.json", "examples": ["examples/ecg-gallery/threshold-sweep.json"]},
     {"name": "eer-series", "label": "EER 折线", "definition": "eer-series.json", "examples": ["examples/ecg-gallery/eer-series.json"]},
     {"name": "eer-bars", "label": "EER 分组柱状图", "definition": "eer-bars.json", "examples": ["examples/ecg-gallery/eer-bars.json"]},
-    {"name": "matrix", "label": "矩阵与掩膜", "definition": "matrix.json"},
+    {"name": "matrix", "label": "矩阵与掩膜", "definition": "matrix.json", "examples": ["examples/ecg-gallery/matrix.json"]},
     {"name": "auth-flow", "label": "带波形的认证流程", "definition": "auth-flow.json", "examples": ["examples/ecg-gallery/auth-flow.json"]},
     {"name": "cnn-2d", "label": "二维 CNN 架构框图", "definition": "cnn-2d.json", "examples": ["examples/ecg-gallery/cnn-2d.json"]}
   ]

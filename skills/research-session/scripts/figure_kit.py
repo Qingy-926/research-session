@@ -1052,7 +1052,9 @@ def _output_integrity(files, expected):
 
 def _render_catalog_template(template, spec, style):
     _, defaults = load_template_defaults(template)
-    if template == "matrix" and "signal" in spec:
+    if template == "matrix" and "kernel" in spec:
+        defaults = {**defaults, "width_in": 7.16, "height_in": 1.62}
+    elif template == "matrix" and "signal" in spec:
         defaults = {**defaults, "width_in": 7.16, "height_in": 2.05}
     if template == "auth-flow" and spec.get("normalize") is False:
         defaults = {**defaults, "height_in": 1.5}

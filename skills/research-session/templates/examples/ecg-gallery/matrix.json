@@ -1,0 +1,7 @@
+{
+  "template": "matrix", "style": "journal-classic", "width_in": 7.16, "height_in": 1.62,
+  "signal": {"csv": "raw.csv", "window_start": 10, "view": [0, 16]},
+  "kernel": {"weights": [[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]]},
+  "response": {"values": [-0.1, 0.6, -0.4], "unit": "a.u."},
+  "note": "Synthetic repro: illustrative kernel and response"
+}
