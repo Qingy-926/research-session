@@ -135,6 +135,13 @@ def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_
     report = {item["name"]: item for item in check(output)["checks"]}
     assert all(report[role]["status"] == "pass" for role in (
         "pptx_data", "pptx_text", "pptx_geometry"))
+    assert report["grayscale_grid_text"]["status"] == "pass"
+    grids = [shape for shape in deck.slides[0].shapes if shape.name == "plot-grid"]
+    if name.startswith("ecg-"):
+        assert not grids
+    else:
+        assert grids and all(shape.begin_y == shape.end_y for shape in grids)
+        assert all(shape._element.spPr.get("bwMode") == "ltGray" for shape in grids)
     if name == "ecg-baseline":
         assert {chart.category_axis.minimum_scale for chart in charts} == {0}
         assert len({chart.category_axis.maximum_scale for chart in charts}) == 1

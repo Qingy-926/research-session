@@ -75,12 +75,13 @@ def render_eer(spec, style, *, read_csv, series_values, text, real, obj):
             ax.plot(x, values, label=label, color=color, marker=markers[index % len(markers)],
                     linestyle=lines[index % len(lines)], linewidth=.9, markersize=3.4)
     ax.set_xticks(x, categories)
-    ax.set(xlabel=xlabel, ylabel="EER (%)", ylim=(0, max(max(map(max, values_by_series)) * 1.24, 1)))
+    ax.set(xlabel=xlabel, ylabel=text(axis_labels.get("y", "EER (%)"), "labels.y"),
+           ylim=(0, max(max(map(max, values_by_series)) * 1.24, 1)))
     if title:
         ax.set_title(title, loc="left")
-    ax.legend(loc="best", frameon=False, fontsize=style["font"]["small"])
-    ax.grid(axis="y", color=style["colors"].get("chart_grid", style["colors"]["grid"]),
-            linewidth=style["line"]["grid"])
+    fig.legend(loc="outside lower center", frameon=False, fontsize=style["font"]["small"])
+    ax.grid(axis="y", color=style["colors"]["grid"], linewidth=style["line"]["grid"])
+    ax.set_axisbelow(True)
     return fig, dict(zip(("width_in", "height_in"), size))
 
 

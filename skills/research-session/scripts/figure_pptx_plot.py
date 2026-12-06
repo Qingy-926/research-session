@@ -19,6 +19,13 @@ def _box(fig, rect):
             rect.width * scale, rect.height * scale]
 
 
+def _point_marker(artist):
+    vertices = artist.get_paths()[0].vertices
+    if len(vertices) == 5:
+        return "s" if all(math.isclose(abs(v), .5) for v in vertices[0]) else "D"
+    return "o"
+
+
 def _series(ax):
     for index, line in enumerate(sorted(ax.lines, key=lambda item: item.get_zorder()), 1):
         x, y = map(list, line.get_data(orig=False))
@@ -52,9 +59,7 @@ def _series(ax):
         points = artist.get_offsets()
         if len(points) == 0:
             continue
-        marker = {5: "s", 26: "o"}.get(len(artist.get_paths()[0].vertices), "o")
-        if marker == "s" and not all(math.isclose(abs(v), .5) for v in artist.get_paths()[0].vertices[0]):
-            marker = "D"
+        marker = _point_marker(artist)
         x, y = points.T
         fill = to_hex(artist.get_facecolors()[0])
         edge = to_hex(artist.get_edgecolors()[0])
@@ -97,7 +102,10 @@ def axis_strokes(fig, ax):
                     width = mark.get_markeredgewidth()
                 else:
                     continue
-                yield _stroke(fig, points, color, width)
+                stroke = _stroke(fig, points, color, width)
+                if mark is tick.gridline:
+                    stroke["grid"] = True
+                yield stroke
     for spine in ax.spines.values():
         if spine.get_visible():
             points = spine.get_transform().transform(spine.get_path().vertices)
@@ -169,29 +177,30 @@ def plot_contract(fig, template):
                        "ylim": list(ax.get_ylim()), "series": series, "categories": categories,
                        "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel()})
         strokes.extend(axis_strokes(fig, ax))
-        legend = ax.get_legend()
-        if isinstance(legend, Legend):
-            for artist in legend.legend_handles:
-                if isinstance(artist, Line2D):
-                    points = artist.get_transform().transform(artist.get_xydata())
-                    if artist.get_linestyle() != "None":
-                        strokes.append(_stroke(fig, points, to_rgba(artist.get_color()),
-                                               artist.get_linewidth(), artist.get_linestyle()))
-                    if artist.get_marker() in MARKERS:
-                        point = points[len(points) // 2]
-                        size = artist.get_markersize() * fig.dpi / 72
-                        bounds = Bbox.from_bounds(point[0] - size / 2, point[1] - size / 2, size, size)
-                        swatches.append((_box(fig, bounds), to_hex(artist.get_markerfacecolor()),
-                                         to_hex(artist.get_markeredgecolor()), artist.get_marker(), None))
-                elif hasattr(artist, "get_offsets"):
-                    point = artist.get_offset_transform().transform(artist.get_offsets())[0]
-                    size = math.sqrt(artist.get_sizes()[0]) * fig.dpi / 72
+    for legend in fig.findobj(Legend):
+        if not legend.get_visible():
+            continue
+        for artist in legend.legend_handles:
+            if isinstance(artist, Line2D):
+                points = artist.get_transform().transform(artist.get_xydata())
+                if artist.get_linestyle() != "None":
+                    strokes.append(_stroke(fig, points, to_rgba(artist.get_color()),
+                                           artist.get_linewidth(), artist.get_linestyle()))
+                if artist.get_marker() in MARKERS:
+                    point = points[len(points) // 2]
+                    size = artist.get_markersize() * fig.dpi / 72
                     bounds = Bbox.from_bounds(point[0] - size / 2, point[1] - size / 2, size, size)
-                    swatches.append((_box(fig, bounds), to_hex(artist.get_facecolors()[0]),
-                                     to_hex(artist.get_edgecolors()[0]), "o", None))
-                else:
-                    swatches.append((_box(fig, artist.get_window_extent(renderer)), to_hex(artist.get_facecolor()),
-                                     to_hex(artist.get_edgecolor()), "s", artist.get_hatch()))
+                    swatches.append((_box(fig, bounds), to_hex(artist.get_markerfacecolor()),
+                                     to_hex(artist.get_markeredgecolor()), artist.get_marker(), None))
+            elif hasattr(artist, "get_offsets"):
+                point = artist.get_offset_transform().transform(artist.get_offsets())[0]
+                size = math.sqrt(artist.get_sizes()[0]) * fig.dpi / 72
+                bounds = Bbox.from_bounds(point[0] - size / 2, point[1] - size / 2, size, size)
+                swatches.append((_box(fig, bounds), to_hex(artist.get_facecolors()[0]),
+                                 to_hex(artist.get_edgecolors()[0]), _point_marker(artist), None))
+            else:
+                swatches.append((_box(fig, artist.get_window_extent(renderer)), to_hex(artist.get_facecolor()),
+                                 to_hex(artist.get_edgecolor()), "s", artist.get_hatch()))
     return {"charts": charts, "labels": labels, "strokes": strokes, "swatches": swatches}
 
 
@@ -282,7 +291,11 @@ def draw_strokes(slide, strokes):
 
     for stroke in strokes:
         for start, end in zip(stroke["points"], stroke["points"][1:]):
-            line = _line(slide, start, end, stroke["color"], stroke["width"])
+            is_grid = stroke.get("grid", False)
+            line = _line(slide, start, end, stroke["color"], stroke["width"],
+                         name="plot-grid" if is_grid else None)
+            if is_grid:
+                line._element.spPr.set("bwMode", "ltGray")
             _line_dash(line.line, stroke["dash"])
 
 

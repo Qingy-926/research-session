@@ -17,7 +17,9 @@ matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 from matplotlib.patches import Circle, FancyArrowPatch, Polygon, Rectangle
 from matplotlib.path import Path as VectorPath
-from matplotlib.text import Text
+from matplotlib.legend import Legend
+from matplotlib.text import Annotation, Text
+from matplotlib.transforms import Bbox
 
 from figure_bundle import installed_font_families, json_bytes, preview_png, save_bundle, sha256
 
@@ -623,7 +625,6 @@ def _compact_data_axes(fig, style):
             spine.set_color(style["colors"]["rule" if side == "right" else "panel_rule"])
             spine.set_linewidth(style["line"]["axis" if side in ("bottom", "left") else "rule"])
         ax.tick_params(length=2.5, width=style["line"]["rule"], pad=3)
-        ax.grid(color=style["colors"]["rule"], linewidth=style["line"]["grid"], alpha=0.45)
 
 
 def _render_ecg(spec, style):
@@ -710,8 +711,6 @@ def _render_ecg(spec, style):
         raw_ax.set_xlabel(labels.get("x", "Time (s)"))
         raw_ax.set_ylabel(labels.get("y", f"Amplitude ({unit})"))
         raw_ax.set_xlim(times[0], times[-1])
-        raw_ax.grid(color=style["colors"]["grid"], linewidth=style["line"]["grid"],
-                    alpha=defaults["grid_alpha"])
         raw_ax.set_title("(a) Calibrated signal", loc="left", fontweight="bold",
                          fontsize=style["font"]["title"], color=colors["ink"], **heading)
         raw_legend = ({"loc": "lower right", "bbox_to_anchor": (1, 1), "borderaxespad": 0}
@@ -729,8 +728,6 @@ def _render_ecg(spec, style):
         beat_ax.set_xlabel("Time from R peak (s)")
         beat_ax.set_ylabel(labels.get("y", f"Amplitude ({unit})"))
         beat_ax.set_xlim(-before, after)
-        beat_ax.grid(color=style["colors"]["grid"], linewidth=style["line"]["grid"],
-                     alpha=defaults["grid_alpha"])
         beat_ax.set_title("(b) R-peak-aligned beats", loc="left", fontweight="bold",
                           fontsize=style["font"]["title"], color=colors["ink"], **heading)
         beat_legend = ({"loc": "lower right", "bbox_to_anchor": (1, 1), "borderaxespad": 0}
@@ -800,20 +797,14 @@ def _render_roc(spec, style, *, threshold=False):
         label = point.get("label", "operating point")
         ax.scatter([x], [y],
                    s=28, facecolor="white", edgecolor=style["colors"]["ink"],
-                   linewidth=0.9, zorder=4, label=label if compact else None)
-        if not compact:
-            ax.annotate(label, (x, y), xytext=(6, -10), textcoords="offset points",
-                        fontsize=style["font"]["small"], color=style["colors"]["ink"])
+                   linewidth=0.9, zorder=4, label=label)
     eer = spec.get("eer")
     if eer:
         eer = _object(eer, "eer")
         value = _real(eer.get("value"), "eer.value")
         label = eer.get("label", f"EER {value:.3f}")
         ax.scatter([value], [1 - value], s=24, marker="D", color=colors[1 % len(colors)],
-                   zorder=4, label=label if compact else None)
-        if not compact:
-            ax.annotate(label, (value, 1 - value), xytext=(6, 4), textcoords="offset points",
-                        fontsize=style["font"]["small"], color=style["colors"]["ink"])
+                   zorder=4, label=label)
     labels = spec.get("labels", {})
     ax.set_xlim(*spec.get("xlim", [0, 1]))
     ax.set_ylim(*spec.get("ylim", [0, 1]))
@@ -821,10 +812,11 @@ def _render_roc(spec, style, *, threshold=False):
     ax.set_ylabel(labels.get("y", "True positive rate"))
     if spec.get("equal_aspect", defaults["equal_aspect"]):
         ax.set_aspect("equal")
-    ax.grid(color=style["colors"]["grid"], linewidth=style["line"]["grid"])
+    ax.grid(axis="y", color=style["colors"]["grid"], linewidth=style["line"]["grid"])
+    ax.set_axisbelow(True)
     if compact:
         _compact_data_axes(fig, style)
-    ax.legend(loc="lower right", frameon=False, fontsize=style["font"]["small"])
+    fig.legend(loc="outside lower center", frameon=False, fontsize=style["font"]["small"])
     if spec.get("title"):
         ax.set_title(spec["title"], loc="left", fontweight="bold",
                      fontsize=style["font"]["title"], color=style["colors"]["ink"], **heading)
@@ -979,7 +971,38 @@ def _file_checks(files, style, width_in):
     return checks
 
 
-def _figure_checks(fig, style):
+def _grid_text_check(fig):
+    """Treat visible grid strokes as high contrast, as Office grayscale can."""
+    renderer = fig.canvas.get_renderer()
+    texts = [text for legend in fig.findobj(Legend) if legend.get_visible()
+             for text in legend.get_texts() if text.get_visible() and text.get_text().strip()]
+    texts.extend(text for ax in fig.axes for text in ax.texts
+                 if isinstance(text, Annotation) and text.get_visible() and text.get_text().strip())
+    boxes = [(text.get_text(), Text.get_window_extent(text, renderer)) for text in texts]
+    hits = set()
+    for ax in fig.axes:
+        if not (ax.get_visible() and ax.axison):
+            continue
+        for axis in (ax.xaxis, ax.yaxis):
+            if not axis.get_visible():
+                continue
+            low, high = sorted(axis.get_view_interval())
+            for tick in (*axis.get_major_ticks(), *axis.get_minor_ticks()):
+                line = tick.gridline
+                if not line.get_visible() or not low <= tick.get_loc() <= high:
+                    continue
+                points = line.get_transform().transform(line.get_xydata())
+                pad = line.get_linewidth() * fig.dpi / 144
+                grid_box = Bbox.from_extents(*(points.min(axis=0) - pad), *(points.max(axis=0) + pad))
+                for label, box in boxes:
+                    if grid_box.overlaps(box):
+                        hits.add(label)
+    return {"name": "grayscale_grid_text", "status": "fail" if hits else "pass",
+            "detail": ("Grid crosses label bounds: " + ", ".join(sorted(hits)) if hits else
+                       f"No grid crosses the bounds of {len(boxes)} legend or annotation labels")}
+
+
+def _figure_checks(fig, style, template):
     minimum, outside, overlaps = _text_checks(fig)
     checks = [{
         "name": "text_font_size",
@@ -995,6 +1018,8 @@ def _figure_checks(fig, style):
         "detail": f"{len(overlaps)} overlapping pairs" + (f": {', '.join(overlaps[:3])}" if overlaps else ""),
     }]
     checks.append(_palette_entry(style))
+    if template in ECG_PANEL_TEMPLATES | ECG_TABLE_TEMPLATES | {"ecg-waveform", "roc", "threshold-sweep"}:
+        checks.append(_grid_text_check(fig))
     return checks
 
 
@@ -1117,7 +1142,7 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
             if preview:
                 save_bundle(output_dir, preview_png(fig))
                 return None
-            checks = _figure_checks(fig, style)
+            checks = _figure_checks(fig, style, template)
             files = _save_figure(fig, style, stem)
             if pptx:
                 fig.canvas.draw()
@@ -1129,7 +1154,7 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
     if pptx:
         checks.extend(_pptx_checks(files[f"{stem}.pptx"], meta["width_in"], meta["height_in"], parity, style))
     output_hashes = ({name: sha256(data) for name, data in sorted(files.items())}
-                     if pptx or template not in STEMS else None)
+                     if pptx or template not in STEMS or template in {"ecg-waveform", "roc"} else None)
     if output_hashes is not None:
         checks.append(_output_integrity(files, output_hashes))
     report = {
@@ -1317,6 +1342,8 @@ def check_outputs(output_dir: Path):
     integrity = _output_integrity(files, expected) if expected is not None else None
     if integrity is None or integrity["status"] == "pass":
         checks.extend(_file_checks(files, style, float(resolved["width_in"])))
+    if integrity is not None and integrity["status"] == "pass" and "grayscale_grid_text" in previous:
+        checks.append(previous["grayscale_grid_text"])
     deck = files.get(f"{resolved['stem']}.pptx") if "stem" in resolved else None
     parity = resolved.get("pptx_parity")
     if deck is not None:

@@ -1,12 +1,11 @@
 {
   "name": "ecg-waveform",
   "label": "ECG 波形与对齐心拍",
-  "description": "读取校准波形 CSV，支持原始波形、按峰对齐、叠放记录和共享时间轴的三阶段面板。叠放和阶段模式可用 ECG 网格及显式标注 CSV。",
+  "description": "读取校准波形 CSV，支持原始波形、按峰对齐、叠放记录和共享时间轴的三阶段面板。叠放和阶段模式可用校准刻度及显式标注 CSV。",
   "defaults": {
     "before_s": 0.25,
     "after_s": 0.45,
     "max_beats": 3,
-    "line_width": 0.8,
-    "grid_alpha": 0.55
+    "line_width": 0.8
   }
 }

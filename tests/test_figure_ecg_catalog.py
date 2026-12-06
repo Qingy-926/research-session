@@ -25,6 +25,31 @@ CATALOG = [
 ]
 
 
+def test_grayscale_grid_text_fails_for_in_plot_legend_and_annotation(monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL / "scripts"))
+    from figure_kit import _grid_text_check, plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.set(xlim=(0, 1), ylim=(0, 1))
+        ax.plot([0, 1], [.2, .8], label="Method A")
+        ax.set_yticks([.5])
+        ax.grid(axis="y", color="#dedbd9")
+        legend = ax.legend(loc="center", frameon=False)
+        annotation = ax.annotate("operating point", (.2, .5), va="center")
+        fig.canvas.draw()
+        result = _grid_text_check(fig)
+        assert result["status"] == "fail"
+        assert all(label in result["detail"] for label in ("Method A", "operating point"))
+        legend.remove()
+        annotation.set_visible(False)
+        fig.legend(loc="lower center", frameon=False)
+        fig.canvas.draw()
+        assert _grid_text_check(fig)["status"] == "pass"
+    finally:
+        plt.close(fig)
+
+
 def cli(*args):
     return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), *map(str, args)],
                           capture_output=True, encoding="utf-8", check=False)

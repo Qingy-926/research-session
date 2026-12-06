@@ -7,13 +7,11 @@ from matplotlib import pyplot as plt
 from matplotlib.ticker import MultipleLocator
 
 
-def ecg_grid(ax, colors):
+def calibrated_ticks(ax):
     for axis, minor, major in ((ax.xaxis, .04, .2), (ax.yaxis, .1, .5)):
         axis.set_minor_locator(MultipleLocator(minor))
         axis.set_major_locator(MultipleLocator(major))
         axis.set_tick_params(which="minor", length=0)
-    ax.grid(which="minor", color=colors.get("grid_minor", "#efdfdf"), linewidth=.23)
-    ax.grid(which="major", color=colors["grid"], linewidth=.47)
 
 
 def render_panels(spec, style, *, read_csv, series_values, real, text, obj):
@@ -56,7 +54,7 @@ def render_panels(spec, style, *, read_csv, series_values, real, text, obj):
                              sharex=True, sharey=spec.get("shared_amplitude", True), squeeze=False)
     for ax, (times, values, label, annotations) in zip(axes[:, 0], traces):
         if spec.get("ecg_grid"):
-            ecg_grid(ax, colors)
+            calibrated_ticks(ax)
         ax.plot(times, values, linewidth=.76, color=colors["ink"], zorder=3)
         ax.set_title(label, loc="left", fontsize=style["font"]["title"], pad=4)
         for sample, annotation, kind, dx, dy in annotations:
@@ -76,7 +74,7 @@ def render_panels(spec, style, *, read_csv, series_values, real, text, obj):
         if "ylim" in spec:
             ax.set_ylim(*spec["ylim"])
     if spec.get("ecg_grid"):
-        # Keep every major grid line while labeling only selected time ticks.
+        # Retain the calibrated tick spacing while labeling selected time ticks.
         tick_step = real(spec.get("time_tick_s", 1), "time_tick_s")
         if tick_step <= 0 or not math.isclose(tick_step / .2, round(tick_step / .2)):
             plt.close(fig)
