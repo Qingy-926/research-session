@@ -35,7 +35,31 @@ The [template gallery](../templates/gallery.md) registers 12 templates with prev
 
 A template spec names the template, style, columns or data, and nodes or series. Example specs live in `templates/examples/`. The renderer writes PDF, SVG and PNG plus `figure-spec.json` (style, spec and input hashes, rebuild command) and `figure-check.json` (font size, text bounds and overlap, embedded PDF fonts, effective DPI, grayscale palette). An output directory is never overwritten; `check` re-runs the static checks, and `check --write` refreshes only `figure-check.json`.
 
-`--pptx` adds a `<stem>.pptx` deck for `flow`, `cnn-2d`, `auth-flow` and the kernel layout of `matrix`. Boxes, text and connectors are native PowerPoint objects; auth-flow waveforms and the matrix response use native charts whose data can be edited in PowerPoint, with axes drawn as separate marks or native ticks. `check` then also reports slide size, shape count and editable text, and the PDF/SVG/PNG bytes stay identical to a render without the flag. Other curve templates and the legacy mask layout have no PowerPoint emitter and exit with an error. The deck uses the style's first font; confirm labels and wrapping in PowerPoint at placement size before delivery.
+`--pptx` adds a one-slide `<stem>.pptx` for every template in the gallery, except the fixed `compact` flow and legacy mask `matrix`. Curves, reference lines and point markers use native XY charts; `eer-bars` uses native clustered columns. The threshold sweep writes horizontal and vertical step vertices explicitly. ECG baseline panels retain the same sample times, horizontal scale and plot width. Boxes, connectors, axis labels, legends and annotations remain editable slide objects. The flag does not change the PDF/SVG/PNG output. It requires `python-pptx` and `openpyxl`.
+
+### Cross-format checks and edit limits
+
+The same render records a source baseline in `figure-spec.json`. `check` reads the saved PPTX against that baseline and reports separate data, text, geometry and file-integrity results. It reports the specific mismatch even if the PPTX hash also changed. Rerender older bundles without a parity baseline.
+
+| Check | What it verifies |
+|---|---|
+| `pptx_data` | Exact chart cache values and categories in order, corresponding workbook cells, declared axis limits, and data coordinates of markers and reference lines. EER uses the plotted percent units; the threshold sweep contains repeated vertices to encode the steps. |
+| `pptx_text` | Editable text matches the plotted wording, including axis titles, units, ticks and notes. Text is checked against the selected style's font floor (`journal-classic`: 8 pt). |
+| `pptx_geometry` | Slide size, declared panels, node outlines, chart frames and plot rectangles within 1 pt; plot rectangles stay inside their frames; connectors reference the intended outlines and attachment sites. |
+| `output_integrity` | The saved PDF, SVG, PNG and PPTX match the output hashes from the same render. |
+| `pptx_render_review` | The automated check does not run the Office renderer. Inspect in PowerPoint for clipping, overlaps, font substitution and grayscale legibility. PDF font embedding, SVG text and PNG DPI remain separate checks. |
+
+For delivery, require a fresh `pptx_parity` baseline, passing data, text, geometry and file-integrity checks, and an explicit PowerPoint render review. A legacy baseline warning, a missing check, or a required check that does not pass is not accepted. Each report lists its applicable exceptions in `pptx_exceptions`:
+
+| Exception | Allowed difference and reason |
+|---|---|
+| `font_metrics` | Office and the PDF renderer can wrap or space glyphs differently. Wording, minimum size and readable fit are still required. |
+| `native_chart_paint` | Office paints dashes, markers, hatch and column spacing differently. Series coordinates and declared plot bounds still have to match. |
+| `matrix_window` | Two editable boundary series replace the shaded band. Both edges and the center must match the exported time coordinates. |
+| `plot_labels` | Axes, ticks, legends and annotations are independent slide objects so the export can preserve the source labels and positions. They are not linked to worksheet values. |
+| `auth_trace_labels` | `auth-flow` waveform scales, `mV` and duration are drawn separately from the native chart to retain the source layout. They are not linked to worksheet values. |
+
+**After editing data, render a new bundle for delivery.** Use PowerPoint's embedded workbook for presentation-only edits on a copy. The worksheet and chart cache can update together while PDF/SVG/PNG, manual labels, annotation positions, and derived values such as AUC remain unchanged. Edit the source spec or table, export all four formats into a new directory, and rerun `check`; do not refresh hashes or replace the baseline to bless an edited slide. Keep patient-level traces and their embedded workbooks in the controlled environment.
 
 `compact` is a fixed, print-tuned `flow` layout: it requires exactly two development views, one baseline, one decision, two training arms and two evaluation rows, and it rejects longer labels or other topologies. Use `ieee`, `nature` or `thesis` for general flow specs.
 

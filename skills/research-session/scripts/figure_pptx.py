@@ -10,10 +10,6 @@ from pathlib import Path
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 
-def supported_templates():
-    return ("flow", "cnn-2d", "auth-flow", "matrix")
-
-
 def _rgb(value: str):
     from pptx.dml.color import RGBColor
 
@@ -193,8 +189,9 @@ def _set_plot_area(chart, bounds):
     target.set("val", "inner")
     manual.append(target)
     x, y, width, height = bounds
-    for tag, value in (("c:xMode", "edge"), ("c:yMode", "edge"), ("c:x", x),
-                       ("c:y", y), ("c:w", width), ("c:h", height)):
+    for tag, value in (("c:xMode", "edge"), ("c:yMode", "edge"),
+                       ("c:wMode", "factor"), ("c:hMode", "factor"),
+                       ("c:x", x), ("c:y", y), ("c:w", width), ("c:h", height)):
         node = OxmlElement(tag)
         node.set("val", str(value))
         manual.append(node)
@@ -206,6 +203,8 @@ def _trace_chart(slide, geometry, style, canvas_height):
     from pptx.chart.data import XyChartData
     from pptx.enum.chart import XL_CHART_TYPE, XL_MARKER_STYLE
     from pptx.util import Inches, Pt
+
+    from figure_pptx_workbook import preserve_chart_numbers
 
     left, right, bottom, top = geometry["plot_bounds"]
     data = XyChartData()
@@ -227,6 +226,7 @@ def _trace_chart(slide, geometry, style, canvas_height):
     chart.category_axis.minimum_scale = geometry["x_range"][0]
     chart.category_axis.maximum_scale = geometry["x_range"][1]
     _hide_chart_axes(chart)
+    preserve_chart_numbers(chart)
     return frame
 
 
@@ -254,11 +254,11 @@ def stages_deck(layout, style):
         _anchored_text(slide, 6 / 72, iy(9), layout["note"], font["small"], colors["ink"],
                        horizontal="left", faces=faces)
 
-    for item in layout["stages"]:
+    for index, item in enumerate(layout["stages"], 1):
         x, bottom, box_width, box_height = item["box"]
         _shape(slide, MSO_SHAPE.RECTANGLE,
                (x / 72, iy(bottom + box_height), box_width / 72, box_height / 72),
-               line=colors["ink"], width_pt=style["line"]["node"], name="stage-box")
+               line=colors["ink"], width_pt=style["line"]["node"], name=f"stage-{index}")
         if item["accent"]:
             _line(slide, (x / 72, iy(bottom + box_height)),
                   ((x + box_width) / 72, iy(bottom + box_height)), colors["accent"][0], 1.2)
@@ -333,31 +333,21 @@ def _chart_no_fill(chart):
         FillFormat.from_fill_parent(sp_pr).background()
 
 
-def _chart_text(chart, size, faces):
-    from pptx.util import Pt
-
-    chart.font.size = Pt(size)
-    chart.font.name = faces[0]
-
-
-def _axis_title(axis, text, size, color, faces):
-    _format_text(axis.axis_title.text_frame, text, size, color, faces=faces)
-
-
-def _context_chart(slide, layout, style, faces):
+def _context_chart(slide, layout, style, y_range):
     from pptx.chart.data import XyChartData
-    from pptx.enum.chart import XL_AXIS_CROSSES, XL_CHART_TYPE, XL_MARKER_STYLE, XL_TICK_LABEL_POSITION
+    from pptx.enum.chart import XL_CHART_TYPE, XL_MARKER_STYLE
     from pptx.util import Inches, Pt
 
+    from figure_pptx_workbook import preserve_chart_numbers
+
     context = layout["context"]
-    left, top, width, height = _box_inches(layout, (0.045, 0.17, 0.34, 0.66))
+    container = _box_inches(layout, (0.045, 0.17, 0.34, 0.66))
+    left, top, width, height = container
     data = XyChartData()
     series_data = data.add_series("ECG")
     for x_value, y_value in zip(context["times"], context["values"]):
         series_data.add_data_point(x_value, y_value)
-    low, high = min(context["values"]), max(context["values"])
-    pad = 0.05 * (high - low) or 0.1
-    lower, upper = low - pad, high + pad
+    lower, upper = map(float, y_range)
     start, end, center = context["window"]
     for name, time in (("Window start", start), ("Window end", end), ("Window center", center)):
         marker = data.add_series(name)
@@ -378,33 +368,23 @@ def _context_chart(slide, layout, style, faces):
     chart.category_axis.maximum_scale = context["xlim"][1]
     chart.value_axis.minimum_scale = lower
     chart.value_axis.maximum_scale = upper
-    chart.value_axis.crosses = XL_AXIS_CROSSES.MINIMUM
-    chart.category_axis.crosses = XL_AXIS_CROSSES.MINIMUM
-    chart.value_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
-    chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
-    chart.value_axis.has_major_gridlines = False
-    chart.category_axis.has_major_gridlines = False
-    chart.has_legend = False
-    chart.has_title = False
-    size = style["font"]["small"]
-    _chart_text(chart, size, faces)
-    _axis_title(chart.category_axis, "time (s)", size, colors["ink"], faces)
-    _axis_title(chart.value_axis, "mV", size, colors["ink"], faces)
-    for axis in (chart.category_axis, chart.value_axis):
-        axis.tick_labels.number_format = "0.##"
+    _hide_chart_axes(chart)
     _chart_no_fill(chart)
-    _set_plot_area(chart, (0.27, 0.04, 0.70, 0.67))
+    _set_plot_area(chart, _relative_box(container, _box_inches(layout, context["box"])))
+    preserve_chart_numbers(chart)
     return frame
 
 
-def _response_chart(slide, layout, style, faces):
+def _response_chart(slide, layout, style, limits):
     from pptx.chart.data import CategoryChartData
-    from pptx.enum.chart import XL_CHART_TYPE, XL_TICK_LABEL_POSITION
-    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.enum.chart import XL_CHART_TYPE
     from pptx.util import Inches
 
+    from figure_pptx_workbook import preserve_chart_numbers
+
     response = layout["response"]
-    left, top, width, height = _box_inches(layout, (0.665, 0.17, 0.31, 0.66))
+    container = _box_inches(layout, (0.665, 0.17, 0.31, 0.66))
+    left, top, width, height = container
     data = CategoryChartData()
     labels = list(reversed(response["labels"]))
     values = list(reversed(response["values"]))
@@ -413,29 +393,23 @@ def _response_chart(slide, layout, style, faces):
     frame = slide.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(left), Inches(top),
                                    Inches(width), Inches(height), data)
     chart = frame.chart
-    chart.has_legend = False
-    chart.has_title = False
-    chart.value_axis.has_major_gridlines = False
-    chart.category_axis.has_major_gridlines = False
-    chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
-    tick_skip = OxmlElement("c:tickLblSkip")
-    tick_skip.set("val", "1")
-    chart.category_axis._element.insert_element_before(
-        tick_skip, "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst")
-    size = style["font"]["small"]
-    _chart_text(chart, size, faces)
-    _axis_title(chart.value_axis, f"response ({response['unit']})", size, style["colors"]["ink"], faces)
+    chart.value_axis.minimum_scale, chart.value_axis.maximum_scale = limits
+    _hide_chart_axes(chart)
     _chart_no_fill(chart)
-    _set_plot_area(chart, (0.25, 0.04, 0.70, 0.67))
+    _set_plot_area(chart, _relative_box(container, _box_inches(layout, response["box"])))
+    preserve_chart_numbers(chart)
     plot = chart.plots[0]
     plot.gap_width = 120
     plot.series[0].invert_if_negative = False
+    plot.series[0].format.fill.solid()
+    plot.series[0].format.fill.fore_color.rgb = _rgb(style["colors"]["muted"])
     peak = max(response["values"])
     for index, value in enumerate(values):
         point = plot.series[0].points[index]
+        color = _rgb(style["colors"]["accent"][0] if value == peak else style["colors"]["muted"])
         point.format.fill.solid()
-        point.format.fill.fore_color.rgb = _rgb(
-            style["colors"]["accent"][0] if value == peak else style["colors"]["muted"])
+        point.format.fill.fore_color.rgb = color
+        point.format.line.fill.background()
     return frame
 
 
@@ -445,19 +419,20 @@ def _box_inches(layout, box):
             width * layout["width_in"], height * layout["height_in"])
 
 
-def _heading(slide, layout, x, y, text, size, color, faces):
-    width = max(0.6, 0.062 * len(text) + 0.1)
-    _text_box(slide, (x * layout["width_in"], (1 - y) * layout["height_in"] - 0.18,
-                      width, 0.18), text, size, color, bold=True, align="left",
-              anchor="bottom", faces=faces)
+def _relative_box(outer, inner):
+    x, y, w, h = outer
+    l, t, width, height = inner
+    return ((l - x) / w, (t - y) / h, width / w, height / h)
 
 
-def matrix_deck(layout, style):
+def matrix_deck(layout, style, limits, labels, strokes):
     """Editable kernel-matrix deck: shaped heatmap cells and a native response chart."""
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE
     from pptx.enum.text import MSO_ANCHOR
     from pptx.util import Inches
+
+    from figure_pptx_plot import draw_labels, draw_strokes
 
     faces = _font_faces(style)
     font = style["font"]
@@ -466,15 +441,9 @@ def matrix_deck(layout, style):
     deck.slide_width = Inches(layout["width_in"])
     deck.slide_height = Inches(layout["height_in"])
     slide = deck.slides.add_slide(deck.slide_layouts[6])
+    draw_strokes(slide, strokes)
 
-    for x, y, text in layout["headings"]:
-        _heading(slide, layout, x, y, text, font["size"], colors["ink"], faces)
-
-    _context_chart(slide, layout, style, faces)
-    note_x, note_y, note_text = layout["window_note"]
-    _text_box(slide, (note_x * layout["width_in"], (1 - note_y) * layout["height_in"] - 0.16,
-                      3.2, 0.16), note_text, font["small"], colors["muted"],
-              align="left", anchor="bottom", faces=faces)
+    _context_chart(slide, layout, style, limits[0])
 
     kernel = layout["kernel"]
     kx, ky, kw, kh = _box_inches(layout, kernel["box"])
@@ -491,14 +460,8 @@ def matrix_deck(layout, style):
         frame.vertical_anchor = MSO_ANCHOR.MIDDLE
         _format_text(frame, cell["text"], font["small"],
                      "#ffffff" if shade < 0.45 else colors["ink"], faces=faces)
-    if layout["note"]:
-        note_x, note_y, note_text = layout["note"]
-        _text_box(slide, (note_x * layout["width_in"],
-                          (1 - note_y) * layout["height_in"] - 0.16, 3.2, 0.16),
-                  note_text, font["small"], colors["muted"], align="left",
-                  anchor="bottom", faces=faces)
-
-    _response_chart(slide, layout, style, faces)
+    _response_chart(slide, layout, style, limits[1])
+    draw_labels(slide, labels, style)
     buffer = io.BytesIO()
     deck.save(buffer)
     return buffer.getvalue()

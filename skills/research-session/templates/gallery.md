@@ -52,6 +52,6 @@ python -X utf8 skills/research-session/scripts/figure.py check ecg-stacked-expor
 
 新增九种模板的 `figure-spec.json` 还记录 PDF、SVG、PNG 的 SHA-256；`check` 会报告缺失或变动。出图后结合 `figure-check.json` 目视检查，再核对科学口径。
 
-`--pptx` 目前只对 `flow`、`cnn-2d`、`auth-flow` 和卷积核版式的 `matrix` 生效，在导出目录额外生成同名 PPTX；认证流程的波形与矩阵响应条都是可在 PowerPoint 中改数据的原生图表，矩阵格子是可改文字的独立矩形。其余曲线模板和旧掩膜版式暂无 PPTX 发射器，加该参数会报错退出。
+`--pptx` 为本库 12 个模板生成可编辑 PowerPoint，固定 `compact` 流程图和旧掩膜 `matrix` 版式除外。ECG、ROC、扫描阶梯和 EER 使用原生图表；`check` 对照来源核对数据、文字与几何。图内刻度和注释可能是独立对象，改数后跨格式同步须从源重出。见[一致性口径与例外](../references/scientific-figures.md#cross-format-checks-and-edit-limits)。
 
 图库的合成复现预览可重建到任意新目录，例如 `python -X utf8 skills/research-session/templates/examples/build_gallery_previews.py gallery-repro-export`；`previews/repro/` 是当前保留的合成预览副本。真实预览从 `04-验证` 的真实图件复制，不由该脚本生成。

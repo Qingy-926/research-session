@@ -87,7 +87,6 @@ def test_stage_templates_export_native_charts_and_keep_vector_outputs(tmp_path):
 
 def test_matrix_kernel_exports_heatmap_cells_and_native_response(tmp_path):
     pptx = pytest.importorskip("pptx")
-    from pptx.enum.chart import XL_TICK_LABEL_POSITION
     from pptx.oxml.ns import qn
 
     spec = json.loads((GALLERY / "matrix.json").read_text(encoding="utf-8"))
@@ -106,10 +105,9 @@ def test_matrix_kernel_exports_heatmap_cells_and_native_response(tmp_path):
     trace, response = [shape.chart for shape in shapes if shape.has_chart]
     assert [(series.name, tuple(series.values)) for series in response.series] == [
         ("response", (-0.4, 0.6, -0.1))]
-    assert response.category_axis.tick_label_position == XL_TICK_LABEL_POSITION.LOW
-    assert trace.category_axis.axis_title.text_frame.text == "time (s)"
-    assert trace.value_axis.axis_title.text_frame.text == "mV"
-    assert response.value_axis.axis_title.text_frame.text == "response (a.u.)"
+    assert not response.category_axis.visible
+    labels = {shape.text for shape in shapes if shape.has_text_frame}
+    assert {"time (s)", "mV", "response (a.u.)", "High", "Mid", "Low"} <= labels
     for name, expected in (("Window start", 0.84), ("Window center", 0.88), ("Window end", 0.92)):
         x_values = next(series for series in trace.series if series.name == name)._element.find(qn("c:xVal"))
         assert [float(point.text) for point in x_values.xpath(".//c:pt/c:v")] == pytest.approx([expected, expected])
@@ -120,11 +118,122 @@ def test_matrix_kernel_exports_heatmap_cells_and_native_response(tmp_path):
     assert any(item["name"] == "pptx_structure" for item in report["checks"])
 
 
-def test_pptx_is_rejected_for_templates_without_an_emitter(tmp_path):
-    result = run("render", GALLERY / "ecg-stacked.json", tmp_path / "stacked", "--pptx")
+@pytest.mark.parametrize(("name", "chart_count"), [
+    ("ecg-waveform", 2), ("ecg-stacked", 2), ("ecg-fiducials", 1),
+    ("ecg-baseline", 3), ("roc", 1), ("threshold-sweep", 1),
+    ("eer-series", 1), ("eer-bars", 1),
+])
+def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_count):
+    pptx = pytest.importorskip("pptx")
+    source = EXAMPLES if name in ("ecg-waveform", "roc") else GALLERY
+    output = tmp_path / name
+    result = run("render", source / f"{name}.json", output, "--pptx")
+    assert result.returncode == 0, result.stdout + result.stderr
+    deck = pptx.Presentation(output / f"{name}.pptx")
+    charts = [shape.chart for shape in deck.slides[0].shapes if shape.has_chart]
+    assert len(charts) == chart_count
+    report = {item["name"]: item for item in check(output)["checks"]}
+    assert all(report[role]["status"] == "pass" for role in (
+        "pptx_data", "pptx_text", "pptx_geometry"))
+    if name == "ecg-baseline":
+        assert {chart.category_axis.minimum_scale for chart in charts} == {0}
+        assert len({chart.category_axis.maximum_scale for chart in charts}) == 1
+        assert len({tuple(chart.series[0]._element.xpath(".//c:xVal//c:v/text()"))
+                    for chart in charts}) == 1
+    if name == "ecg-fiducials":
+        from pptx.enum.chart import XL_MARKER_STYLE
+
+        assert {series.marker.style for series in charts[0].series} >= {
+            XL_MARKER_STYLE.CIRCLE, XL_MARKER_STYLE.SQUARE}
+        assert "Circles: marked | Open squares: illustrative estimates" in texts(deck)
+    if name == "threshold-sweep":
+        series = charts[0].series[0]._element
+        x = [float(v) for v in series.xpath(".//c:xVal//c:v/text()")]
+        y = [float(v) for v in series.xpath(".//c:yVal//c:v/text()")]
+        assert len(x) > 3 and all(a == b or c == d for a, b, c, d in zip(x, x[1:], y, y[1:]))
+    if name == "eer-bars":
+        assert [category.label for category in charts[0].plots[0].categories] == [
+            "Subject pool A", "Subject pool B", "Subject pool C"]
+
+
+@pytest.mark.parametrize(("mutation", "diagnostic"), [
+    ("worksheet", "workbook"), ("synced", "differs from source"),
+    ("axis", "axis"), ("box", "chart"), ("label", "text"), ("font", "below 8 pt"),
+])
+def test_check_reports_semantic_drift_in_saved_matrix(tmp_path, mutation, diagnostic):
+    import io
+    from zipfile import ZipFile
+
+    pytest.importorskip("pptx")
+    from lxml import etree
+
+    output = tmp_path / "matrix"
+    result = run("render", GALLERY / "matrix.json", output, "--pptx")
+    assert result.returncode == 0, result.stdout + result.stderr
+    deck_path = output / "matrix.pptx"
+    with ZipFile(deck_path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+
+    def change(part, xpath, *, attribute=None):
+        root = etree.fromstring(part)
+        target = root.xpath(xpath)[0]
+        if attribute:
+            target.set(attribute, str(int(float(target.get(attribute)) + 50000)))
+        else:
+            target.text = "0.123456789"
+        return etree.tostring(root)
+
+    if mutation in ("worksheet", "synced"):
+        workbook = "ppt/embeddings/Microsoft_Excel_Sheet2.xlsx"
+        sheet = "xl/worksheets/sheet1.xml"
+        updated = io.BytesIO()
+        with ZipFile(io.BytesIO(parts[workbook])) as before, ZipFile(updated, "w") as after:
+            for name in before.namelist():
+                part = before.read(name)
+                after.writestr(name, change(part, "//*[local-name()='c'][@r='B2']/*")
+                               if name == sheet else part)
+        parts[workbook] = updated.getvalue()
+        if mutation == "synced":
+            chart = "ppt/charts/chart2.xml"
+            parts[chart] = change(parts[chart], "//*[local-name()='val']//*[local-name()='pt'][@idx='0']/*")
+    elif mutation == "axis":
+        part = "ppt/charts/chart1.xml"
+        parts[part] = change(parts[part], "//*[local-name()='scaling']/*[local-name()='max']",
+                             attribute="val")
+    elif mutation == "font":
+        part = "ppt/slides/slide1.xml"
+        root = etree.fromstring(parts[part])
+        root.xpath("//*[local-name()='defRPr'][@sz='800']")[0].set("sz", "799")
+        parts[part] = etree.tostring(root)
+    else:
+        part = "ppt/slides/slide1.xml"
+        selector = ("//*[local-name()='graphicFrame']/*[local-name()='xfrm']/*[local-name()='off']"
+                    if mutation == "box" else "//*[local-name()='t'][contains(text(), 'Center line')]")
+        parts[part] = change(parts[part], selector, attribute="x" if mutation == "box" else None)
+    with ZipFile(deck_path, "w") as archive:
+        for name, part in parts.items():
+            archive.writestr(name, part)
+    result = run("check", output, "--json")
     assert result.returncode == 2
-    assert "no editable PowerPoint emitter" in result.stderr
-    assert not (tmp_path / "stacked").exists()
+    checks = json.loads(result.stdout)["checks"]
+    assert any(item["name"].startswith("pptx_") and item["status"] == "fail"
+               and diagnostic in item["detail"].lower() for item in checks), checks
+
+
+def test_moving_node_group_changes_cross_format_geometry(tmp_path):
+    pptx = pytest.importorskip("pptx")
+
+    output = tmp_path / "flow"
+    result = run("render", EXAMPLES / "workflow-digits.json", output, "--pptx")
+    assert result.returncode == 0, result.stdout + result.stderr
+    path = output / "workflow.pptx"
+    deck = pptx.Presentation(path)
+    group = next(shape for shape in deck.slides[0].shapes if shape.name == "node-drop")
+    group.left += 127000
+    deck.save(path)
+    report = json.loads(run("check", output, "--json").stdout)
+    geometry = next(item for item in report["checks"] if item["name"] == "pptx_geometry")
+    assert geometry["status"] == "fail" and "outline-drop" in geometry["detail"]
 
 
 def test_compact_flow_rejects_pptx(tmp_path):

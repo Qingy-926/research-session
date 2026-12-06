@@ -1098,6 +1098,7 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
         raise ValueError(f"style {chosen}: not available for template {template}")
     spec = dict(raw_spec)
     spec["_base"] = str(spec_path.parent)
+    parity = None
     with plt.rc_context(_rc(style)):
         if template == "flow":
             fig, meta = _render_flow(spec, style)
@@ -1118,30 +1119,17 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
                 return None
             checks = _figure_checks(fig, style)
             files = _save_figure(fig, style, stem)
+            if pptx:
+                fig.canvas.draw()
+                deck, parity = _render_powerpoint(fig, meta, template, style, spec_path.name)
+                files[f"{stem}.pptx"] = deck
         finally:
             plt.close(fig)
-    if pptx:
-        from figure_pptx import flow_deck, matrix_deck, stages_deck, supported_templates
-
-        if template not in supported_templates():
-            raise ValueError(
-                f"pptx: template {template} has no editable PowerPoint emitter; "
-                f"supported: {', '.join(supported_templates())}")
-        catalog = meta.get("catalog_layout")
-        if catalog and catalog.get("kind") == "stages":
-            files[f"{stem}.pptx"] = stages_deck(catalog, style)
-        elif catalog and catalog.get("kind") == "matrix_kernel":
-            files[f"{stem}.pptx"] = matrix_deck(catalog, style)
-        elif meta.get("flow_layout"):
-            files[f"{stem}.pptx"] = flow_deck(meta["flow_layout"], style)
-        elif template == "matrix":
-            raise ValueError("pptx: matrix requires the kernel layout; omit --pptx for the legacy layout")
-        else:
-            raise ValueError("pptx: this layout is not supported yet; use a general style")
     checks.extend(_file_checks(files, style, meta["width_in"]))
     if pptx:
-        checks.append(_pptx_checks(files[f"{stem}.pptx"], meta["width_in"], meta["height_in"]))
-    output_hashes = {name: sha256(data) for name, data in sorted(files.items())} if template not in STEMS else None
+        checks.extend(_pptx_checks(files[f"{stem}.pptx"], meta["width_in"], meta["height_in"], parity, style))
+    output_hashes = ({name: sha256(data) for name, data in sorted(files.items())}
+                     if pptx or template not in STEMS else None)
     if output_hashes is not None:
         checks.append(_output_integrity(files, output_hashes))
     report = {
@@ -1167,12 +1155,62 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
     }
     if "fonts" in meta:
         report["fonts"] = resolved["fonts"] = meta["fonts"]
+    if parity is not None:
+        resolved["pptx_parity"] = parity
+        report["pptx_exceptions"] = _pptx_exceptions(parity)
     if output_hashes is not None:
         resolved["output_sha256"] = output_hashes
     files["figure-spec.json"] = json_bytes(resolved)
     files["figure-check.json"] = json_bytes(report)
     save_bundle(output_dir, files)
     return report
+
+
+def _render_powerpoint(fig, meta, template, style, source):
+    from figure_pptx import flow_deck, matrix_deck, stages_deck
+    from figure_pptx_parity import legacy_contract
+    from figure_pptx_plot import PLOT_TEMPLATES, axis_strokes, plot_contract, plot_deck, resolved_labels
+
+    if template in PLOT_TEMPLATES:
+        model = plot_contract(fig, template)
+        parity = {"charts": [{key: chart[key] for key in ("box", "xlim", "ylim", "categories")}
+                             | {"series": [{key: row[key] for key in ("name", "x", "y") if key in row}
+                                           for row in chart["series"]]} for chart in model["charts"]],
+                  "texts": [item["text"] for item in model["labels"]],
+                  "exceptions": ["font_metrics", "native_chart_paint", "plot_labels"]}
+        return plot_deck(model, style, meta["width_in"], meta["height_in"], source), parity
+    catalog = meta.get("catalog_layout")
+    if catalog and catalog.get("kind") == "stages":
+        deck = stages_deck(catalog, style)
+    elif catalog and catalog.get("kind") == "matrix_kernel":
+        context, _, response = fig.axes
+        labels, _ = resolved_labels(fig, [context, response])
+        for label in labels:
+            if label["text"] == context.get_xlabel():
+                label["box"][1] -= 1.5 / 72
+        labels.extend(resolved_labels(fig, [])[0])
+        strokes = [stroke for ax in (context, response) for stroke in axis_strokes(fig, ax)]
+        deck = matrix_deck(catalog, style, [context.get_ylim(), response.get_xlim()], labels, strokes)
+        all_labels, _ = resolved_labels(fig)
+        return deck, legacy_contract(fig, template, meta, [item["text"] for item in all_labels])
+    elif meta.get("flow_layout"):
+        deck = flow_deck(meta["flow_layout"], style)
+    elif template == "matrix":
+        raise ValueError("pptx: matrix requires the kernel layout; omit --pptx for the legacy layout")
+    else:
+        raise ValueError("pptx: this layout is not supported yet; use a general style")
+    ticks = {id(label) for ax in fig.axes for axis in (ax.xaxis, ax.yaxis)
+             for tick in (*axis.get_major_ticks(), *axis.get_minor_ticks())
+             for label in (tick.label1, tick.label2)}
+    labels = [obj.get_text() for obj in fig.findobj(Text)
+              if obj.get_visible() and obj.get_text().strip() and id(obj) not in ticks]
+    return deck, legacy_contract(fig, template, meta, labels)
+
+
+def _pptx_exceptions(parity):
+    from figure_pptx_parity import EXCEPTIONS
+
+    return {key: EXCEPTIONS[key] for key in parity["exceptions"]}
 
 
 def _check_renderer_bundle(output_dir: Path):
@@ -1210,10 +1248,11 @@ def _check_renderer_bundle(output_dir: Path):
             "scope": "Export integrity and vector text only. Inspect layout and editor behavior separately."}
 
 
-def _pptx_checks(data: bytes, width_in: float, height_in: float):
-    from io import BytesIO
+def _pptx_checks(data: bytes, width_in: float, height_in: float, parity=None, style=None):
+    from zipfile import BadZipFile
 
     from pptx import Presentation
+    from pptx.exc import PackageNotFoundError
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
     def descendants(shapes):
@@ -1222,7 +1261,10 @@ def _pptx_checks(data: bytes, width_in: float, height_in: float):
             if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
                 yield from descendants(shape.shapes)
 
-    deck = Presentation(BytesIO(data))
+    try:
+        deck = Presentation(io.BytesIO(data))
+    except (BadZipFile, PackageNotFoundError, KeyError, ValueError) as error:
+        return [{"name": "pptx_structure", "status": "fail", "detail": str(error)}]
     problems = []
     if len(deck.slides) != 1:
         problems.append(f"{len(deck.slides)} slides")
@@ -1239,7 +1281,12 @@ def _pptx_checks(data: bytes, width_in: float, height_in: float):
               f"slide {slide_width:.2f} x {slide_height:.2f} in")
     if problems:
         detail += "; " + "; ".join(problems)
-    return {"name": "pptx_structure", "status": "fail" if problems else "pass", "detail": detail}
+    checks = [{"name": "pptx_structure", "status": "fail" if problems else "pass", "detail": detail}]
+    if parity is not None:
+        from figure_pptx_parity import check_parity
+
+        checks.extend(check_parity(deck, parity, style, width_in, height_in))
+    return checks
 
 
 def check_outputs(output_dir: Path):
@@ -1270,10 +1317,15 @@ def check_outputs(output_dir: Path):
     integrity = _output_integrity(files, expected) if expected is not None else None
     if integrity is None or integrity["status"] == "pass":
         checks.extend(_file_checks(files, style, float(resolved["width_in"])))
-        deck = next((data for name, data in files.items() if name.endswith(".pptx")), None)
-        if deck is not None:
-            checks.append(_pptx_checks(deck, float(resolved["width_in"]),
-                                       float(resolved["height_in"])))
+    deck = files.get(f"{resolved['stem']}.pptx") if "stem" in resolved else None
+    parity = resolved.get("pptx_parity")
+    if deck is not None:
+        checks.extend(_pptx_checks(deck, float(resolved["width_in"]), float(resolved["height_in"]), parity, style))
+        if parity is None:
+            checks.append({"name": "pptx_parity", "status": "warn",
+                           "detail": "Legacy bundle has no source baseline; rerender to check parity."})
+    elif parity is not None:
+        checks.append({"name": "pptx_structure", "status": "fail", "detail": "missing declared PPTX"})
     if integrity is not None:
         checks.append(integrity)
     checks.append(_palette_entry(style))
@@ -1281,4 +1333,6 @@ def check_outputs(output_dir: Path):
               "style": resolved["style"], "checks": checks}
     if "fonts" in resolved:
         result.update({key: resolved[key] for key in ("width_in", "height_in", "fonts")})
+    if parity is not None:
+        result["pptx_exceptions"] = _pptx_exceptions(parity)
     return result
