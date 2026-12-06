@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "4da753166c4691f8c08866c9499cb4adcb78e9aeedfb62b2b23f80b16f5e44d7",
+  "current_rules_sha256": "c4f057ef2580f284ccc4d671215041f74ae8c8542698ca03ed6664b6317e45ff",
   "compatible_previous": {
+    "4da753166c4691f8c08866c9499cb4adcb78e9aeedfb62b2b23f80b16f5e44d7": "7.8.0 figure authoring adds template discovery, editable PowerPoint, and cross-format checks. Review criteria, evidence, authorization, original verdicts and dispatch logic are unchanged. Revalidate the original binding and evidence before bounded continuation. This entry grants no pass, resend or execution authority.",
     "37b64e26ad94827aca9ed7f3e8f18f12e58e6ae1f8b05eeeaa9410bfe20a3a71": "7.8.0 candidate adds an opt-in upstream figure and manuscript route. Review criteria, original verdicts, evidence and sending authority keep their prior meaning. Revalidate the original binding and authority before bounded historical preflight and remediation.",
     "0bb45db0610bf5b4585daae2808dc94c28d8ddcfdac36a7b989117bc4e6fb246": "7.7.0 to 7.8.0: authoring and figure routes change and existing review states are indexed in one guide. Revalidate the original binding, verdict, evidence and current authority. This exact pair supports bounded historical preflight and remediation and grants no pass or authority to send.",
     "7bd355952fca141e0b4fc399d4ca85113f6d810eafe799866deac5cafa2761d7": "7.6.0 is the baseline for the in-session progression and manuscript route. Review contracts, original verdicts, scientific gates, approval binding, send guards and cumulative rounds remain unchanged. Revalidate original evidence and live authority before continuing. This entry grants no pass or authority to send.",
@@ -83,6 +84,7 @@
     "ce9dff9e3dc05df390a7a4589408e87053b8fadd9237e48cc9a5be338046bffc": "7.1.0 merges the standalone research-reporting skill into the entry route and adds references/reporting.md (progress, advisor talk, slide walkthrough, audit modes). Review contracts, scientific gates, send locks, receipts, model/effort and round limits are unchanged. Revalidate original evidence before continuation; this compatibility grants no pass, resend or execution authority."
   },
   "verified_actions": {
+    "4da753166c4691f8c08866c9499cb4adcb78e9aeedfb62b2b23f80b16f5e44d7": ["historical_read", "local_preflight", "remediation"],
     "37b64e26ad94827aca9ed7f3e8f18f12e58e6ae1f8b05eeeaa9410bfe20a3a71": ["historical_read", "local_preflight", "remediation"],
     "4cea6fd72162f696770d8f8c6a4d31f6d0732cb473e45cbfc7ae9a4195a04a23": ["historical_read", "local_preflight", "remediation", "version_review", "replace_unknown"],
     "c4f41aa98edd673a8e344e996bccdae36d26509e84ecd777c814d447acda2e81": ["historical_read", "local_preflight", "remediation"],

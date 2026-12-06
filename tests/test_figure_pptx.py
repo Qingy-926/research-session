@@ -119,7 +119,7 @@ def test_matrix_kernel_exports_heatmap_cells_and_native_response(tmp_path):
 
 
 @pytest.mark.parametrize(("name", "chart_count"), [
-    ("ecg-waveform", 2), ("ecg-stacked", 2), ("ecg-fiducials", 1),
+    ("ecg-waveform", 4), ("ecg-stacked", 2), ("ecg-fiducials", 1),
     ("ecg-baseline", 3), ("roc", 1), ("threshold-sweep", 1),
     ("eer-series", 1), ("eer-bars", 1),
 ])
@@ -135,6 +135,9 @@ def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_
     report = {item["name"]: item for item in check(output)["checks"]}
     assert all(report[role]["status"] == "pass" for role in (
         "pptx_data", "pptx_text", "pptx_geometry"))
+    assert all((run.font.size or paragraph.font.size).pt >= 8
+               for shape in all_shapes(deck.slides[0].shapes) if shape.has_text_frame
+               for paragraph in shape.text_frame.paragraphs for run in paragraph.runs)
     assert report["grayscale_grid_text"]["status"] == "pass"
     grids = [shape for shape in deck.slides[0].shapes if shape.name == "plot-grid"]
     if name.startswith("ecg-"):
@@ -142,6 +145,25 @@ def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_
     else:
         assert grids and all(shape.begin_y == shape.end_y for shape in grids)
         assert all(shape._element.spPr.get("bwMode") == "ltGray" for shape in grids)
+    if name == "ecg-waveform":
+        import csv
+
+        with (EXAMPLES / "ecg-signal.csv").open(encoding="utf-8", newline="") as source_csv:
+            rows = list(csv.DictReader(source_csv))
+        times = [float(row["time_s"]) for row in rows]
+        values = [float(row["amplitude_mV"]) for row in rows]
+        peaks = [index for index, row in enumerate(rows) if row["r_peak"] == "1"][:3]
+        frames = [shape for shape in deck.slides[0].shapes if shape.has_chart][1:]
+        assert all(a.left + a.width <= b.left for a, b in zip(frames, frames[1:]))
+        assert len({(chart.value_axis.minimum_scale, chart.value_axis.maximum_scale)
+                    for chart in charts[1:]}) == 1
+        for index, (chart, peak) in enumerate(zip(charts[1:], peaks, strict=True), 1):
+            assert (chart.category_axis.minimum_scale, chart.category_axis.maximum_scale) == (-0.25, 0.45)
+            assert [series.name for series in chart.series] == ["Alignment at R peak", f"Beat {index}"]
+            trace = chart.series[1]
+            assert tuple(trace.values) == tuple(values[peak - 25:peak + 46])
+            assert [float(value) for value in trace._element.xpath(".//c:xVal//c:v/text()")] == [
+                time - times[peak] for time in times[peak - 25:peak + 46]]
     if name == "ecg-baseline":
         assert {chart.category_axis.minimum_scale for chart in charts} == {0}
         assert len({chart.category_axis.maximum_scale for chart in charts}) == 1

@@ -684,21 +684,18 @@ def _render_ecg(spec, style):
     mode = spec.get("mode", "both")
     _choice(mode, ("both", "raw", "aligned"), "mode")
     width = _real(spec.get("width_in", style["canvas"]["width_in"]), "width_in")
-    height = _real(spec.get("height_in", 1.9 if mode != "both" else 3.1), "height_in")
+    columns = min(len(windows), 3 if width >= 6 else 2 if width >= 4.5 else 1)
+    rows = (len(windows) + columns - 1) // columns if mode != "raw" else 0
+    height = _real(spec.get("height_in", (3.1 if mode == "both" else 1.9)
+                            + 1.2 * max(0, rows - 1)), "height_in")
     compact = _compact_plot(style, "ecg-waveform")
     heading = {"fontfamily": style["_panel_font"]} if compact else {}
     colors = style["colors"]
     fig = plt.figure(figsize=(width, height), layout="constrained")
-    if mode == "both":
-        grid = fig.add_gridspec(2, 1, height_ratios=(1.0, 1.15), hspace=0.10)
-        raw_ax = fig.add_subplot(grid[0])
-        beat_ax = fig.add_subplot(grid[1])
-    elif mode == "raw":
-        raw_ax = fig.add_subplot(1, 1, 1)
-        beat_ax = None
-    else:
-        raw_ax = None
-        beat_ax = fig.add_subplot(1, 1, 1)
+    raw_rows = int(mode != "aligned")
+    grid = fig.add_gridspec(raw_rows + rows, columns, hspace=0.10,
+                            height_ratios=[1.0] * raw_rows + [1.15] * rows)
+    raw_ax = fig.add_subplot(grid[0, :]) if raw_rows else None
     labels = spec.get("labels", {})
     accent = colors["accent"]
     if raw_ax is not None:
@@ -715,27 +712,33 @@ def _render_ecg(spec, style):
                          fontsize=style["font"]["title"], color=colors["ink"], **heading)
         raw_legend = ({"loc": "lower right", "bbox_to_anchor": (1, 1), "borderaxespad": 0}
                       if compact and width >= 5 else {"loc": "upper left"})
-        raw_ax.legend(frameon=False, fontsize=style["font"]["small"], **raw_legend)
-    if beat_ax is not None:
-        beat_colors = [accent[0], colors["ink"], colors["muted"]] if compact else accent
-        beat_styles = ["-", "--", ":", "-."] if compact else style["linestyles"]
+        raw_ax.legend(frameon=False, fontsize=max(8, style["font"]["small"]), **raw_legend)
+    if rows:
+        from matplotlib.ticker import MaxNLocator
+
+        first = None
         for index, (_, values, relative) in enumerate(windows):
-            beat_ax.plot(relative, values, color=beat_colors[index % len(beat_colors)],
-                         linewidth=defaults["line_width"],
-                         linestyle=beat_styles[index % len(beat_styles)],
+            row, column = divmod(index, columns)
+            beat_ax = fig.add_subplot(grid[raw_rows + row, column], sharex=first, sharey=first)
+            if first is None:
+                first = beat_ax
+                beat_ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+            beat_ax.plot(relative, values, color=colors["ink"], linewidth=defaults["line_width"],
                          label=f"Beat {index + 1}")
-        beat_ax.axvline(0, color=style["colors"]["muted"], linewidth=style["line"]["axis"], zorder=1)
-        beat_ax.set_xlabel("Time from R peak (s)")
-        beat_ax.set_ylabel(labels.get("y", f"Amplitude ({unit})"))
-        beat_ax.set_xlim(-before, after)
-        beat_ax.set_title("(b) R-peak-aligned beats", loc="left", fontweight="bold",
-                          fontsize=style["font"]["title"], color=colors["ink"], **heading)
-        beat_legend = ({"loc": "lower right", "bbox_to_anchor": (1, 1), "borderaxespad": 0}
-                       if compact and width >= 5 and len(windows) <= 3 else {"loc": "best"})
-        beat_ax.legend(frameon=False, fontsize=style["font"]["small"], **beat_legend,
-                       ncol=min(3, len(windows)))
+            beat_ax.axvline(0, color=colors["muted"], linestyle="--", linewidth=style["line"]["axis"],
+                            zorder=1, label="Alignment at R peak")
+            if column == 0:
+                beat_ax.set_ylabel(labels.get("y", f"Amplitude ({unit})"))
+            else:
+                beat_ax.tick_params(axis="y", labelleft=False)
+            beat_ax.set_title(f"Beat {index + 1}", loc="left", fontweight="bold",
+                              fontsize=style["font"]["title"], color=colors["ink"], **heading)
+        first.set_xlim(-before, after)
+        fig.supxlabel("Time from R peak (s)", fontsize=style["font"]["size"], color=colors["ink"])
     if compact:
         _compact_data_axes(fig, style)
+    for ax in fig.axes:
+        ax.tick_params(labelsize=max(8, style["font"]["small"]))
     if spec.get("title"):
         title_position = {"x": 0.02, "ha": "left", "fontweight": "bold"} if compact else {}
         fig.suptitle(spec["title"], fontsize=style["font"]["title"], color=colors["ink"],
@@ -812,11 +815,13 @@ def _render_roc(spec, style, *, threshold=False):
     ax.set_ylabel(labels.get("y", "True positive rate"))
     if spec.get("equal_aspect", defaults["equal_aspect"]):
         ax.set_aspect("equal")
-    ax.grid(axis="y", color=style["colors"]["grid"], linewidth=style["line"]["grid"])
+    ax.grid(axis="y", color="#eeeae9" if compact else style["colors"]["grid"],
+            linewidth=style["line"]["grid"])
     ax.set_axisbelow(True)
     if compact:
         _compact_data_axes(fig, style)
-    fig.legend(loc="outside lower center", frameon=False, fontsize=style["font"]["small"])
+    ax.tick_params(labelsize=max(8, style["font"]["small"]))
+    fig.legend(loc="outside lower center", frameon=False, fontsize=max(8, style["font"]["small"]))
     if spec.get("title"):
         ax.set_title(spec["title"], loc="left", fontweight="bold",
                      fontsize=style["font"]["title"], color=style["colors"]["ink"], **heading)

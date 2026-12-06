@@ -88,7 +88,7 @@ def test_compact_workflow_exports_print_geometry_and_preserves_fixture(tmp_path)
 
 @pytest.mark.parametrize("name, size, title, labels, inputs", [
     ("ecg-waveform", (7.16, 3.1), "Calibrated ECG and R-peak-aligned beats",
-     ("Time (s)", "Amplitude (mV)", "Time from R peak (s)", "R peak", "Beat 3"),
+     ("Time (s)", "Amplitude (mV)", "Time from R peak (s)", "R peak"),
      ("ecg-signal.csv",)),
     ("roc", (3.45, 3.05), "Open-set verification ROC",
      ("False positive rate", "True positive rate", "Chance", "operating point"),
@@ -114,6 +114,8 @@ def test_compact_plot_exports_at_print_size(tmp_path, name, size, title, labels,
     assert meta["fonts"]["panel"] in texts[title]
     assert all(meta["fonts"]["body"] in texts[label] for label in labels)
     assert not svg.findall(".//s:image", ns)
+    if name == "ecg-waveform":
+        assert all(meta["fonts"]["panel"] in texts[f"Beat {i}"] for i in (1, 2, 3))
     if name == "roc":
         assert "Proposed (AUC 0.763)" in texts
         assert "Baseline (AUC 0.643)" in texts
