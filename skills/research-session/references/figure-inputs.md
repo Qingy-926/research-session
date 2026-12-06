@@ -40,4 +40,6 @@ Run `python research_diagram.py diagram.json bundle` with optional Matplotlib an
 }
 ```
 
-Boxes are `[left, top, width, height]` in inches. Roles are `input`, `process`, `decision` or `output`. Use `status: "uncertain"` on unreadable reference nodes. Edges attach on `top`, `left`, `bottom` or `right`. Keep layers aligned and route connectors in open space. Use explicit line breaks in longer node labels. Check the layout visually after export and move a node in an editable PowerPoint copy to verify its connector stays attached. Rebuild the SVG/PDF from the edited JSON when the layout changes, or re-export the edited slide in the native editor.
+Boxes are `[left, top, width, height]` in inches at final placement size. Roles are `input`, `process`, `decision` or `output`. Use `status: "uncertain"` on unreadable nodes. Give each edge a `source` locator when reconstructing a method. Use optional `panels` entries with `id`, `label` and `box` to group stages or panels, and a top-level `caption` for the export record and slide notes.
+
+Connect on `top`, `left`, `bottom` or `right`. Use `route: "elbow"` between facing sides across an open gap for offset nodes. Leave room for branch labels and arrange paths away from unrelated nodes. Move a node in a PowerPoint copy, save and reopen, and inspect attachment and route. Keep SVG with live text as the vector editing source and use PDF as a print export. Rebuild both from the modified JSON when the layout changes.

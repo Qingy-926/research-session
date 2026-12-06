@@ -55,7 +55,7 @@ description: Use when starting or resuming a research project, reading papers, d
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
-| 科研绘图 | [科研图制作](references/scientific-figures.md)：交编辑源、数据与经检查的导出件 |
+| 科研绘图 | [科研图制作](references/scientific-figures.md)：先用 `figure.py list` 选样式与模板，再交编辑源、数据与经检查的导出件 |
 | 论文润色、完整稿件或正式定稿 | [稿件写作](references/manuscript-writing.md)；局部编辑独立完成，正式定稿走点3 |
 | 进展汇报、导师/组会讲稿、PPT 逐页讲解 | [汇报](references/reporting.md)：选进展/快报/教学/审计/全景模式，省略操作流水，不自动转文件制作 |
 | 落笔前核对引用与数字绑定、审稿回复防编造 | `claim_citation_guard.py` 离线守卫：`--sources` 核 `[[cite:ID]]`、`--evidence` 核 `[[result:ID]]`、`--require-search-note` 核无检索降级；exit 0 通过、2 拒绝，只做机械核对 |

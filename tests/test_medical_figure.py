@@ -90,6 +90,41 @@ def test_restricted_point_geometry_cannot_be_shared(tmp_path, agreement):
     assert not output.exists()
 
 
+def test_unified_check_verifies_medical_bundle_hashes(tmp_path, agreement):
+    pytest.importorskip("matplotlib")
+    result, output = run(tmp_path, agreement)
+    assert result.returncode == 0, result.stderr
+    command = [sys.executable, str(SCRIPT.with_name("figure.py")), "check", str(output), "--json"]
+    checked = subprocess.run(command, capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
+    assert json.loads(checked.stdout)["renderer"] == "medical_figure"
+    (output / "figure.svg").write_bytes((output / "figure.svg").read_bytes() + b"\n")
+    checked = subprocess.run(command, capture_output=True, text=True)
+    assert checked.returncode == 2
+    assert "changed figure.svg" in checked.stdout
+
+
+def test_unified_medical_preview_is_local_and_keeps_export_guards(tmp_path, agreement):
+    pytest.importorskip("matplotlib")
+    spec = tmp_path / "agreement.json"
+    spec.write_text(json.dumps(agreement), encoding="utf-8")
+    command = [sys.executable, str(SCRIPT.with_name("figure.py"))]
+    preview = tmp_path / "preview"
+    run = subprocess.run([*command, "preview", str(spec), str(preview)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert {path.name for path in preview.iterdir()} == {"preview.png"}
+    assert (preview / "preview.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    output = tmp_path / "bundle"
+    for flag in ("--share", "--include-tables"):
+        run = subprocess.run([*command, "render", str(spec), str(output), flag], capture_output=True, text=True)
+        assert run.returncode == 2
+        assert "restricted" in run.stderr
+        assert not output.exists()
+    run = subprocess.run([*command, "render", str(spec), str(output)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert {path.name for path in output.iterdir()} == {"figure.pdf", "figure.svg", "sources.json"}
+
+
 def test_explicit_approved_table_is_opt_in(tmp_path, agreement):
     pytest.importorskip("matplotlib")
     agreement["panels"][0]["source"].update(classification="deidentified", approval="share-001")

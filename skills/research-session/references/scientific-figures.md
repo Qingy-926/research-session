@@ -1,5 +1,48 @@
 # Scientific figure production
 
+## Choose a style and template
+
+Start with the shared entry instead of copying font sizes, colors or coordinates into a new script.
+
+```bash
+python figure.py list styles
+python figure.py list templates
+python figure.py preview workflow.json preview-v1 --style nature
+python figure.py render workflow-r2.json export-v2 --style nature
+python figure.py render workflow-r2.json export-v2 --style nature --pptx
+python figure.py check export-v2
+```
+
+Start from the user's one-sentence brief and available sources. Recommend a format and final size: an existing template for a matching graphic, the medical panel contract for analyzed medical data, or a custom diagram layout for native PowerPoint editing. Draft the structured spec for the user. Show the local `preview.png`, take feedback in plain language, update the spec, and preview in a new directory. Use that same revised spec for export. Do not ask the user to edit JSON for routine layout or label changes. Keep the spec and permitted sources with the handoff; do not copy restricted inputs into a shared folder.
+
+| Style | Intended placement |
+|---|---|
+| `ieee` | IEEE Transactions double column, 7.16 in |
+| `nature` | Nature single or double column, 7.09 in, 5–7 pt text |
+| `thesis` | Thesis body, 6.3 in, Times/SimSun, wider text boxes |
+| `slides` | Group-meeting slides, 10 in, larger type |
+| `compact` | Four-stage paired workflow, ECG waveform and ROC; Georgia headings and Arial body |
+| `journal-classic` | Times-family ECG, metrics and diagram templates, 8 pt minimum, 600 dpi PNG |
+
+| Template | Use |
+|---|---|
+| `flow` | Staged workflow, architecture, decisions, image grids, orthogonal arrows |
+| `ecg-waveform` / `ecg-stacked` / `ecg-fiducials` / `ecg-baseline` | ECG traces, stacked records, P/QRS/T marks, baseline panels |
+| `roc` / `threshold-sweep` / `eer-series` / `eer-bars` | ROC or open-set tradeoff, threshold sweeps, EER series/bars |
+| `matrix` / `auth-flow` / `cnn-2d` | Kernel or mask heatmap, authentication flow, CNN schematic |
+
+The [template gallery](../templates/gallery.md) registers 12 templates with previews and runnable examples.
+
+A template spec names the template, style, columns or data, and nodes or series. Example specs live in `templates/examples/`. The renderer writes PDF, SVG and PNG plus `figure-spec.json` (style, spec and input hashes, rebuild command) and `figure-check.json` (font size, text bounds and overlap, embedded PDF fonts, effective DPI, grayscale palette). An output directory is never overwritten; `check` re-runs the static checks, and `check --write` refreshes only `figure-check.json`.
+
+`--pptx` adds a `<stem>.pptx` deck for `flow`, `cnn-2d`, `auth-flow` and the kernel layout of `matrix`. Boxes, text and connectors are native PowerPoint objects; auth-flow waveforms and the matrix response use native charts whose data can be edited in PowerPoint, with axes drawn as separate marks or native ticks. `check` then also reports slide size, shape count and editable text, and the PDF/SVG/PNG bytes stay identical to a render without the flag. Other curve templates and the legacy mask layout have no PowerPoint emitter and exit with an error. The deck uses the style's first font; confirm labels and wrapping in PowerPoint at placement size before delivery.
+
+`compact` is a fixed, print-tuned `flow` layout: it requires exactly two development views, one baseline, one decision, two training arms and two evaluation rows, and it rejects longer labels or other topologies. Use `ieee`, `nature` or `thesis` for general flow specs.
+
+`preview` and `render` accept the existing specs: `template` selects the template renderer; native diagram layouts declare `nodes` and `edges`; medical specs declare `panels`. `--style` applies only to templates. `preview` writes one PNG at 144 dpi, without a delivery bundle. A diagram preview is the vector layout, not a screenshot of PowerPoint. A medical preview remains controlled, even if it does not contain a source table. `--share` and `--include-tables` are medical `render` options and still require approval.
+
+Native diagrams export PowerPoint shapes, text and attached connectors alongside PDF/SVG. Medical figures and templates retain editable SVG text, and templates with a PowerPoint emitter also support `--pptx`. The older `research_diagram.py` and `medical_figure.py` commands remain valid. Run `python figure.py check <bundle>` after export. For a medical or editable diagram bundle it checks the declared output hashes, SVG text and PDF font programs. Inspect layout at placement size and test edits in PowerPoint on a separate copy.
+
 ## Choose the input path
 
 - **Project methods or code.** Extract stages, branches, and relationships with source locations. Draw a panel layout around the idea the figure must explain. Use [editable diagrams](figure-inputs.md#editable-diagrams) for a PowerPoint source and vector exports.
@@ -44,10 +87,10 @@ The [Nature Research Figure Guide](https://research-figure-guide.nature.com/figu
 | ROC, PR, DET and threshold panels | Obtain curves from the analysis library. Plot the supplied coordinates and operating points. State averaging and threshold rules and prevalence for PR. Retain the threshold-source reference. |
 | Confusion, heatmap, attention and embeddings | Identify axes, denominator and shared color limits with a colorbar. For paired predictions, verify identical observation IDs and labels across arms, then independently compare cell counts and class-wise differences. D3 is optional for complex SVG panels built from explicit scales and data joins. Keep transform and random state for embeddings. Use equal scales for comparable embeddings only when their coordinates support the comparison. State what an attribution map measures. |
 | ECG, IMU, waveforms and spectrograms | Plot from calibrated signals or labeled simulation. Show time/frequency and amplitude units, lead or channel, preprocessing and segmentation boundaries. Use synchronized small multiples, fixed scales and a zoom inset where needed. |
-| Workflow, architecture, acquisition and decisions | Use an editable SVG or vector diagram. Build from the method or implementation. Use a stage grid, explicit tensor dimensions or signal samples, orthogonal routes, labeled branches and a consistent reading direction. Keep a diagram source that can rebuild the export. |
+| Workflow, architecture, acquisition and decisions | Group the method into named stages. Separate signals, feature paths and decisions with aligned nodes, orthogonal routes and labeled branches. Attach source locators to nodes and edges. Export the [editable diagram](figure-inputs.md#editable-diagrams) and inspect it at placement width. |
 | Microscopy, photographs and imaging montages | Start with original acquisition files, orientation and calibration. Match intensity scaling where compared, mark ROI and insets, include a real scale bar and retain acquisition/crop provenance. |
 | Geometries, skeletons and surfaces | Use coordinates, a reconstruction or a declared simulation. Record coordinate frame, equal aspect when meaningful, viewpoint and color quantity. Use multipanel projections if occlusion hides the evidence. |
-| Conceptual illustration | Draw a vector schematic first. If a conceptual asset needs image generation, use the host's configured `image-route` when available. Retain the output, prompt, source inputs, and observable route/model information. Label it as illustrative where needed. Overlay scientific labels and edges in editable vectors. Empirical imagery, curves, traces, measurements and statistical marks come from their real sources. |
+| Mechanism, concept map and graphical abstract | Map observed and hypothesized relationships separately and label arrows by meaning. For an abstract, arrange input, method and supported result in that order. In a diagram-plus-data figure, distinguish schematics from observed marks under one caption. Use the configured `image-route` for illustration if needed and retain its prompt and route evidence. Keep scientific labels and relationships in editable vectors. |
 
 ## Deliver and inspect
 
