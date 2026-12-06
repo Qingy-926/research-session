@@ -1,0 +1,38 @@
+{
+  "name": "slides",
+  "label": "组会 PPT（16:9 画面）",
+  "canvas": {"width_in": 10.0, "height_in": 4.2},
+  "font": {
+    "family": "sans-serif",
+    "stack": ["Arial", "Microsoft YaHei", "DejaVu Sans"],
+    "size": 12.0,
+    "small": 10.5,
+    "title": 15.0,
+    "panel": 13.0,
+    "min": 8.0
+  },
+  "line": {"axis": 1.1, "node": 1.2, "arrow": 1.3, "grid": 0.8, "panel": 1.4},
+  "arrow": {"scale": 12.0},
+  "spines": {"top": false, "right": false},
+  "dpi": 300,
+  "formats": ["png", "pdf", "svg"],
+  "colors": {
+    "ink": "#111827",
+    "muted": "#374151",
+    "panel": "#f3f4f6",
+    "panel_rule": "#111827",
+    "grid": "#e5e7eb",
+    "note": "#1f2937",
+    "edge": "#374151",
+    "accent": ["#0b6e99", "#c2410c", "#4b5563", "#2f6f3e", "#7c3aed"]
+  },
+  "roles": {
+    "input": {"fill": "#e0f2fe", "stroke": "#0b6e99"},
+    "process": {"fill": "#eef2ff", "stroke": "#4338ca"},
+    "decision": {"fill": "#ffedd5", "stroke": "#c2410c"},
+    "output": {"fill": "#dcfce7", "stroke": "#2f6f3e"}
+  },
+  "markers": ["o", "s", "D", "^", "v"],
+  "linestyles": ["-", "--", ":", "-."],
+  "grayscale_min_delta": 0.12
+}

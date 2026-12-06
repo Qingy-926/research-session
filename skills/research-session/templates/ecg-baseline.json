@@ -1,0 +1,6 @@
+{
+  "name": "ecg-baseline",
+  "label": "ECG 去基线三面板",
+  "description": "Plot three supplied traces on identical time samples; do not estimate or subtract a baseline.",
+  "defaults": {"mode": "stages", "unit": "mV", "ecg_grid": true}
+}

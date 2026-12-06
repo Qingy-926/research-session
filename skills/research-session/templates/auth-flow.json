@@ -1,0 +1,6 @@
+{
+  "name": "auth-flow",
+  "label": "带波形的认证流程",
+  "description": "Draw an ordered authentication flow with text, normalized waveforms, or synchronized waveforms on a shared mV axis.",
+  "defaults": {"height_in": 0.95}
+}

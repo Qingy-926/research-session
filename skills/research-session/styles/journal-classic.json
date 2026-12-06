@@ -1,0 +1,21 @@
+{
+  "name": "journal-classic",
+  "label": "Classic journal figures (Times-family text)",
+  "templates": ["ecg-waveform", "roc", "ecg-stacked", "ecg-fiducials", "ecg-baseline",
+                "threshold-sweep", "eer-series", "eer-bars", "matrix", "auth-flow", "cnn-2d"],
+  "canvas": {"width_in": 7.16, "height_in": 3.1},
+  "font": {"family": "serif", "stack": ["Times New Roman", "Liberation Serif", "DejaVu Serif"],
+           "size": 9, "small": 8, "title": 9, "panel": 9, "min": 8},
+  "line": {"axis": 0.65, "node": 0.65, "arrow": 0.65, "grid": 0.33, "panel": 0.65},
+  "spines": {"top": false, "right": false},
+  "dpi": 600,
+  "formats": ["pdf", "svg", "png"],
+  "colors": {"ink": "#202322", "muted": "#494b49", "panel": "#ffffff", "panel_rule": "#202322",
+             "grid": "#dcc3c3", "grid_minor": "#efdfdf", "chart_grid": "#dedbd9",
+             "note": "#494b49", "edge": "#202322",
+             "accent": ["#853d3c", "#202322"]},
+  "roles": {},
+  "markers": ["o", "s", "^", "D"],
+  "linestyles": ["-", "--", ":", "-."],
+  "grayscale_min_delta": 0.10
+}

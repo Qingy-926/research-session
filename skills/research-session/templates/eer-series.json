@@ -1,0 +1,6 @@
+{
+  "name": "eer-series",
+  "label": "EER 折线",
+  "description": "Plot supplied equal error rates against ordered numeric x values without aggregation.",
+  "defaults": {"width_in": 4.25, "height_in": 2.6}
+}

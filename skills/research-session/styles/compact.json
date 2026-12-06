@@ -1,0 +1,48 @@
+{
+  "name": "compact",
+  "label": "Compact research figures (Georgia headings)",
+  "templates": ["flow", "ecg-waveform", "roc"],
+  "canvas": {"width_in": 7.16, "height_in": 1.909333333333333},
+  "font": {
+    "family": "sans-serif",
+    "stack": ["Arial", "Liberation Sans", "DejaVu Sans"],
+    "panel_stack": ["Georgia", "Liberation Serif", "DejaVu Serif"],
+    "size": 8.81,
+    "small": 7.52,
+    "title": 9.24,
+    "panel": 9.24,
+    "note": 6.87,
+    "min": 6.5
+  },
+  "line": {"axis": 0.65, "node": 0.62, "arrow": 0.64, "grid": 0.34, "panel": 0.67,
+           "rule": 0.52, "decision": 0.75},
+  "arrow": {"scale": 8.0},
+  "spines": {"top": false, "right": false},
+  "dpi": 600,
+  "formats": ["pdf", "svg", "png"],
+  "colors": {
+    "ink": "#191c1b",
+    "muted": "#424946",
+    "panel": "#ffffff",
+    "panel_rule": "#191c1b",
+    "grid": "#313633",
+    "note": "#424946",
+    "edge": "#191c1b",
+    "rule": "#878f8a",
+    "accent": ["#843e30"]
+  },
+  "roles": {
+    "input": {"fill": "#ffffff", "stroke": "#191c1b"},
+    "process": {"fill": "#ffffff", "stroke": "#191c1b"},
+    "decision": {"fill": "#ffffff", "stroke": "#843e30"},
+    "output": {"fill": "#ffffff", "stroke": "#191c1b"}
+  },
+  "markers": ["o", "s"],
+  "linestyles": ["-", "--"],
+  "grayscale_min_delta": 0.10,
+  "template_defaults": {
+    "flow": {"layout": "compact"},
+    "ecg-waveform": {"layout": "compact"},
+    "roc": {"layout": "compact"}
+  }
+}

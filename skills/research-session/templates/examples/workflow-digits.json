@@ -1,0 +1,115 @@
+{
+  "template": "flow",
+  "style": "ieee",
+  "height_in": 2.92,
+  "columns": [
+    {"title": "Development views", "weight": 22},
+    {"title": "Baseline and trigger", "weight": 22},
+    {"title": "Matched training arms", "weight": 24},
+    {"title": "Evaluation", "weight": 23}
+  ],
+  "nodes": [
+    {
+      "id": "views",
+      "type": "image-grid",
+      "column": 0,
+      "row": 0,
+      "items": [
+        {
+          "label": "Original",
+          "values": [
+            [0, 0, 5, 13, 9, 1, 0, 0],
+            [0, 0, 13, 15, 10, 15, 5, 0],
+            [0, 3, 15, 2, 0, 11, 8, 0],
+            [0, 4, 12, 0, 0, 8, 8, 0],
+            [0, 5, 8, 0, 0, 9, 8, 0],
+            [0, 4, 11, 0, 1, 12, 7, 0],
+            [0, 2, 14, 5, 10, 12, 0, 0],
+            [0, 0, 6, 13, 10, 0, 0, 0]
+          ]
+        },
+        {
+          "label": "Right shift",
+          "values": [
+            [0, 0, 0, 5, 13, 9, 1, 0],
+            [0, 0, 0, 13, 15, 10, 15, 5],
+            [0, 0, 3, 15, 2, 0, 11, 8],
+            [0, 0, 4, 12, 0, 0, 8, 8],
+            [0, 0, 5, 8, 0, 0, 9, 8],
+            [0, 0, 4, 11, 0, 1, 12, 7],
+            [0, 0, 2, 14, 5, 10, 12, 0],
+            [0, 0, 0, 6, 13, 10, 0, 0]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "baseline",
+      "type": "box",
+      "column": 1,
+      "row": 0,
+      "role": "process",
+      "text": "Logistic regression\nOriginal training data"
+    },
+    {
+      "id": "drop",
+      "type": "diamond",
+      "column": 1,
+      "row": 1,
+      "role": "decision",
+      "text": "Drop >= 15 pp?"
+    },
+    {
+      "id": "arm-a",
+      "type": "box",
+      "column": 2,
+      "row": 0,
+      "role": "process",
+      "icon": "database",
+      "accent": 0,
+      "text": "Repeat originals\n1,347 + 1,347"
+    },
+    {
+      "id": "arm-b",
+      "type": "box",
+      "column": 2,
+      "row": 1,
+      "role": "process",
+      "icon": "database",
+      "accent": 1,
+      "text": "Add shifted copies\n1,347 + 1,347"
+    },
+    {
+      "id": "eval-a",
+      "type": "box",
+      "column": 3,
+      "row": 0,
+      "role": "output",
+      "icon": "check",
+      "text": "Original view\nClean accuracy"
+    },
+    {
+      "id": "eval-b",
+      "type": "box",
+      "column": 3,
+      "row": 1,
+      "role": "output",
+      "icon": "heartbeat",
+      "text": "Shifted view\nRobustness accuracy"
+    }
+  ],
+  "edges": [
+    {"from": "views", "to": "baseline"},
+    {"from": "baseline", "to": "drop"},
+    {"from": "drop", "to": "arm-a", "from_side": "right", "to_side": "left", "label": "No"},
+    {"from": "drop", "to": "arm-b", "from_side": "right", "to_side": "left", "label": "Yes"},
+    {"from": "arm-a", "to": "eval-a"},
+    {"from": "arm-b", "to": "eval-b"}
+  ],
+  "notes": [
+    {"column": 0, "text": "Same 450 image indices\nin both views"},
+    {"column": 1, "text": "Observed drop: 51.56 pp"},
+    {"column": 2, "text": "Same model and settings"},
+    {"column": 3, "text": "Both arms on both views"}
+  ]
+}

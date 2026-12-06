@@ -1,0 +1,38 @@
+{
+  "name": "ieee",
+  "label": "IEEE Transactions（双栏）",
+  "canvas": {"width_in": 7.16, "height_in": 2.92},
+  "font": {
+    "family": "sans-serif",
+    "stack": ["Arial", "Liberation Sans", "DejaVu Sans"],
+    "size": 8.0,
+    "small": 7.0,
+    "title": 9.0,
+    "panel": 8.0,
+    "min": 5.0
+  },
+  "line": {"axis": 0.65, "node": 0.8, "arrow": 0.85, "grid": 0.5, "panel": 1.0},
+  "arrow": {"scale": 8.0},
+  "spines": {"top": false, "right": false},
+  "dpi": 600,
+  "formats": ["pdf", "svg", "png"],
+  "colors": {
+    "ink": "#1e282c",
+    "muted": "#4d5e66",
+    "panel": "#f2f5f6",
+    "panel_rule": "#344a53",
+    "grid": "#e1e4e6",
+    "note": "#344a53",
+    "edge": "#4d5e66",
+    "accent": ["#007494", "#ac491f", "#667177", "#416443", "#915624"]
+  },
+  "roles": {
+    "input": {"fill": "#e8f3f6", "stroke": "#206678"},
+    "process": {"fill": "#f0f2f7", "stroke": "#4b5c85"},
+    "decision": {"fill": "#fff3e2", "stroke": "#915624"},
+    "output": {"fill": "#edf5ec", "stroke": "#416443"}
+  },
+  "markers": ["o", "s", "D", "^", "v"],
+  "linestyles": ["-", "--", ":", "-."],
+  "grayscale_min_delta": 0.10
+}

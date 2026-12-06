@@ -1,0 +1,9 @@
+{
+  "template": "ecg-stacked", "style": "journal-classic", "height_in": 3.1,
+  "time_tick_s": 0.4, "ylim": [-0.45, 1.15],
+  "panels": [
+    {"label": "Repro record A", "csv": "record-a.csv", "annotations": "peaks.csv"},
+    {"label": "Repro record B", "csv": "record-b.csv", "annotations": "peaks.csv"}
+  ],
+  "note": "Dashed lines: supplied peak positions | Illustrative data"
+}

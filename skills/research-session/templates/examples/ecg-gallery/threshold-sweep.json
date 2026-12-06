@@ -1,0 +1,5 @@
+{
+  "template": "threshold-sweep", "style": "journal-classic", "title": "Open-set sweep (repro)",
+  "series": [{"label": "Method A", "csv": "sweep-a.csv"}, {"label": "Method B", "csv": "sweep-b.csv"}],
+  "xlim": [0, 0.35], "ylim": [0.45, 1.02]
+}

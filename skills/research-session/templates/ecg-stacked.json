@@ -1,0 +1,6 @@
+{
+  "name": "ecg-stacked",
+  "label": "ECG 多记录叠放",
+  "description": "Calibrated traces on a shared time axis, with optional explicit peak marks.",
+  "defaults": {"mode": "stacked", "unit": "mV", "ecg_grid": true}
+}

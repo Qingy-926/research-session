@@ -1,0 +1,6 @@
+{
+  "template": "eer-bars", "style": "journal-classic", "csv": "eer-by-pool.csv",
+  "x": "pool", "input_unit": "percent", "labels": {"x": "Evaluation group"},
+  "title": "EER by subject pool (repro)",
+  "series": [{"column": "method_a", "label": "Method A"}, {"column": "method_b", "label": "Method B"}]
+}

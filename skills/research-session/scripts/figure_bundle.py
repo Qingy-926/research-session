@@ -1,6 +1,7 @@
 """Local rendering helpers for figure exporters."""
 
 import hashlib
+import io
 import json
 import math
 
@@ -29,6 +30,12 @@ def real_at(value, field):
 
 def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+
+def preview_png(fig):
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", dpi=144)
+    return {"preview.png": buffer.getvalue()}
 
 
 def save_bundle(output, files):

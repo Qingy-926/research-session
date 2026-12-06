@@ -1,0 +1,12 @@
+{
+  "template": "cnn-2d", "style": "journal-classic", "title": "Illustrative 2D CNN",
+  "stages": [
+    {"title": "Input", "text": "ECG samples\n+ features"},
+    {"title": "Conv 1-2", "text": "64 channels\nPool: 32 x 32", "accent": true},
+    {"title": "Conv 3-4", "text": "128 channels\nPool: 16 x 16", "accent": true},
+    {"title": "Conv 5-6", "text": "256 channels\nPool: 8 x 8", "accent": true},
+    {"title": "FC 1-2", "text": "256 units each"},
+    {"title": "Softmax", "text": "2 outputs\nAccept / reject"}
+  ],
+  "note": "Convolutions: 3 x 3, stride 1 | Max pooling: 2 x 2, stride 2"
+}

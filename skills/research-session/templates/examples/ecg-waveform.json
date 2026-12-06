@@ -1,0 +1,19 @@
+{
+  "template": "ecg-waveform",
+  "style": "ieee",
+  "width_in": 7.16,
+  "height_in": 3.1,
+  "mode": "both",
+  "unit": "mV",
+  "signal": {
+    "csv": "ecg-signal.csv",
+    "time": "time_s",
+    "amplitude": "amplitude_mV",
+    "peak": "r_peak"
+  },
+  "windows": {"before_s": 0.25, "after_s": 0.45},
+  "max_beats": 3,
+  "title": "Calibrated ECG and R-peak-aligned beats",
+  "labels": {"x": "Time (s)", "y": "Amplitude (mV)"},
+  "synthetic_fixture": true
+}

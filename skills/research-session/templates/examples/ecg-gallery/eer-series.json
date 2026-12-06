@@ -1,0 +1,6 @@
+{
+  "template": "eer-series", "style": "journal-classic", "csv": "eer-by-seed.csv",
+  "x": "seed", "input_unit": "fraction", "labels": {"x": "Beat-split seed"},
+  "title": "Repeated beat splits (repro)",
+  "series": [{"column": "method_a", "label": "Method A"}, {"column": "method_b", "label": "Method B"}]
+}

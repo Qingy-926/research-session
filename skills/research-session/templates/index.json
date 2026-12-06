@@ -1,0 +1,31 @@
+{
+  "templates": [
+    {
+      "name": "flow",
+      "label": "流程与架构图",
+      "definition": "flow.json",
+      "examples": ["examples/workflow-digits.json"]
+    },
+    {
+      "name": "ecg-waveform",
+      "label": "ECG 波形与对齐心拍",
+      "definition": "ecg-waveform.json",
+      "examples": ["examples/ecg-waveform.json"]
+    },
+    {
+      "name": "roc",
+      "label": "ROC / EER 曲线",
+      "definition": "roc.json",
+      "examples": ["examples/roc.json"]
+    },
+    {"name": "ecg-stacked", "label": "ECG 多记录叠放", "definition": "ecg-stacked.json", "examples": ["examples/ecg-gallery/ecg-stacked.json"]},
+    {"name": "ecg-fiducials", "label": "ECG P/QRS/T 标注", "definition": "ecg-fiducials.json", "examples": ["examples/ecg-gallery/ecg-fiducials.json"]},
+    {"name": "ecg-baseline", "label": "ECG 去基线三面板", "definition": "ecg-baseline.json", "examples": ["examples/ecg-gallery/ecg-baseline.json"]},
+    {"name": "threshold-sweep", "label": "开集识别阈值扫描", "definition": "threshold-sweep.json", "examples": ["examples/ecg-gallery/threshold-sweep.json"]},
+    {"name": "eer-series", "label": "EER 折线", "definition": "eer-series.json", "examples": ["examples/ecg-gallery/eer-series.json"]},
+    {"name": "eer-bars", "label": "EER 分组柱状图", "definition": "eer-bars.json", "examples": ["examples/ecg-gallery/eer-bars.json"]},
+    {"name": "matrix", "label": "矩阵与掩膜", "definition": "matrix.json"},
+    {"name": "auth-flow", "label": "带波形的认证流程", "definition": "auth-flow.json", "examples": ["examples/ecg-gallery/auth-flow.json"]},
+    {"name": "cnn-2d", "label": "二维 CNN 架构框图", "definition": "cnn-2d.json", "examples": ["examples/ecg-gallery/cnn-2d.json"]}
+  ]
+}

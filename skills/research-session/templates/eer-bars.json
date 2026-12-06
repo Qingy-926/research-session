@@ -1,0 +1,6 @@
+{
+  "name": "eer-bars",
+  "label": "EER 分组柱状图",
+  "description": "Plot supplied equal error rates in labeled groups without aggregation or confidence intervals.",
+  "defaults": {"width_in": 4.25, "height_in": 2.6}
+}

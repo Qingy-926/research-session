@@ -1,0 +1,6 @@
+{
+  "name": "ecg-fiducials",
+  "label": "ECG P/QRS/T 标注",
+  "description": "Calibrated traces with supplied fiducial labels and distinct measured or estimated markers.",
+  "defaults": {"mode": "stacked", "unit": "mV", "ecg_grid": true, "time_tick_s": 0.2}
+}

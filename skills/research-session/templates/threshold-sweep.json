@@ -1,0 +1,10 @@
+{
+  "name": "threshold-sweep",
+  "label": "开集识别阈值扫描",
+  "description": "Open-set FPIR versus 1 - FNIR. CSV headers fpr,tpr are retained for input compatibility.",
+  "defaults": {
+    "width_in": 4.25, "height_in": 2.85, "diagonal": false, "equal_aspect": false,
+    "show_auc": false, "markers": false,
+    "labels": {"x": "False positive identification rate", "y": "1 - False negative identification rate"}
+  }
+}

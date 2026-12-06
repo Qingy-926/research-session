@@ -1,0 +1,16 @@
+{
+  "template": "roc",
+  "style": "ieee",
+  "width_in": 3.45,
+  "height_in": 3.05,
+  "series": [
+    {"label": "Proposed", "csv": "roc-model-a.csv"},
+    {"label": "Baseline", "csv": "roc-model-b.csv"}
+  ],
+  "diagonal": true,
+  "show_auc": true,
+  "operating_point": {"fpr": 0.10, "tpr": 0.501, "label": "operating point"},
+  "labels": {"x": "False positive rate", "y": "True positive rate"},
+  "title": "Open-set verification ROC",
+  "synthetic_fixture": true
+}

@@ -1,0 +1,6 @@
+{
+  "template": "ecg-fiducials", "style": "journal-classic", "width_in": 5.4, "height_in": 2.35,
+  "ylim": [-0.55, 1.3],
+  "panels": [{"label": "Repro beat", "csv": "beat.csv", "annotations": "fiducials.csv"}],
+  "note": "Circles: marked | Open squares: illustrative estimates"
+}

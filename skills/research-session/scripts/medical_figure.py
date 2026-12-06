@@ -10,7 +10,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from figure_bundle import json_bytes, object_at, print_style, real_at, save_bundle, sha256, text_at
+from figure_bundle import json_bytes, object_at, preview_png, print_style, real_at, save_bundle, sha256, text_at
 
 
 SENSOR = {"sensor-timeseries", "sensor-calibration", "sensor-drift", "sensor-repeatability"}
@@ -271,7 +271,7 @@ def draw_series(ax, kind, rows, analysis, panel_id):
     ax.grid(axis="y", color="#e4e8ec", linewidth=0.5)
 
 
-def render(panels, width, columns):
+def render(panels, width, columns, *, preview=False):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -303,6 +303,8 @@ def render(panels, width, columns):
                     getattr(ax, f"set_{axis}label")(label)
             for ax in list(axes.flat)[len(panels):]:
                 ax.remove()
+            if preview:
+                return preview_png(fig), matplotlib.__version__
             files = {}
             for extension, metadata in (("svg", {"Date": None}), ("pdf", {"CreationDate": None})):
                 buffer = io.BytesIO()
@@ -313,6 +315,48 @@ def render(panels, width, columns):
             plt.close(fig)
 
 
+def build_bundle(spec_path, output_dir, *, share=False, include_tables=False, preview=False):
+    if output_dir.exists():
+        raise ValueError("output directory already exists")
+    if preview and (share or include_tables):
+        raise ValueError("medical previews are local only and cannot include tables")
+    spec_raw = spec_path.read_bytes()
+    spec = object_at(json.loads(spec_raw), "spec")
+    if type(spec.get("version")) is not int or spec["version"] != 1:
+        raise ValueError("version: expected 1")
+    panels = spec.get("panels")
+    if not isinstance(panels, list) or not 1 <= len(panels) <= 8:
+        raise ValueError("panels: expected one to eight panels")
+    width = real_at(spec.get("width_in", 6.5), "width_in")
+    columns = spec.get("columns", 1 if len(panels) == 1 else 2)
+    if type(columns) is not int or not 1 <= columns <= len(panels) or width > 16 or width / columns < 2.25:
+        raise ValueError("layout: require a valid column count and 2.25 inches per column, up to 16 inches")
+    panels = [read_panel(item, index, spec_path.parent, share, include_tables)
+              for index, item in enumerate(panels)]
+    files, version = render(panels, width, columns, preview=preview)
+    if not preview:
+        entries = []
+        for index, (kind, _, _, _, _, raw, record) in enumerate(panels, 1):
+            entry = {"kind": kind, **record}
+            if include_tables:
+                name = f"panel-{index}.csv"
+                files[name] = raw
+                entry["bundle_table"] = name
+            entries.append(entry)
+        rebuild = "python medical_figure.py <controlled-figure-spec.json> <new-output-dir>"
+        if share:
+            rebuild += " --share"
+        if include_tables:
+            rebuild += " --include-tables"
+        files["sources.json"] = json_bytes({
+            "version": 1, "distribution": "approved-share" if share else "controlled",
+            "spec_sha256": sha256(spec_raw), "width_in": width, "columns": columns,
+            "matplotlib": version, "rebuild": rebuild, "panels": entries,
+            "outputs": {name: sha256(raw) for name, raw in files.items()},
+        })
+    save_bundle(output_dir, files)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path)
@@ -321,42 +365,7 @@ def main(argv=None):
     parser.add_argument("--include-tables", action="store_true", help="include individually approved display tables")
     args = parser.parse_args(argv)
     try:
-        if args.output_dir.exists():
-            raise ValueError("output directory already exists")
-        spec_raw = args.spec.read_bytes()
-        spec = object_at(json.loads(spec_raw), "spec")
-        if type(spec.get("version")) is not int or spec["version"] != 1:
-            raise ValueError("version: expected 1")
-        panels = spec.get("panels")
-        if not isinstance(panels, list) or not 1 <= len(panels) <= 8:
-            raise ValueError("panels: expected one to eight panels")
-        width = real_at(spec.get("width_in", 6.5), "width_in")
-        columns = spec.get("columns", 1 if len(panels) == 1 else 2)
-        if type(columns) is not int or not 1 <= columns <= len(panels) or width > 16 or width / columns < 2.25:
-            raise ValueError("layout: require a valid column count and 2.25 inches per column, up to 16 inches")
-        panels = [read_panel(item, index, args.spec.parent, args.share, args.include_tables)
-                  for index, item in enumerate(panels)]
-        files, version = render(panels, width, columns)
-        entries = []
-        for index, (kind, _, _, _, _, raw, record) in enumerate(panels, 1):
-            entry = {"kind": kind, **record}
-            if args.include_tables:
-                name = f"panel-{index}.csv"
-                files[name] = raw
-                entry["bundle_table"] = name
-            entries.append(entry)
-        rebuild = "python medical_figure.py <controlled-figure-spec.json> <new-output-dir>"
-        if args.share:
-            rebuild += " --share"
-        if args.include_tables:
-            rebuild += " --include-tables"
-        files["sources.json"] = json_bytes({
-            "version": 1, "distribution": "approved-share" if args.share else "controlled",
-            "spec_sha256": sha256(spec_raw), "width_in": width, "columns": columns,
-            "matplotlib": version, "rebuild": rebuild, "panels": entries,
-            "outputs": {name: sha256(raw) for name, raw in files.items()},
-        })
-        save_bundle(args.output_dir, files)
+        build_bundle(args.spec, args.output_dir, share=args.share, include_tables=args.include_tables)
     except (OSError, ValueError, OverflowError, ImportError, csv.Error) as error:
         print(f"medical_figure: {error}", file=sys.stderr)
         return 2

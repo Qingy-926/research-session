@@ -1,0 +1,41 @@
+{
+  "name": "thesis",
+  "label": "学位论文（中英文混排）",
+  "canvas": {"width_in": 6.3, "height_in": 3.0},
+  "font": {
+    "family": "serif",
+    "stack": ["Times New Roman", "SimSun", "DejaVu Serif"],
+    "size": 9.0,
+    "small": 8.0,
+    "title": 10.0,
+    "panel": 9.0,
+    "min": 6.0
+  },
+  "line": {"axis": 0.8, "node": 0.9, "arrow": 0.9, "grid": 0.5, "panel": 1.0},
+  "arrow": {"scale": 9.0},
+  "spines": {"top": false, "right": false},
+  "dpi": 600,
+  "formats": ["pdf", "svg", "png"],
+  "colors": {
+    "ink": "#111111",
+    "muted": "#444444",
+    "panel": "#f5f3ef",
+    "panel_rule": "#222222",
+    "grid": "#dcdcdc",
+    "note": "#333333",
+    "edge": "#333333",
+    "accent": ["#1f4e79", "#8c4b2f", "#4f6228", "#6b4c7a", "#7f6000"]
+  },
+  "roles": {
+    "input": {"fill": "#eaf1f7", "stroke": "#1f4e79"},
+    "process": {"fill": "#f2f0f7", "stroke": "#5b4b7a"},
+    "decision": {"fill": "#f8efe8", "stroke": "#8c4b2f"},
+    "output": {"fill": "#edf3ea", "stroke": "#4f6228"}
+  },
+  "markers": ["o", "s", "D", "^", "v"],
+  "linestyles": ["-", "--", ":", "-."],
+  "grayscale_min_delta": 0.10,
+  "template_defaults": {
+    "flow": {"node_inset_in": 0.10, "panel_gap_in": 0.12, "box_height_in": 0.66}
+  }
+}

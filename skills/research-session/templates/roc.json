@@ -1,0 +1,11 @@
+{
+  "name": "roc",
+  "label": "ROC / EER 曲线",
+  "description": "读取 fpr,tpr 曲线表，支持可选机会线、工作点、EER 点及 steps-post 阶梯绘制。AUC 按所用连线方式积分，可关闭。",
+  "defaults": {
+    "diagonal": true,
+    "equal_aspect": true,
+    "show_auc": true,
+    "markevery": 3
+  }
+}

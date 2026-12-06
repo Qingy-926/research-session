@@ -1,0 +1,9 @@
+{
+  "template": "ecg-baseline", "style": "journal-classic", "height_in": 3.9,
+  "time_tick_s": 0.4, "ylim": [-0.4, 1.4],
+  "panels": [
+    {"label": "Recorded signal (repro)", "csv": "raw.csv"},
+    {"label": "Supplied baseline", "csv": "baseline.csv"},
+    {"label": "Signal minus baseline", "csv": "corrected.csv"}
+  ]
+}

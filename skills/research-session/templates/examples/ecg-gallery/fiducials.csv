@@ -1,0 +1,6 @@
+sample,label,kind,dx_pt,dy_pt
+2,P,estimated,-4,9
+4,Q,estimated,-9,-7
+5,R,marked,0,6
+6,S,estimated,10,-7
+10,T,marked,7,10

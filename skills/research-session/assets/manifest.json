@@ -1,0 +1,11 @@
+{
+  "license": "self-drawn for this project; redistributed under the repository MIT license",
+  "icons": [
+    {"name": "heartbeat", "description": "ECG waveform"},
+    {"name": "database", "description": "feature store or database"},
+    {"name": "convolution", "description": "convolutional layers"},
+    {"name": "subject", "description": "subject or identity"},
+    {"name": "check", "description": "accepted result"},
+    {"name": "cross", "description": "rejected result"}
+  ]
+}

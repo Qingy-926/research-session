@@ -1,0 +1,6 @@
+{
+  "name": "cnn-2d",
+  "label": "二维 CNN 架构框图",
+  "description": "Draw an ordered CNN with explicit stage descriptions; layer dimensions are not inferred.",
+  "defaults": {"height_in": 1.22}
+}

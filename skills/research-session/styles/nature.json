@@ -1,0 +1,38 @@
+{
+  "name": "nature",
+  "label": "Nature（单栏/双栏）",
+  "canvas": {"width_in": 7.09, "height_in": 2.92},
+  "font": {
+    "family": "sans-serif",
+    "stack": ["Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"],
+    "size": 7.0,
+    "small": 6.0,
+    "title": 8.0,
+    "panel": 8.0,
+    "min": 5.0
+  },
+  "line": {"axis": 0.5, "node": 0.6, "arrow": 0.7, "grid": 0.4, "panel": 0.9},
+  "arrow": {"scale": 7.0},
+  "spines": {"top": false, "right": false},
+  "dpi": 600,
+  "formats": ["pdf", "svg", "png"],
+  "colors": {
+    "ink": "#222222",
+    "muted": "#555555",
+    "panel": "#f4f4f4",
+    "panel_rule": "#222222",
+    "grid": "#dddddd",
+    "note": "#333333",
+    "edge": "#444444",
+    "accent": ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
+  },
+  "roles": {
+    "input": {"fill": "#e6f2f8", "stroke": "#0072B2"},
+    "process": {"fill": "#eef0f7", "stroke": "#4b5c85"},
+    "decision": {"fill": "#fbeee6", "stroke": "#D55E00"},
+    "output": {"fill": "#e8f4ee", "stroke": "#009E73"}
+  },
+  "markers": ["o", "s", "D", "^", "v"],
+  "linestyles": ["-", "--", ":", "-."],
+  "grayscale_min_delta": 0.10
+}

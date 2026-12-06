@@ -1,0 +1,22 @@
+{
+  "name": "flow",
+  "label": "流程与架构图",
+  "description": "按阶段分栏，自动排布方框、菱形决策、图像网格和正交箭头；不写手工坐标。",
+  "defaults": {
+    "margin_in": 0.12,
+    "panel_gap_in": 0.18,
+    "panel_top_in": 0.10,
+    "panel_bottom_in": 0.10,
+    "panel_title_offset_in": 0.18,
+    "content_top_offset_in": 0.38,
+    "note_offset_in": 0.20,
+    "node_inset_in": 0.16,
+    "box_height_in": 0.62,
+    "box_max_width_in": 1.75,
+    "diamond_height_in": 0.92,
+    "diamond_max_width_in": 1.65,
+    "text_wrap": 26,
+    "grid_gap_in": 0.10,
+    "grid_label_gap_in": 0.10
+  }
+}

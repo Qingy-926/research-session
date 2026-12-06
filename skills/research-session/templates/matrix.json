@@ -1,0 +1,6 @@
+{
+  "name": "matrix",
+  "label": "矩阵与掩膜",
+  "description": "An editable labeled matrix or a three-panel ECG window with a binary mask.",
+  "defaults": {"width_in": 2.85, "height_in": 2.4}
+}

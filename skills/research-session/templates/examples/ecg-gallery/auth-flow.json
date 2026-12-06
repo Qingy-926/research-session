@@ -1,0 +1,10 @@
+{
+  "template": "auth-flow", "style": "journal-classic", "height_in": 1.2,
+  "normalize": true, "note": "Synthetic repro",
+  "stages": [
+    {"title": "Recorded ECG", "csv": "raw.csv", "weight": 1.3},
+    {"title": "Preprocessing", "csv": "corrected.csv", "weight": 1.3},
+    {"title": "Feature extraction", "text": "P, QRS and T\nIntervals and widths", "weight": 1.1},
+    {"title": "Authentication", "text": "2D CNN\nAccept / reject"}
+  ]
+}
