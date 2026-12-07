@@ -725,8 +725,6 @@ def _render_ecg(spec, style):
                 beat_ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
             beat_ax.plot(relative, values, color=colors["ink"], linewidth=defaults["line_width"],
                          label=f"Beat {index + 1}")
-            beat_ax.axvline(0, color=colors["muted"], linestyle="--", linewidth=style["line"]["axis"],
-                            zorder=1, label="Alignment at R peak")
             if column == 0:
                 beat_ax.set_ylabel(labels.get("y", f"Amplitude ({unit})"))
             else:

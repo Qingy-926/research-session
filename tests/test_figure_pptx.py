@@ -157,10 +157,16 @@ def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_
         assert all(a.left + a.width <= b.left for a, b in zip(frames, frames[1:]))
         assert len({(chart.value_axis.minimum_scale, chart.value_axis.maximum_scale)
                     for chart in charts[1:]}) == 1
+        zero_ticks = [shape for shape in deck.slides[0].shapes if shape.has_text_frame
+                      and shape.text == "0.0" and shape.top >= min(frame.top + frame.height for frame in frames)]
+        assert len(zero_ticks) == len(frames)
+        for tick, frame in zip(sorted(zero_ticks, key=lambda shape: shape.left), frames, strict=True):
+            zero_x = frame.left + frame.width * .25 / .70
+            assert abs(tick.left + tick.width / 2 - zero_x) <= pptx.util.Pt(1)
         for index, (chart, peak) in enumerate(zip(charts[1:], peaks, strict=True), 1):
             assert (chart.category_axis.minimum_scale, chart.category_axis.maximum_scale) == (-0.25, 0.45)
-            assert [series.name for series in chart.series] == ["Alignment at R peak", f"Beat {index}"]
-            trace = chart.series[1]
+            assert [series.name for series in chart.series] == [f"Beat {index}"]
+            trace = chart.series[0]
             assert tuple(trace.values) == tuple(values[peak - 25:peak + 46])
             assert [float(value) for value in trace._element.xpath(".//c:xVal//c:v/text()")] == [
                 time - times[peak] for time in times[peak - 25:peak + 46]]
