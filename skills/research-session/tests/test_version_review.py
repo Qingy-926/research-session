@@ -339,10 +339,26 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(result["revision"], 2)
 
     def test_exact_v660_pass_can_start_an_explicit_version_without_inheriting_pass(self):
+        self.assert_cross_version_pass_does_not_inherit_gate(
+            "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856")
+
+    def test_matched_ce_r4_rules_can_start_an_explicit_version_without_inheriting_pass(self):
+        self.assert_cross_version_pass_does_not_inherit_gate(
+            "c570606d5b363b764ef2449ac8894ae134de099917b189d72b70e10c935c3f71")
+
+    def test_v760_rules_can_start_an_explicit_version_without_inheriting_pass(self):
+        self.assert_cross_version_pass_does_not_inherit_gate(
+            "7bd355952fca141e0b4fc399d4ca85113f6d810eafe799866deac5cafa2761d7")
+
+    def test_v790_rules_can_start_an_explicit_version_without_inheriting_pass(self):
+        self.assert_cross_version_pass_does_not_inherit_gate(
+            "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4")
+
+    def assert_cross_version_pass_does_not_inherit_gate(self, previous_digest):
         previous = self.first_pass()
         old = json.loads(previous.read_bytes())
         old.pop("terminal_response", None)
-        old["binding"]["rules_sha256"] = "695b33b19608ca19afa9e8d27dab4f4a82da14571271c08a1f2cdd6ce3a29856"
+        old["binding"]["rules_sha256"] = previous_digest
         previous.write_text(json.dumps(old), encoding="utf-8")
         self.register_fixture_as_historical()
         options = self.version_materials(previous)
@@ -392,6 +408,55 @@ class VersionReviewTest(unittest.TestCase):
                                  extra=("--task-approval", str(renewed), "--timeout", "5"))
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("preserve task scope", result["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_new_version_task_can_continue_from_a_pass_with_exhausted_legacy_limit(self):
+        old_task = self.approval(max_requests=1, reserved_requests=0)
+        previous = self.first_pass(old_task)
+        decision = self.project / "next-task-decision.md"
+        decision.write_text("Approved: review and remedy the next material revision.", encoding="utf-8")
+        new_task = self.project / "next-task.json"
+        record = json.loads(old_task.read_bytes())
+        for key in ("max_requests", "reserved_requests", "deadline", "closeout_seconds"):
+            record.pop(key)
+        record.update(task_id="next-revision-task", started_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+                      approval_source={"path": str(decision), "sha256": digest(decision)},
+                      version_continuation={
+                          "previous": {"path": str(old_task), "sha256": digest(old_task)},
+                          "receipt": {"path": str(previous), "sha256": digest(previous)},
+                      })
+        new_task.write_text(json.dumps(record), encoding="utf-8")
+        self.approval_files.extend((new_task, decision))
+        options = self.version_materials(previous, approval=new_task)
+        candidate = self.pack("continued-version.md")
+        before = len(closure.Proxy.requests)
+        run, preview = self.invoke(candidate, previous, extra=(*options, "--dry-run"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(preview["stage"], "dry_run")
+        self.assertEqual(len(closure.Proxy.requests), before)
+        run, result = self.invoke(candidate, previous, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(result["revision"], 2)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+
+    def test_read_only_preflight_distinguishes_candidate_pack_from_previous_receipt(self):
+        previous = self.first_pass()
+        options = self.version_materials(previous)
+        candidate = self.pack("version-preflight.md")
+        before = len(closure.Proxy.requests)
+        run = subprocess.run([sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
+                              "--pack", str(candidate), "--point", "1", "--inputs", str(self.manifest),
+                              "--previous", str(previous), "--model", "fixture-review-model",
+                              "--version-approval", str(self.version_approval), "--consumer-check", options[-1]],
+                             capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertTrue(run.stdout, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["receipt"]["state"], "valid")
+        self.assertEqual(result["next_action"], "prepare_version_review")
+        self.assertEqual(result["version_candidate"]["state"], "valid")
+        self.assertFalse(result["receipt_current"])
+        self.assertFalse(result["gate_passed"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
     def test_task_bound_pass_cannot_be_downgraded_to_controlled_version(self):
@@ -451,6 +516,9 @@ class VersionReviewTest(unittest.TestCase):
         run, first_version = self.invoke(self.pack("pending-version.md"), previous, extra=options)
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         before = len(closure.Proxy.requests)
+        run, preview = self.invoke(self.pack("preview-old-pass.md"), previous, extra=(*options, "--dry-run"))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("latest", preview["error"])
         run, blocked = self.invoke(self.pack("replayed-old-pass.md"), previous, extra=options)
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("latest", blocked["error"])

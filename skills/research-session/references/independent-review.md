@@ -149,7 +149,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --revoke-send-recovery "<recov
 
 按同一 `review_id` 和复核点读取已绑定的上一回执。送审前对照用户原文，核对本次动作、材料、接收方及批准条件。接收方或外发范围实质变化时，先确认变更。
 
-**通过后受审材料变化走新版复核。** 使用 `--version-review --previous`，绑定新旧材料、差异、新验证及本次批准。协议目标变化时确定新对象。详见[通用接口](../../../docs/continuity-version-review.md)。
+**通过后受审材料变化走新版复核。** 使用 `--version-review --previous`，绑定新旧材料、差异、新验证及本次批准。协议目标变化时确定新对象。详见[通用接口](continuity-version-review.md)。
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
@@ -177,7 +177,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
 
 增量清单还须含 `remediation_progress:[{finding_id,path,verification}]`，记录上一回执当前 blocking ID 或标明缺证的 `checklist:<编号>`，以及实际改变的受控原件或新增证据、本轮 `verifications` 中的成功机器记录。验证须在上一回执后实际执行，绑定改动原件、日志与前后 SHA。换包名、改批准或只生成日志不算进展。无新进展时停止该项送审。继续执行已经获准且不依赖该复核的步骤。
 
-宿主核实任务终态后，用 `audit_dispatch.py --register-task-stop <终态记录> --task-approval <最终回执使用的批准>` 登记。用户另行批准恢复时，按[跨任务接续](../../../docs/continuity-version-review.md#resuming-an-explicitly-stopped-task)绑定新任务与原终态。
+宿主核实任务终态后，用 `audit_dispatch.py --register-task-stop <终态记录> --task-approval <最终回执使用的批准>` 登记。用户另行批准恢复时，按[跨任务接续](continuity-version-review.md#resuming-an-explicitly-stopped-task)绑定新任务与原终态。
 
 ### 历史入口迁移
 

@@ -50,7 +50,7 @@ def validate_authorization(path, previous_path, previous, binding, scope, timeou
                            historical_receipt=None, sent_at=None):
     files = file_map(binding)
     if previous["binding"].get("task_approval") and not binding.get("task_approval"):
-        raise ValueError("task-bound version reviews must retain the current task approval and cumulative budget")
+        raise ValueError("task-bound version reviews require a current approval linked to the previous task")
     task_approval = binding.get("task_approval")
     chain = review_task.approval_chain(task_approval["path"], binding["files"]) if task_approval else {}
     if not chain:
@@ -258,6 +258,8 @@ def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, 
     for key in ("review_id", "point", "model", "reasoning_effort_requested"):
         if binding.get(key) != previous["binding"].get(key):
             raise ValueError("version review changes the object, point or reviewer binding")
+    if previous["binding"].get("review_subject") and binding.get("review_subject") != previous["binding"]["review_subject"]:
+        raise ValueError("continuation must retain the original review_subject")
     review_ledger.validate_recipient(binding, previous["binding"])
     files = file_map(binding)
     old_raw = evidence.bound_file(previous_path, files)

@@ -499,6 +499,21 @@ def validate_first_send(entries, scope, binding):
         raise ValueError("the same review package or subject is already associated with another review_id")
 
 
+def validate_version_predecessor(summary, binding, previous_path, previous, cycle):
+    parent = binding["version"]["parent"]
+    records = summary["canonical_receipts"]
+    if not records:
+        raise ValueError("previous passed receipt is not registered for this cycle")
+    latest = max(records, key=lambda r: (r.get("cycle", 1), r.get("revision", 1), r["round"]))
+    if (_file_sha256(previous_path) != parent["sha256"]
+            or latest.get("receipt_sha256") != parent["sha256"]
+            or latest.get("decision") != "通过"
+            or latest.get("cycle", 1) != cycle
+            or latest.get("revision", 1) != previous.get("revision", 1)
+            or latest.get("round") != previous["round"]):
+        raise ValueError("version review requires the latest passed predecessor, never an earlier pass")
+
+
 def subject_key(scope, binding):
     subject = binding.get("review_subject")
     if subject:
@@ -544,7 +559,8 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             verified = review_task.validate(task_approval, binding, scope, task_timeout, entries)
             if verified != binding.get("task_approval"):
                 raise ValueError("task approval changed before claim")
-            task_authority = review_task.claim_authority(task_approval, binding, scope, entries)
+            task_authority = review_task.claim_authority(task_approval, binding, scope, entries,
+                                                         version_review=version_review)
         revision_value = 1
         if previous_path:
             import review_version
@@ -567,18 +583,12 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                 review_evidence_raw = _file_sha256(row["path"])
                 if review_evidence_raw != row["sha256"]:
                     raise ValueError("version input changed before atomic claim")
-            parent = binding["version"]["parent"]
-            records = [r for r in summary["canonical_receipts"] if r.get("cycle", 1) == cycle]
-            if not records:
-                raise ValueError("previous passed receipt is not registered for this cycle")
-            latest = max(records, key=lambda r: (r.get("revision", 1), r.get("round", -1)))
-            if (_file_sha256(previous_path) != parent["sha256"]
-                    or latest.get("receipt_sha256") != parent["sha256"]
-                    or latest.get("decision") != "通过"
-                    or latest.get("revision", 1) != revision_value):
-                raise ValueError("version review requires the latest passed predecessor, never an earlier pass")
             _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
             checked_previous = audit_dispatch.load_receipt(previous_path, len(checks))
+            validate_version_predecessor(summary, binding, previous_path, checked_previous, cycle)
+            old_rules = checked_previous["binding"]["rules_sha256"]
+            if old_rules != binding["rules_sha256"]:
+                audit_dispatch.compatible_rules_transition(old_rules, binding, action="version_review")
             permission = binding["version"]["authorization"]
             scope_now = validate_scope(pack, binding)
             if scope_now != scope:

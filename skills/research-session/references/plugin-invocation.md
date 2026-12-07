@@ -40,7 +40,7 @@ does not suppress other facts. Read the action and all missing conditions; retai
 the old exit/ready/gate meanings. `blocked_steps` keeps its legacy action list.
 Optional `--consumer-check` verifies local, source-bound evidence for the exact
 contemplated receipt contract/revision/round. Details and version-review permissions
-are in [continuity and version reviews](../../../docs/continuity-version-review.md).
+are in [continuity and version reviews](continuity-version-review.md).
 
 This governance CLI is not the independent review dispatcher. Define `RS_SKILL_ROOT` as the absolute directory containing the research-session `SKILL.md` actually loaded in this host session, normally `<host-loaded plugin root>/skills/research-session`. Use the host-provided loaded path, not a maintenance source, another cache version, or a shared copy. If the loaded path is unknown, stop dependent dispatch rather than guessing.
 

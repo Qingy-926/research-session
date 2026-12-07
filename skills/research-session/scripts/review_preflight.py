@@ -51,13 +51,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", required=True)
     parser.add_argument("--point", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--inputs", required=True)
-    parser.add_argument("--receipt")
+    receipt_mode = parser.add_mutually_exclusive_group()
+    receipt_mode.add_argument("--receipt", help="Inspect the receipt for its original pack")
+    receipt_mode.add_argument("--previous", help="Inspect a new version pack against a passed predecessor")
     parser.add_argument("--model")
     parser.add_argument("--task-approval")
     parser.add_argument("--version-approval")
     parser.add_argument("--consumer-check")
     parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_args(argv)
+    historical_path = args.previous or args.receipt
     result = {"schema": "research-session/local-preflight/v1", "local_only": True,
               "ready": False, "review_completed": False, "gate_passed": False,
               "receipt_current": False, "compatible_for_continuation": False, "inspection_complete": False,
@@ -79,10 +82,10 @@ def main(argv: list[str] | None = None) -> int:
         result["error"] = str(exc)
         dimensions["rules"] = {"state": "unknown", "reason": str(exc)}
     try:
-        if args.receipt:
+        if historical_path:
             _, checks = dispatch.load_checklist(args.point, dispatch.REFERENCE_MD)
-            receipt_raw = Path(args.receipt).read_bytes()
-            receipt = dispatch.load_receipt(args.receipt, len(checks), raw=receipt_raw)
+            receipt_raw = Path(historical_path).read_bytes()
+            receipt = dispatch.load_receipt(historical_path, len(checks), raw=receipt_raw)
             context = dispatch.receipt_context(receipt)
             dimensions["receipt"] = {
                 "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
@@ -99,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
                 old_rules = receipt["binding"]["rules_sha256"]
                 if old_rules != result["runtime"]["rules_sha256"]:
                     try:
-                        transition = dispatch.compatible_rules_transition(old_rules, result["runtime"], action="local_preflight")
+                        action = "version_review" if args.previous else "local_preflight"
+                        transition = dispatch.compatible_rules_transition(old_rules, result["runtime"], action=action)
                         dimensions["rules"] = {"state": "compatible", **transition}
                     except (ValueError, KeyError, TypeError) as exc:
                         dimensions["rules"] = {"state": "unknown", "previous_rules_sha256": old_rules,
@@ -115,15 +119,15 @@ def main(argv: list[str] | None = None) -> int:
         if receipt:
             mismatches = [key for key, value in (("review_id", candidate["review_id"]), ("point", args.point))
                           if value != receipt["binding"].get(key)]
-            if Path(args.pack).resolve() != Path(receipt["pack"]["path"]).resolve():
+            if args.receipt and Path(args.pack).resolve() != Path(receipt["pack"]["path"]).resolve():
                 mismatches.append("pack")
             if mismatches:
                 dimensions["receipt"].update(state="foreign", identity_mismatches=mismatches,
                     reason="Receipt belongs to another identity: " + ", ".join(mismatches))
         if args.consumer_check and receipt:
             decision = (receipt.get("report") or {}).get("decision")
-            next_version = (decision == "通过"
-                            and dimensions["files"]["state"] == "changed")
+            next_version = bool(args.previous or (decision == "通过"
+                                and dimensions["files"]["state"] == "changed"))
             # Remediation consumes the next round; a saved pass keeps its own target.
             target = {"receipt_schema": "research-session/review/v2" if next_version else receipt["schema"],
                       "revision": receipt.get("revision", 1) + int(next_version),
@@ -138,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         dimensions["preparation"] = {"state": "ready", "canonical": scope["canonical"]}
         dimensions["authorization"] = inspect_authorization(
             args.task_approval, {"files": rows, "review_id": candidate["review_id"], "point": args.point},
-            scope, version_approval=args.version_approval, previous=receipt, previous_path=args.receipt)
+            scope, version_approval=args.version_approval, previous=receipt, previous_path=historical_path)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         dimensions["files"].update(error=str(exc))
         if dimensions["files"]["state"] == "not_checked":
@@ -153,7 +157,20 @@ def main(argv: list[str] | None = None) -> int:
         args.local_only = True
         model = args.model or (receipt or {}).get("binding", {}).get("model") or dispatch.POINT_MODEL[args.point]
         _, items = dispatch.load_checklist(args.point, args.reference)
-        if args.receipt:
+        if args.previous:
+            if receipt is None or dimensions["receipt"]["state"] != "valid":
+                raise ValueError(dimensions["receipt"].get("reason", "version predecessor could not be inspected"))
+            if dimensions["rules"]["state"] not in {"current", "compatible"}:
+                raise ValueError(dimensions["rules"]["reason"])
+            if Path(args.pack).resolve() == Path(receipt["pack"]["path"]).resolve():
+                raise ValueError("version review requires a separate candidate pack")
+            args.version_review = True
+            original = Path(args.pack).read_bytes()
+            binding = dispatch.make_binding(args, model, hashlib.sha256(original).hexdigest(), for_send=False)
+            dispatch.review_evidence.lint_pack(original, binding)
+            result["binding"] = binding
+            result["version_candidate"] = {"state": "valid", **binding["version"]}
+        elif args.receipt:
             if receipt is None or dimensions["receipt"]["state"] == "foreign":
                 raise ValueError(dimensions["receipt"].get("reason", "receipt could not be inspected"))
             if receipt.get("unattended"):
@@ -211,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
             result["ready"] = True
     except (ValueError, OSError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
+        if args.previous:
+            result["version_candidate"] = {"state": "invalid", "error": str(exc)}
     if (dimensions["receipt"]["state"] == "valid" and dimensions["files"]["state"] == "changed"
             and "continuation" not in dimensions["receipt"]):
         # 材料变化不撤销原回执要求的停点，也不使历史回执可继续执行。
@@ -225,6 +244,10 @@ def main(argv: list[str] | None = None) -> int:
     result.update({key: value for key, value in diagnostic.items()
                    if key not in {"ready", "blocked_steps"}})
     result["blocked_conditions"] = diagnostic["blocked_steps"]
+    if result.get("version_candidate", {}).get("state") == "invalid":
+        result["blocked_conditions"].append("version_candidate")
+        result["requirements"].append({"condition": "version_candidate", "reason": result["error"],
+                                       "affected_actions": ["send"]})
     if "unreconciled_send" in result["blocked_conditions"]:
         result["ready"] = False
     result["inspection_complete"] = "runtime" in result and dimensions["files"]["state"] != "not_checked"

@@ -30,6 +30,7 @@ RULE_FILES = (
     "references/project-work.md",
     "references/preregistration.md",
     "references/independent-review.md",
+    "references/continuity-version-review.md",
     "references/autonomous-start.md",
     "references/retrieval-evidence.md",
     "references/claim-evidence.md",

@@ -139,6 +139,10 @@ def approval_record(path, files, expected=None):
         raise ValueError("legacy task request budget is invalid")
     if "resumption" in data and ("continuation" in data or data["mode"] != "autonomous"):
         raise ValueError("resumption requires a new autonomous task, never a continuation")
+    if "version_continuation" in data and (
+            {"continuation", "resumption", "max_requests", "reserved_requests"} & data.keys()
+            or data["mode"] != "autonomous"):
+        raise ValueError("version_continuation requires a new autonomous task without legacy request limits")
     return data, review_evidence.sha(raw), effective, deadline
 
 
@@ -174,10 +178,39 @@ def resumption_previous(data, files, effective):
     return previous
 
 
+def version_task_previous(data, files, effective):
+    link = data["version_continuation"]
+    if not isinstance(link, dict) or set(link) != {"previous", "receipt"}:
+        raise ValueError("version_continuation must bind the previous task and passed receipt")
+    previous = link["previous"]
+    old, _, _, _ = approval_record(previous["path"], files, previous["sha256"])
+    receipt = json.loads(review_evidence.bound_file(link["receipt"]["path"], files, link["receipt"]["sha256"]))
+    binding = receipt["binding"]
+    task = binding.get("task_approval")
+    if (data["task_id"] == old["task_id"] or data["project_id"] != old["project_id"]
+            or data["review_ids"] != [binding["review_id"]] or data["points"] != [binding["point"]]
+            or binding["review_id"] not in old["review_ids"] or binding["point"] not in old["points"]
+            or not isinstance(task, dict) or not review_evidence.same_file_proof(task, previous)
+            or task["task_id"] != old["task_id"] or task["mode"] != old["mode"]
+            or receipt.get("review_counted") is not True or receipt.get("error") is not None
+            or (receipt.get("report") or {}).get("decision") != "通过" or "unattended" in receipt
+            or not timestamp(old["started_at"]) <= timestamp(receipt["created_at"]) < effective):
+        raise ValueError("version_continuation must use the latest passed receipt's bound task and a new decision")
+    return previous
+
+
+def task_segment(chain):
+    """Count legacy requests only inside the task that carries that limit."""
+    for row in chain.values():
+        yield row
+        if "version_continuation" in row[0]:
+            break
+
+
 def approval_chain(path, file_rows):
     files = {identity(row["path"]): row for row in file_rows}
     chain, sources, source_hashes = {}, set(), set()
-    expected, successor = None, None
+    expected, successor, segment = None, None, {}
     while True:
         key = identity(path)
         if key in chain or key in sources:
@@ -192,7 +225,9 @@ def approval_chain(path, file_rows):
         if successor is not None:
             newer, cutoff, new_deadline = successor
             resumed = "resumption" in newer
-            mutable = {"approval_source", "deadline", "continuation", "resumption", "recipient"}
+            version_continued = "version_continuation" in newer
+            mutable = {"approval_source", "deadline", "continuation", "resumption", "recipient",
+                       "version_continuation"}
             if new_deadline is None:
                 mutable.add("closeout_seconds")
             if resumed:
@@ -201,10 +236,10 @@ def approval_chain(path, file_rows):
             relaxable = {"max_requests", "reserved_requests"}
             core = {k: v for k, v in data.items() if k not in mutable | relaxable}
             newer_core = {k: v for k, v in newer.items() if k not in mutable | relaxable}
-            if (core != newer_core
+            if (not version_continued and (core != newer_core
                     or (effective is not None and cutoff is not None and effective >= cutoff)
                     or (not resumed and deadline is not None and new_deadline is not None
-                        and deadline >= new_deadline)):
+                        and deadline >= new_deadline))):
                 raise ValueError("continuation must preserve task scope and start")
             if "recipient" in data and "recipient" not in newer:
                 raise ValueError("continuation cannot drop the approved recipient")
@@ -215,13 +250,19 @@ def approval_chain(path, file_rows):
         else:
             window_end = deadline
         chain[key] = (data, sha, effective, window_end)
-        if "resumption" in data:
+        segment[key] = data
+        if "version_continuation" in data:
+            if any("max_requests" in item for item in segment.values()):
+                raise ValueError("version tasks cannot introduce legacy request limits")
+            previous = version_task_previous(data, files, effective)
+            segment = {}
+        elif "resumption" in data:
             previous = resumption_previous(data, files, effective)
         elif "continuation" in data:
             previous = data["continuation"]["previous"]
         else:
             budgets = {(item["max_requests"], item["reserved_requests"])
-                       for item, *_ in chain.values() if "max_requests" in item}
+                       for item in segment.values() if "max_requests" in item}
             if len(budgets) > 1 or (budgets and "max_requests" not in data):
                 raise ValueError("continuation cannot change the request budget")
             return chain
@@ -242,7 +283,7 @@ def validate_receipt(receipt, chain):
         raise ValueError("historical receipt differs from its bound task approval")
 
 
-def claim_authority(path, binding, scope, entries):
+def claim_authority(path, binding, scope, entries, *, version_review=False):
     import review_ledger
 
     chain = approval_chain(path, binding["files"])
@@ -250,7 +291,10 @@ def claim_authority(path, binding, scope, entries):
     task_start = timestamp(data["started_at"])
     ancestors = {row[1] for row in chain.values()} - {current}
     cancelled = {row.get("resolves") for row in entries
-                 if row.get("resolution_type") == "claim_cancelled_before_transport"}
+                 if row.get("resolution_type") in {"claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+    version_link = next((row[0]["version_continuation"] for row in task_segment(chain)
+                         if "version_continuation" in row[0]), None)
+    started_version = False
     for row in entries:
         if row.get("project_id") != scope["project_id"]:
             continue
@@ -258,6 +302,8 @@ def claim_authority(path, binding, scope, entries):
         if row.get("resolution_type") == "task_authorization_ended" and same_task:
             raise ValueError("task authorization has a registered terminal record")
         prior = row.get("task_approval_sha256")
+        if row["kind"] == "send_intent" and same_task and prior in ancestors | {current} and row["entry_id"] not in cancelled:
+            started_version = True
         if row["kind"] != "send_intent" or not prior or prior == current or row["entry_id"] in cancelled:
             continue
         prior_ancestors = set(row.get("task_ancestors", ()))
@@ -269,6 +315,9 @@ def claim_authority(path, binding, scope, entries):
                 entries, scope["project_id"], row["review_id"], row["point"], scope["canonical"])
             if any(pending["entry_id"] == row["entry_id"] for pending in summary["unresolved_intents"]):
                 raise ValueError("previous task approval still has an unreconciled request")
+    if version_link and not started_version and (not version_review or not review_evidence.same_file_proof(
+            (binding.get("version") or {}).get("parent"), version_link["receipt"])):
+        raise ValueError("first request in a version task must use its authorized passed predecessor")
     return {"task_approval_sha256": current, "task_ancestors": sorted(ancestors),
             "task_id": data["task_id"], "task_started_at": data["started_at"]}
 
@@ -336,8 +385,9 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
                 and (deadline - now).total_seconds() < timeout + data.get("closeout_seconds", 0))):
         raise ValueError("task time budget exhausted or insufficient closeout time")
     if entries is not None:
-        start = min(timestamp(item["started_at"]) for item, *_ in chain.values())
-        capped = next((item for item, *_ in chain.values() if "max_requests" in item), None)
+        segment = list(task_segment(chain))
+        start = min(timestamp(item["started_at"]) for item, *_ in segment)
+        capped = next((item for item, *_ in segment if "max_requests" in item), None)
         if capped is not None:
             used = request_count(entries, scope, start)
             if used + capped["reserved_requests"] >= capped["max_requests"]:

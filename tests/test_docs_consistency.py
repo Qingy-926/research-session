@@ -18,6 +18,7 @@ CHECKED_DOCS = (
     ROOT / "README.md",
     ROOT / "docs" / "install.md",
     ROOT / "docs" / "versioning-release.md",
+    ROOT / "docs" / "continuity-version-review.md",
     ROOT / "contracts" / "README.md",
 )
 BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -166,6 +167,24 @@ def test_local_links_and_repo_paths_exist():
             if not token.startswith(REPO_PATH_PREFIXES):
                 continue
             assert (ROOT / token).exists(), (doc.name, token)
+
+
+def test_continuity_guide_resolves_in_skill_only_installation(tmp_path):
+    import shutil
+
+    installed = tmp_path / "research-session"
+    shutil.copytree(SKILLS / "research-session" / "references", installed / "references")
+    guide = installed / "references" / "continuity-version-review.md"
+    for name in ("independent-review.md", "plugin-invocation.md"):
+        source = guide.with_name(name)
+        links = [target for target in LINK.findall(read(source)) if "continuity-version-review.md" in target]
+        assert links, name
+        for target in links:
+            path, _, anchor = target.partition("#")
+            assert (source.parent / path).resolve() == guide.resolve()
+            if anchor:
+                headings = re.findall(r"^#+ (.+)$", read(guide), flags=re.MULTILINE)
+                assert anchor in [heading.lower().replace(" ", "-") for heading in headings]
 
 
 def test_no_unverified_release_claims():

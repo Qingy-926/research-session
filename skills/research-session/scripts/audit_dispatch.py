@@ -2153,13 +2153,17 @@ def _run_review(args, offline_transport):
         if args.task_approval and args.dry_run:
             import review_task
             review_task.validate(args.task_approval, binding, scope, args.timeout, task_history)
-            review_task.claim_authority(args.task_approval, binding, scope, task_history)
+            review_task.claim_authority(args.task_approval, binding, scope, task_history,
+                                        version_review=args.version_review)
         if args.dry_run and not previous and not unattended:
             review_ledger.validate_first_send(task_history, scope, binding)
         if args.dry_run and baseline and not unattended:
             review_ledger.validate_continuation(
                 ledger_summary, binding, args.previous, baseline, cycle_of(previous),
                 recovered_previous=recovered_previous)
+        if args.dry_run and args.version_review:
+            review_ledger.validate_version_predecessor(
+                ledger_summary, binding, args.previous, previous, cycle_of(previous))
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
 

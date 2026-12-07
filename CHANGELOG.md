@@ -10,6 +10,12 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.10.0] - local source date: 2026-12-07
+
+- Support a separately approved version-review task anchored to the latest pass.
+- Validate new version candidates offline and check the latest pass during dispatch preview and atomic claim.
+- Ship the continuity guide in the skill and replay exact compatible rule transitions before release.
+
 ## [7.9.0] - local source date: 2026-12-07
 
 - Add strict figure delivery checks that bind the four exports, retained baselines, and visual review. Keep ordinary figure checks available for iteration.
