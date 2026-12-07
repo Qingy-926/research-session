@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Trae / Codex / Claude 插件。当前 **7.8.0** 按交付范围加载对应流程，支持从已分析结果制图及从项目方法制作可编辑架构图。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.9.0** 按交付范围加载对应流程，支持从已分析结果制图及从项目方法制作可编辑架构图。
 
 ## What this project is
 
@@ -15,6 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
+- Version **7.9.0** adds strict figure delivery checks and a read-only review ledger backfill preview. Source and host acceptance remain separate.
 - Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
 - Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout.
 - Version **7.6.0** continues reviews on the same chain when there is verified progress. Check the current approval before each submission and bind its predecessor when adding a new approval.
@@ -29,19 +30,15 @@ What it deliberately does **not** do:
 
 Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/install.md](docs/install.md). Summary:
 
-### Trae
-
-1. Copy the whole plugin directory into Trae's plugin directory, keeping `.trae-plugin/` and `skills/` together.
-2. Restart Trae or trigger the host's plugin reload.
-3. Select Research Session in a session and confirm the `research-session` entry skill and its sub-skills are listed.
-
 ### Codex
 
 1. Place the same directory in Codex's marketplace plugin directory, named `research-session`.
-2. Let Codex read `.codex-plugin/plugin.json` (version `7.8.0`, same metadata as the Trae manifest).
+2. Let Codex read `.codex-plugin/plugin.json`.
 3. Confirm the entry skill and sub-skills are visible in a session.
 
-Both hosts share one source tree; the three manifests must stay identical in version and metadata.
+### Claude
+
+Use the plugin manager or install the skills through Claude's user skill directory, as described in [docs/install.md](docs/install.md#claude-安装).
 
 ### Codex++ Research Session
 
@@ -105,7 +102,7 @@ consumer checks are described in [continuity and version reviews](docs/continuit
 Existing projects keep their layout; `.review-project.json` may optionally declare a relative
 `reviews_dir`. Project identity and cumulative request history do not change with that location.
 
-The versioned v1 contracts (provider/adapter, run manifest, recovery semantics) are documented in [contracts/README.md](contracts/README.md). Run manifests are **off by default**: set `RESEARCH_SESSION_RUN_MANIFEST_DIR` to have the review dispatch, preflight, and autonomous-control scripts write one redacted `<run_id>.json` per run; nothing is written when the variable is unset. There is no telemetry service.
+The versioned v1 contracts (provider/adapter, run manifest, recovery semantics) are documented in [contracts/README.md](contracts/README.md). Run manifests are **off by default**: set `RESEARCH_SESSION_RUN_MANIFEST_DIR` to opt into redacted `<run_id>.json` files for supported dispatch and autonomous-control runs. Local review preflight and dispatch dry runs do not write manifests. There is no telemetry service.
 
 ## First-review contract for isolated candidates
 
@@ -132,7 +129,7 @@ research-quality gains.
 
 ## Limitations and unverified items
 
-- Clean-machine installation, real Trae/Codex plugin loading, and real provider calls have not been verified; tests mark them as explicit skips rather than passes.
+- Clean-machine installation, natural-language figure generation in fresh Codex and Claude sessions, and real provider calls are not covered by the offline suite.
 - The code uses `X | None` and `dict[str, ...]`, so Python 3.10+ is required; 3.12.3 (Ubuntu) and 3.13.5 (Windows) have been exercised, 3.10 has not.
 - GitHub Actions runs the offline matrix defined in `.github/workflows/`. Release packages are built reproducibly with `tools/package_release.py`.
 - Deep retrieval, real training, long-running monitoring, and a complete reviewer-response letter workflow are outside this release.

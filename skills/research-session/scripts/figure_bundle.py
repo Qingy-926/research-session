@@ -4,6 +4,21 @@ import hashlib
 import io
 import json
 import math
+from pathlib import Path
+
+
+def list_styles():
+    directory = Path(__file__).resolve().parents[1] / "styles"
+    entries = []
+    for path in sorted(directory.glob("*.json")):
+        style = json.loads(path.read_text(encoding="utf-8"))
+        entries.append({"name": style.get("name", path.stem), "label": style.get("label", path.stem)})
+    return entries
+
+
+def list_templates():
+    path = Path(__file__).resolve().parents[1] / "templates" / "index.json"
+    return object_at(json.loads(path.read_bytes()), "index")["templates"]
 
 
 def sha256(raw):

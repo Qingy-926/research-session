@@ -29,6 +29,23 @@ def test_list_styles_and_templates():
         assert name in templates.stdout
 
 
+@pytest.mark.parametrize("args", [("--help",), ("list", "styles"), ("list", "templates")])
+def test_figure_discovery_without_site_packages(args):
+    result = subprocess.run([sys.executable, "-S", str(SCRIPT), *args], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_flow_check_rejects_missing_declared_png(tmp_path):
+    pytest.importorskip("matplotlib")
+    output = tmp_path / "flow"
+    assert run("render", EXAMPLES / "workflow-digits.json", output, "--style", "nature").returncode == 0
+    assert run("check", output).returncode == 0
+    (output / "workflow.png").unlink()
+    result = run("check", output, "--json")
+    assert result.returncode == 2, result.stdout
+    assert "missing workflow.png" in result.stdout
+
+
 def test_flow_renders_with_each_style(tmp_path):
     pytest.importorskip("matplotlib")
     for style in ("ieee", "nature", "thesis", "slides"):

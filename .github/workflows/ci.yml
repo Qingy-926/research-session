@@ -30,7 +30,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install test tooling
-        run: python -m pip install --disable-pip-version-check pytest==8.3.4
+        run: python -m pip install --disable-pip-version-check pytest==8.3.4 matplotlib==3.10.0 python-pptx==1.0.2 openpyxl==3.1.5
 
       - name: Compile Python sources
         env:
@@ -44,7 +44,18 @@ jobs:
         run: python -m pytest tests skills/research-session/tests --collect-only -q
 
       - name: Offline test suite
-        run: python -m pytest tests skills/research-session/tests -q
+        run: python -m pytest tests skills/research-session/tests -q --junitxml=offline-tests.xml
+
+      - name: Require the figure tests to run without skips
+        shell: pwsh
+        run: |
+          $cases = ([xml](Get-Content offline-tests.xml -Raw)).testsuites.testsuite.testcase
+          foreach ($module in 'test_figure_skill', 'test_figure_pptx', 'test_figure_ecg_catalog', 'test_medical_figure') {
+            $group = @($cases | Where-Object { $_.classname -eq "tests.$module" })
+            if (-not $group.Count -or ($group | Where-Object { $null -ne $_.skipped })) {
+              throw "Required figure tests were missing or skipped: $module"
+            }
+          }
 
       - name: Golden evaluations
         run: python -m pytest tests/golden -q

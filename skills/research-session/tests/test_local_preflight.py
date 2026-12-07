@@ -86,8 +86,31 @@ def test_preflight_reports_actual_loaded_source_and_matching_rules(fixture):
     assert result["blocked_steps"] == ["register", "finalize", "automatic_rerun"]
 
 
+def test_preflight_rejects_mismatched_claude_manifest(tmp_path):
+    import shutil
+
+    package = tmp_path / "package"
+    skill = package / "skills" / "research-session"
+    shutil.copytree(ROOT / "scripts", skill / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "references", skill / "references")
+    shutil.copyfile(ROOT / "SKILL.md", skill / "SKILL.md")
+    for host in (".codex-plugin", ".claude-plugin"):
+        (package / host).mkdir()
+        shutil.copyfile(ROOT.parents[1] / host / "plugin.json", package / host / "plugin.json")
+    script = skill / "scripts" / SCRIPT.name
+    args = [sys.executable, "-B", str(script), "--pack", str(tmp_path / "missing"),
+            "--point", "2", "--inputs", str(tmp_path / "missing.json")]
+    baseline = subprocess.run(args, capture_output=True, check=False)
+    assert "runtime" in json.loads(baseline.stdout)
+    (package / ".claude-plugin" / "plugin.json").write_text('{"version":"0.0.1"}', encoding="utf-8")
+    drift = subprocess.run(args, capture_output=True, check=False)
+    report = json.loads(drift.stdout)
+    assert drift.returncode == 2 and "runtime" not in report
+    assert "manifests disagree" in report["rules"]["reason"]
+
+
 @pytest.mark.parametrize("valid", [True, False], ids=["ready", "refused"])
-def test_preflight_records_opted_in_normal_returns(fixture, monkeypatch, valid):
+def test_preflight_never_writes_run_manifest(fixture, monkeypatch, valid):
     manifests = fixture["root"] / "run-manifests"
     monkeypatch.setenv("RESEARCH_SESSION_RUN_MANIFEST_DIR", str(manifests))
     if not valid:
@@ -95,11 +118,7 @@ def test_preflight_records_opted_in_normal_returns(fixture, monkeypatch, valid):
     code, result = invoke(fixture, receipt=False)
     assert code == (0 if valid else 2)
     assert result["ready"] is valid
-    written = list(manifests.glob("*.json"))
-    assert len(written) == 1
-    manifest = json.loads(written[0].read_text(encoding="utf-8"))
-    assert manifest["status"] == ("completed" if valid else "stopped")
-    assert manifest["error"] == result.get("error")
+    assert not manifests.exists()
 
 
 def test_preflight_uses_receipt_model_when_model_flag_is_omitted(fixture):

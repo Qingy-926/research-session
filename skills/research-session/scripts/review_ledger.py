@@ -1379,16 +1379,23 @@ def _scan_updates(project_root, project_id, existing, records, coverage):
     return records
 
 
-def _register_scan_locked(project_root, project_id, home, path, records, coverage):
+def _current_scan_rows(records):
     # Owners can release or replace a guard between discovery and registration.
-    records = [row for row in records if row["kind"] != "lock" or _same_lock_generation(row)]
-    records = _scan_updates(project_root, project_id, read_entries(home), records, coverage)
-    added = _append_locked(home, path, records)
+    return [row for row in records if row["kind"] != "lock" or _same_lock_generation(row)]
+
+
+def _scan_summary(project_root, project_id, added, coverage, *, read_only=False):
     counts: dict[str, int] = {}
     for entry in added:
         counts[entry["kind"]] = counts.get(entry["kind"], 0) + 1
     return {"project_id": project_id, "project_root": project_root,
-            "appended": len(added), "kinds": counts, "coverage": coverage_summary(coverage)}
+            ("would_append" if read_only else "appended"): len(added),
+            "kinds": counts, "coverage": coverage_summary(coverage)}
+
+
+def _register_scan_locked(project_root, project_id, home, path, records, coverage):
+    records = _scan_updates(project_root, project_id, read_entries(home), _current_scan_rows(records), coverage)
+    return _scan_summary(project_root, project_id, _append_locked(home, path, records), coverage)
 
 
 def preflight(home: str | None, scope: dict[str, str], review_id: str, point: int, *, read_only=False) -> dict[str, Any]:
@@ -1505,16 +1512,29 @@ def find_project_roots(root: str) -> list[str]:
     return found
 
 
-def backfill(root: str, home: str | None) -> dict[str, Any]:
+def backfill(root: str, home: str | None, *, read_only=False) -> dict[str, Any]:
     projects = find_project_roots(root)
     if not projects:
         raise ValueError("未找到项目目录；请给出 project-<编号>-* 项目或包含项目的上级目录")
     results = []
     for project in projects:
-        scope = {"project_root": project, "canonical": canonical_reviews(project),
-                 "project_id": project_identity(project)}
-        results.append(scan_and_register(project, scope["project_id"], scope["canonical"], home))
-    return {"root": norm_path(root), "ledger": ledger_path(home), "projects": results}
+        project_id, canonical = project_identity(project), canonical_reviews(project)
+        if not read_only:
+            results.append(scan_and_register(project, project_id, canonical, home))
+            continue
+        verify_ledger_scope(home, project)
+        records, coverage = scan_project(project, project_id, canonical)
+        existing = read_entries(home)
+        known = {row["entry_id"] for row in existing}
+        added = []
+        for row in _scan_updates(project, project_id, existing, _current_scan_rows(records), coverage):
+            entry_id = _fingerprint(row)
+            if entry_id not in known:
+                added.append(row)
+                known.add(entry_id)
+        results.append(_scan_summary(project, project_id, added, coverage, read_only=True))
+    return {"root": norm_path(root), "ledger": ledger_path(home), "projects": results,
+            **({"read_only": True} if read_only else {})}
 
 
 def resolve_intent(home: str | None, entry_id: str, note: str,

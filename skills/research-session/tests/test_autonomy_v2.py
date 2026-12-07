@@ -267,6 +267,27 @@ def test_finish_revalidates_every_required_output(task):
     assert code == 3 and "predecessor output changed" in result["error"]
 
 
+def test_backfill_dry_run_leaves_ledger_untouched_then_apply_is_idempotent(tmp_path, monkeypatch):
+    project = tmp_path / "project-997-redacted"
+    reviews = project / "01-资料/reviews"
+    reviews.mkdir(parents=True)
+    home = tmp_path / "ledger"
+    monkeypatch.setenv("RESEARCH_SESSION_LEDGER_DIR", str(home))
+    script = ROOT / "scripts/audit_dispatch.py"
+    code, preview = invoke(script, "--ledger-backfill", project, "--dry-run")
+    assert code == 0, preview
+    assert not home.exists()
+    assert preview["projects"][0]["would_append"] == 1
+    code, applied = invoke(script, "--ledger-backfill", project)
+    assert code == 0 and applied["projects"][0]["appended"] == 1
+    original = (home / "ledger.jsonl").read_bytes()
+    code, preview = invoke(script, "--ledger-backfill", project, "--dry-run")
+    assert code == 0 and preview["projects"][0]["would_append"] == 0
+    code, applied = invoke(script, "--ledger-backfill", project)
+    assert code == 0 and applied["projects"][0]["appended"] == 0
+    assert (home / "ledger.jsonl").read_bytes() == original
+
+
 def test_offline_artifacts_do_not_enter_ordinary_ledger(task, monkeypatch, tmp_path):
     _, _, project = task
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))

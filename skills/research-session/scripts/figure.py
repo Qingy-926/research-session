@@ -11,8 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from figure_kit import check_outputs, list_styles, list_templates, render
-from figure_bundle import object_at
+from figure_bundle import list_styles, list_templates, object_at
 
 
 def _print_styles():
@@ -55,6 +54,8 @@ def _produce(args):
         raise ValueError("--share and --include-tables apply only to medical figure exports")
     if route != "template" and args.style is not None:
         raise ValueError("--style applies only to template specs")
+    if route == "medical" and getattr(args, "pptx", False):
+        raise ValueError("--pptx is not supported for medical panel specs; use the PDF/SVG bundle")
 
     if route == "diagram":
         from research_diagram import build_bundle
@@ -65,6 +66,8 @@ def _produce(args):
 
         build_bundle(args.spec, args.output_dir, share=share, include_tables=include_tables, preview=preview)
     else:
+        from figure_kit import render
+
         report = render(args.spec, args.output_dir, args.style, preview=preview,
                         pptx=getattr(args, "pptx", False))
         if report is not None:
@@ -97,7 +100,10 @@ def main(argv=None):
     checking = commands.add_parser("check", help="recheck exports from an existing output directory")
     checking.add_argument("output_dir", type=Path)
     checking.add_argument("--json", action="store_true", help="print the check report as JSON")
-    checking.add_argument("--write", action="store_true", help="rewrite figure-check.json with this report")
+    check_mode = checking.add_mutually_exclusive_group()
+    check_mode.add_argument("--write", action="store_true", help="rewrite figure-check.json with this report")
+    check_mode.add_argument("--delivery-review", type=Path,
+                          help="require strict PPTX delivery checks and a bound visual sign-off JSON")
 
     args = parser.parse_args(argv)
     try:
@@ -106,7 +112,9 @@ def main(argv=None):
             return 0
         if args.command in ("preview", "render"):
             return _produce(args)
-        report = check_outputs(args.output_dir)
+        from figure_kit import check_outputs
+
+        report = check_outputs(args.output_dir, delivery_review=args.delivery_review)
         if args.write:
             (args.output_dir / "figure-check.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -116,7 +124,10 @@ def main(argv=None):
             _print_report(report)
         return 0 if report["status"] != "fail" else 2
     except (OSError, ValueError, ImportError, KeyError, OverflowError, csv.Error) as error:
-        print(f"figure: {error}", file=sys.stderr)
+        dependency = {"matplotlib": "matplotlib", "pptx": "python-pptx", "openpyxl": "openpyxl"}
+        package = dependency.get(getattr(error, "name", None))
+        hint = f"; install {package} in the Python environment used for figures" if package else ""
+        print(f"figure: {error}{hint}", file=sys.stderr)
         return 2
 
 

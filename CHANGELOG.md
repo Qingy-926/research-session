@@ -10,6 +10,13 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.9.0] - local source date: 2026-12-07
+
+- Add strict figure delivery checks that bind the four exports, retained baselines, and visual review. Keep ordinary figure checks available for iteration.
+- Add a read-only ledger backfill preview. Review preflight checks the Claude manifest when present and no longer writes a run manifest.
+- Detect incomplete flow exports, report unsupported medical PowerPoint requests, and allow CLI help and template listing without plotting libraries.
+- Document Codex and Claude as the installation and host acceptance targets; retain the legacy package manifest for package compatibility.
+
 ## [7.8.0] - local source date: 2026-12-05
 
 - Route local edits and figures directly. Start full drafts from a claim-to-evidence outline. Consolidate review authorization and recovery navigation.

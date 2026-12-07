@@ -1,6 +1,6 @@
 # 安装与配置
 
-本文件是 research-session 的安装唯一真源。同一份源码树同时提供 Trae 与 Codex 清单，共享 `skills/`、`scripts/`、`references/`、`contracts/` 与 `assets/`；两端安装都不依赖本机私有 marketplace 或 workspace。
+Codex 和 Claude 使用同一份 research-session 源码，共享 `skills/`、`scripts/`、`references/`、`contracts/` 与 `assets/`；发布包不依赖本机私有 marketplace 或 workspace。
 
 ## 目录形态
 
@@ -8,8 +8,9 @@
 
 ```
 research-session/
-├── .trae-plugin/plugin.json     # Trae 清单
-├── .codex-plugin/plugin.json    # Codex 清单（与 Trae 清单同一版本与元数据）
+├── .trae-plugin/plugin.json      # 旧包格式兼容，不用于宿主安装
+├── .codex-plugin/plugin.json    # Codex 清单
+├── .claude-plugin/plugin.json   # Claude 清单
 ├── skills/                      # 1 个入口技能 + 18 个子技能
 ├── scripts/                     # 通用治理 CLI
 ├── references/                  # 通用参考
@@ -18,21 +19,17 @@ research-session/
 └── docs/                        # 本安装说明与 provider 示例
 ```
 
-两份清单的 `version` 必须一致；运行时预检发现版本不一致会直接拒绝，而不是择一信任。
-
-## Trae 安装
-
-1. 将整个插件目录（含 `.trae-plugin/plugin.json` 与 `skills/`）放入 Trae 的插件目录。具体路径随 Trae 版本变化，以宿主设置为准；不要放进任何私有 marketplace 目录。
-2. 重启 Trae 或执行宿主的插件重新加载。
-3. 在会话中选择 Research Session，确认能看到 `research-session` 入口技能及其子技能。
-
-Trae 读取 `.trae-plugin/plugin.json`，`skills` 字段指向插件根下的 `./skills/`。
+插件包的三份清单 `version` 必须一致。运行时预检检查已存在的清单及技能版本；直接按技能目录安装时可没有外层插件清单。
 
 ## Codex 安装
 
 1. 将同一插件目录放入 Codex 的 marketplace 插件目录（保持目录名与清单 `name` 一致：`research-session`）。
-2. Codex 以 `plugin.json` 的 `version`（当前 `7.8.0`）识别与升级插件。
+2. Codex 以 `plugin.json` 的 `version`（当前 `7.9.0`）识别与升级插件。
 3. 在会话中确认入口技能与子技能可见。
+
+## Claude 安装
+
+从 Claude 的插件管理入口加载插件包，或按宿主的用户技能方式加载对应技能目录。单独安装入口技能不等于安装全部子技能。以新会话实际可调用的技能和运行时路径为准。
 
 ## 升级
 
@@ -54,7 +51,7 @@ Trae 读取 `.trae-plugin/plugin.json`，`skills` 字段指向插件根下的 `.
 
 ## 配置在线复核（可选）
 
-离线预检、只读治理与合成夹具不需要任何 provider。在线复核必须显式配置 Responses 端点与模型：
+离线预检、只读治理与合成夹具不需要任何 provider。`review_preflight.py` 只输出到 stdout，不写运行清单。在线复核必须显式配置 Responses 端点与模型：
 
 - 参考 `docs/provider-config.example.json` 创建自己的 provider 配置（只含 `url`、`model`、`provider`、`api_key_env` 四个键）；
 - 凭据只从 `api_key_env` 指定的环境变量读取，配置文件、日志与回执中都不出现密钥；
@@ -66,9 +63,10 @@ Trae 读取 `.trae-plugin/plugin.json`，`skills` 字段指向插件根下的 `.
 - **CLI 自检**：在插件根执行
   `python -m pytest tests skills/research-session/tests -q`。
   测试不访问网络；真实 provider 调用不在默认测试范围内。
-- **Trae/Codex 未识别插件**：
-  1. 确认对应目录存在且可解析：`.trae-plugin/plugin.json` / `.codex-plugin/plugin.json` / `.claude-plugin/plugin.json`；
-  2. 确认三份清单 `version` 一致且等于技能文件声明的 `7.8.0`；
+- **绘图自检**：在插件根执行 `python skills/research-session/scripts/figure.py list templates`，再用图库样例分别运行 `preview`、`render` 和 `check`。帮助和列表只需 Python；绘图需要 `matplotlib`，原生 PowerPoint 与可编辑框图需要 `python-pptx`，模板的 PPTX 工作簿核验还需要 `openpyxl`。安装到执行绘图的同一 Python 环境，例如 `python -m pip install matplotlib python-pptx openpyxl`。
+- **Codex 或 Claude 未识别插件**：
+  1. 确认对应宿主的清单存在且可解析；按技能目录安装时，确认安装了所需技能；
+  2. 确认包内清单的 `version` 一致且等于技能文件声明的 `7.9.0`；
   3. 确认清单 `skills` 指向的 `./skills/` 存在，且其中含 `research-session/SKILL.md`；
   4. 重新加载宿主。
 - **清单版本不一致**：预检直接报错（fail-closed），不会选用其中一份继续。
@@ -78,4 +76,4 @@ Trae 读取 `.trae-plugin/plugin.json`，`skills` 字段指向插件根下的 `.
 - 代码使用 `X | None` 与 `dict[str, ...]` 等语法，最低 Python 3.10；已在 3.12.3（Ubuntu）与 3.13.5（Windows）实机验证，3.10 尚未实机验证。
 - 已验证：Windows + Python 3.13.5 与 Ubuntu 24.04（WSL2）+ Python 3.12.3 的离线测试（离线夹具、契约、双端一致性），pytest 8.3.4。
 - CI 矩阵声明 Python 3.10 与 3.13（Windows/Ubuntu），但 GitHub Actions **尚未在线运行**；在 CI 通过前，不得把 3.10 写成已验证版本。
-- 未验证：干净环境中的实际安装、Trae 与 Codex 宿主的真实加载、以及真实 provider 的在线调用。这些项在测试中以显式 skip 记录，不冒充通过。
+- 离线测试不覆盖干净环境实装、Codex 和 Claude 新会话自然语言绘图、真实 provider 在线调用。

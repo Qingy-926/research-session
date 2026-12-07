@@ -3,7 +3,7 @@
 本目录是 research-session 5.0.0 的最小版本化契约，Trae 与 Codex 共用同一份文件；测试只依赖标准库，不引入 JSON Schema 库或遥测服务。
 
 - `provider-adapter.v1.json`：provider 配置允许的键只有 `url`、`model`、`provider`、`api_key_env`，与 `audit_dispatch.py` 的 `_provider_config` 严格一致。`api_key_env` 只写环境变量名，任何密钥值都不得写入配置、日志或回执。解析后的路由把 `wire_model` 视为 `model` 后仍应符合该 schema。
-- `run-manifest.v1.json`：每次 CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过；`completed` 仅表示进程正常结束（含 dry-run、只读查询），不是科学通过或授权。默认关闭：设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 后，`audit_dispatch.py`、`review_preflight.py`、`autonomy_run.py` 退出时各写一份 `<run_id>.json`，不覆盖既有文件；未设置则不产生文件。
+- `run-manifest.v1.json`：支持此功能的 CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过；`completed` 仅表示进程正常结束，不是科学通过或授权。默认关闭：设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 可让 `audit_dispatch.py` 与 `autonomy_run.py` 的适用命令写入 `<run_id>.json`，不覆盖既有文件。`review_preflight.py` 与 dispatch `--dry-run` 不写清单。
 - `recovery.v1.json`：暂停/恢复与错误语义的稳定字符串，逐项对应脚本真实输出；新增状态必须先改脚本再加枚举。
 
 ## 版本策略

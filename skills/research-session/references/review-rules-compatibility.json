@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "c4f057ef2580f284ccc4d671215041f74ae8c8542698ca03ed6664b6317e45ff",
+  "current_rules_sha256": "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4",
   "compatible_previous": {
+    "c4f057ef2580f284ccc4d671215041f74ae8c8542698ca03ed6664b6317e45ff": "7.8.0 to 7.9.0 adds read-only backfill preview and Claude manifest inspection, removes preflight file output, and clarifies figure delivery. Original receipt interpretation, scientific criteria, send claims and authorization remain unchanged. Revalidate original evidence for bounded historical inspection, preflight and remediation; no inherited pass, resend or execution authority.",
     "4da753166c4691f8c08866c9499cb4adcb78e9aeedfb62b2b23f80b16f5e44d7": "7.8.0 figure authoring adds template discovery, editable PowerPoint, and cross-format checks. Review criteria, evidence, authorization, original verdicts and dispatch logic are unchanged. Revalidate the original binding and evidence before bounded continuation. This entry grants no pass, resend or execution authority.",
     "37b64e26ad94827aca9ed7f3e8f18f12e58e6ae1f8b05eeeaa9410bfe20a3a71": "7.8.0 candidate adds an opt-in upstream figure and manuscript route. Review criteria, original verdicts, evidence and sending authority keep their prior meaning. Revalidate the original binding and authority before bounded historical preflight and remediation.",
     "0bb45db0610bf5b4585daae2808dc94c28d8ddcfdac36a7b989117bc4e6fb246": "7.7.0 to 7.8.0: authoring and figure routes change and existing review states are indexed in one guide. Revalidate the original binding, verdict, evidence and current authority. This exact pair supports bounded historical preflight and remediation and grants no pass or authority to send.",

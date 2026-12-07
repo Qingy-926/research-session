@@ -48,6 +48,8 @@ flowchart LR
 
 首次正式运行会登记项目身份使用的台账路径。同一用户账户下的不同会话、项目副本和格式纠正共用该登记。已有自定义台账的项目须继续指向原台账，变更目录前先核对历史和权威路径。
 
+回填前用 `python audit_dispatch.py --ledger-backfill <项目根> --ledger-dir <目标台账目录> --dry-run` 查看逐项目 `would_append`、记录种类和覆盖状态。预览不建台账、不取写锁、不改权威路径；它是当前只读快照，不是覆盖完整或可发送的批准。实际追加另获授权，去掉 `--dry-run`，再核对 `appended` 和覆盖状态；历史原件不改写，两种方式均不发送。
+
 发送异常后查看 `review_preflight.py` 的 `send_state`。若 `local_closeout_available` 与 `current_inputs_match` 均为真，等原发送进程退出，用原参数追加 `--finish-review`，从已保存的响应登记回执。登记后核对当前材料绑定。其余未知状态按下文核查。
 
 ### 统一复核恢复入口（仅台账维护）

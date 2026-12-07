@@ -21,7 +21,7 @@ from matplotlib.legend import Legend
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 
-from figure_bundle import installed_font_families, json_bytes, preview_png, save_bundle, sha256
+from figure_bundle import installed_font_families, json_bytes, list_templates, preview_png, save_bundle, sha256
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 STYLES_DIR = SKILL_ROOT / "styles"
@@ -75,19 +75,6 @@ def _choice(value, choices, field):
 
 def _sha(path: Path) -> str:
     return sha256(path.read_bytes())
-
-
-def list_styles():
-    entries = []
-    for path in sorted(STYLES_DIR.glob("*.json")):
-        style = _read_json(path)
-        entries.append({"name": style.get("name", path.stem), "label": style.get("label", path.stem)})
-    return entries
-
-
-def list_templates():
-    index = _object(_read_json(TEMPLATES_DIR / "index.json"), "index")
-    return index["templates"]
 
 
 def load_style(name: str):
@@ -1156,10 +1143,8 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
     checks.extend(_file_checks(files, style, meta["width_in"]))
     if pptx:
         checks.extend(_pptx_checks(files[f"{stem}.pptx"], meta["width_in"], meta["height_in"], parity, style))
-    output_hashes = ({name: sha256(data) for name, data in sorted(files.items())}
-                     if pptx or template not in STEMS or template in {"ecg-waveform", "roc"} else None)
-    if output_hashes is not None:
-        checks.append(_output_integrity(files, output_hashes))
+    output_hashes = {name: sha256(data) for name, data in sorted(files.items())}
+    checks.append(_output_integrity(files, output_hashes))
     report = {
         "status": _status(checks),
         "template": template,
@@ -1186,8 +1171,7 @@ def render(spec_path: Path, output_dir: Path, style_name=None, *, preview=False,
     if parity is not None:
         resolved["pptx_parity"] = parity
         report["pptx_exceptions"] = _pptx_exceptions(parity)
-    if output_hashes is not None:
-        resolved["output_sha256"] = output_hashes
+    resolved["output_sha256"] = output_hashes
     files["figure-spec.json"] = json_bytes(resolved)
     files["figure-check.json"] = json_bytes(report)
     save_bundle(output_dir, files)
@@ -1317,9 +1301,45 @@ def _pptx_checks(data: bytes, width_in: float, height_in: float, parity=None, st
     return checks
 
 
-def check_outputs(output_dir: Path):
+def _delivery_check(output_dir, resolved, files, checks, review_path):
+    from figure_pptx_plot import PLOT_TEMPLATES
+
+    required = {"pptx_data", "pptx_text", "pptx_geometry", "output_integrity",
+                "text_font_size", "text_bounds", "text_overlap", "svg_font_size", "pdf_fonts", "png_dpi"}
+    if resolved["template"] in PLOT_TEMPLATES:
+        required.add("grayscale_grid_text")
+    statuses = {check["name"]: check["status"] for check in checks}
+    problems = sorted(name for name in required if statuses.get(name) != "pass")
+    if not resolved.get("pptx_parity"):
+        problems.append("missing source PPTX parity baseline")
+    hashes = resolved.get("output_sha256")
+    if sorted(Path(name).suffix for name in files) != [".pdf", ".png", ".pptx", ".svg"]:
+        problems.append("expected PDF, PNG, PPTX and SVG")
+    try:
+        review = _object(_read_json(review_path), "delivery review")
+        if review.get("status") != "pass":
+            problems.append("visual review did not pass")
+        for field in ("reviewer", "environment"):
+            _text(review.get(field), f"delivery review {field}")
+        if not hashes or review.get("output_sha256") != hashes:
+            problems.append("visual review hashes do not match this bundle")
+        capture = review_path.parent / _text(review.get("capture"), "delivery review capture")
+        if _sha(capture) != review.get("capture_sha256"):
+            problems.append("visual review capture hash does not match")
+        baseline_hashes = {name: _sha(output_dir / name) for name in ("figure-spec.json", "figure-check.json")}
+        if baseline_hashes != review.get("baseline_sha256"):
+            problems.append("visual review baseline hashes do not match")
+    except (OSError, ValueError) as error:
+        problems.append(str(error))
+    return {"name": "delivery_review", "status": "fail" if problems else "pass",
+            "detail": "; ".join(problems) if problems else "required checks and visual sign-off match"}
+
+
+def check_outputs(output_dir: Path, *, delivery_review: Path | None = None):
     spec_path = output_dir / "figure-spec.json"
     if not spec_path.exists():
+        if delivery_review is not None:
+            raise ValueError("strict PPTX delivery requires a template figure-spec.json")
         if (output_dir / "sources.json").is_file():
             return _check_renderer_bundle(output_dir)
         raise ValueError("figure-spec.json: missing; run figure.py render first")
@@ -1343,6 +1363,11 @@ def check_outputs(output_dir: Path):
     checks = [previous[name] for name in ("text_font_size", "text_bounds", "text_overlap")
               if name in previous]
     integrity = _output_integrity(files, expected) if expected is not None else None
+    if expected is None:
+        missing = sorted(set(resolved.get("outputs", [])) - files.keys())
+        if missing:
+            checks.append({"name": "output_integrity", "status": "fail",
+                           "detail": "; ".join(f"missing {name}" for name in missing)})
     if integrity is None or integrity["status"] == "pass":
         checks.extend(_file_checks(files, style, float(resolved["width_in"])))
     if integrity is not None and integrity["status"] == "pass" and "grayscale_grid_text" in previous:
@@ -1359,7 +1384,14 @@ def check_outputs(output_dir: Path):
     if integrity is not None:
         checks.append(integrity)
     checks.append(_palette_entry(style))
-    result = {"status": _status(checks), "template": resolved["template"],
+    if delivery_review is not None:
+        checks.append(_delivery_check(output_dir, resolved, files, checks, delivery_review))
+        checks = [check for check in checks if check["name"] != "pptx_render_review"]
+    status = _status(checks)
+    if delivery_review is not None and any(check["status"] == "warn" and check["name"] != "grayscale_palette"
+                                           for check in checks):
+        status = "fail"
+    result = {"status": status, "template": resolved["template"],
               "style": resolved["style"], "checks": checks}
     if "fonts" in resolved:
         result.update({key: resolved[key] for key in ("width_in", "height_in", "fonts")})

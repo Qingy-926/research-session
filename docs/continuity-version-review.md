@@ -22,7 +22,7 @@ python -B "$RS_SKILL_ROOT/scripts/review_preflight.py" \
 ```
 
 The command does not send, scan/write the review ledger or read credentials.
-Remove `RESEARCH_SESSION_RUN_MANIFEST_DIR` for a completely file-read-only run.
+Local preflight prints its report to stdout and does not write a run manifest, even when `RESEARCH_SESSION_RUN_MANIFEST_DIR` is set. Redirect stdout explicitly when saving a new copy is authorized.
 Output retains the v1 `ready`, exit-code and gate-flag meanings. Additive facts:
 
 - `rules`: current, compatible or unknown, with exact rule digests and action scope.

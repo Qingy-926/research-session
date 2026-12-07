@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Plugin version and host (Trae or Codex), plus OS and Python version.
-      placeholder: "5.0.0 / Trae / Windows 11 / Python 3.13.5"
+      description: Plugin version and host (Codex or Claude), plus OS and Python version.
+      placeholder: "7.9.0 / Codex / Windows 11 / Python 3.13.5"
     validations:
       required: true
   - type: textarea

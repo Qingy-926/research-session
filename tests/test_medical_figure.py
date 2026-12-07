@@ -115,10 +115,10 @@ def test_unified_medical_preview_is_local_and_keeps_export_guards(tmp_path, agre
     assert {path.name for path in preview.iterdir()} == {"preview.png"}
     assert (preview / "preview.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     output = tmp_path / "bundle"
-    for flag in ("--share", "--include-tables"):
+    for flag, reason in (("--share", "restricted"), ("--include-tables", "restricted"), ("--pptx", "--pptx")):
         run = subprocess.run([*command, "render", str(spec), str(output), flag], capture_output=True, text=True)
         assert run.returncode == 2
-        assert "restricted" in run.stderr
+        assert reason in run.stderr
         assert not output.exists()
     run = subprocess.run([*command, "render", str(spec), str(output)], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr

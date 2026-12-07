@@ -11,14 +11,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_dispatch as dispatch
-import run_manifest
 from review_continuity import (
     compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer, receipt_action,
     inspect_send_state,
 )
-
-LAST_RESULT: dict = {}
-
 
 def runtime_context() -> dict:
     root = Path(__file__).resolve().parents[1]
@@ -30,7 +26,7 @@ def runtime_context() -> dict:
     if version is None:
         raise ValueError("loaded skill version is missing")
     manifests = {}
-    for host in (".codex-plugin", ".trae-plugin"):
+    for host in (".codex-plugin", ".claude-plugin", ".trae-plugin"):
         package_path = root.parent.parent / host / "plugin.json"
         if package_path.is_file():
             manifests[host] = json.loads(package_path.read_bytes()).get("version")
@@ -51,19 +47,6 @@ def runtime_context() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    started = run_manifest.started_at()
-    LAST_RESULT.clear()
-    try:
-        code = _main(argv)
-    except SystemExit as stopped:
-        code = stopped.code if isinstance(stopped.code, int) else 2
-        run_manifest.record_run(LAST_RESULT, code, started)
-        raise
-    run_manifest.record_run(LAST_RESULT, code, started)
-    return code
-
-
-def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", required=True)
     parser.add_argument("--point", required=True, type=int, choices=(1, 2, 3))
@@ -245,7 +228,6 @@ def _main(argv: list[str] | None = None) -> int:
     if "unreconciled_send" in result["blocked_conditions"]:
         result["ready"] = False
     result["inspection_complete"] = "runtime" in result and dimensions["files"]["state"] != "not_checked"
-    LAST_RESULT.update(result)
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result["ready"] else 2
 

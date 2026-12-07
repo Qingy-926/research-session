@@ -1590,7 +1590,7 @@ def parse_command():
     ap.add_argument("--no-stream", action="store_true", help="关闭流式（默认流式）")
     ap.add_argument("--probe", action="store_true", help="只探活 GET /v1/models")
     ap.add_argument("--ledger-dir", help="复核台账目录；默认 ~/.agents/state/research-review")
-    ap.add_argument("--ledger-backfill", metavar="ROOT", help="只读扫描项目并回填复核台账；不送审")
+    ap.add_argument("--ledger-backfill", metavar="ROOT", help="扫描项目并回填复核台账；加 --dry-run 只预览，不送审")
     ap.add_argument("--resolve-ledger", metavar="ENTRY_ID", help="解除已核查的发送意图；须配 --ledger-note")
     ap.add_argument("--ledger-note", help="解除发送意图的依据")
     ap.add_argument("--ledger-receipt", help="人工核对历史已发送意图对应的回执")
@@ -1841,12 +1841,9 @@ def _dispatch_main(*, offline_transport=None):
                                       and args.retry_truncated_tokens <= args.max_output_tokens):
         emit({"ok": False, "stage": "args", "error": "输出cap须为正，截断重试cap须大于首次cap"}, 2)
 
-    if args.dry_run and args.ledger_backfill:
-        emit({"ok": False, "stage": "args", "error": "--dry-run cannot modify the review ledger"}, 2)
-
     if args.ledger_backfill:
         try:
-            summary = review_ledger.backfill(args.ledger_backfill, args.ledger_dir)
+            summary = review_ledger.backfill(args.ledger_backfill, args.ledger_dir, read_only=args.dry_run)
             emit({"ok": True, "stage": "ledger_backfill", "local_only": True, **summary}, 0)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             emit({"ok": False, "stage": "ledger_backfill", "error": str(exc)}, 2)

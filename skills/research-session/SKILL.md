@@ -5,7 +5,7 @@ description: Use when starting or resuming a research project, reading papers, d
 
 # 科研任务入口
 
-版本 v7.8.0（2026-12-05）。
+版本 v7.9.0（2026-12-07）。
 
 ## 默认推进
 

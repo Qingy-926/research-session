@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,41 @@ def check(output):
     result = run("check", output, "--json")
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)
+
+
+def test_pptx_delivery_requires_visual_signoff_bound_to_four_outputs(tmp_path):
+    pytest.importorskip("pptx")
+    output = tmp_path / "waveform"
+    result = run("render", EXAMPLES / "ecg-waveform.json", output, "--pptx")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert run("check", output).returncode == 0
+    review = tmp_path / "review.json"
+    assert run("check", output, "--delivery-review", review).returncode == 2
+    fingerprints = json.loads((output / "figure-spec.json").read_bytes())["output_sha256"]
+    capture = tmp_path / "capture.txt"
+    capture.write_bytes(b"synthetic sign-off fixture, not an Office review")
+    record = {"status": "pass", "reviewer": "fixture reviewer", "environment": "fixture Office",
+              "output_sha256": fingerprints, "capture": capture.name,
+              "capture_sha256": sha256(capture.read_bytes()).hexdigest(),
+              "baseline_sha256": {name: sha256((output / name).read_bytes()).hexdigest()
+                                  for name in ("figure-spec.json", "figure-check.json")}}
+    review.write_text(json.dumps(record), encoding="utf-8")
+    result = run("check", output, "--delivery-review", review, "--json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["status"] == "pass"
+    assert run("check", output, "--delivery-review", review, "--write").returncode == 2
+    capture.write_bytes(b"changed capture")
+    assert run("check", output, "--delivery-review", review).returncode == 2
+    capture.write_bytes(b"synthetic sign-off fixture, not an Office review")
+    for update in ({"status": "review"}, {"output_sha256": {**fingerprints, "ecg-waveform.pptx": "0" * 64}}):
+        review.write_text(json.dumps({**record, **update}), encoding="utf-8")
+        assert run("check", output, "--delivery-review", review).returncode == 2
+    baseline = output / "figure-spec.json"
+    resolved = json.loads(baseline.read_bytes())
+    del resolved["pptx_parity"]
+    baseline.write_text(json.dumps(resolved), encoding="utf-8")
+    review.write_text(json.dumps(record), encoding="utf-8")
+    assert run("check", output, "--delivery-review", review).returncode == 2
 
 
 def texts(deck):

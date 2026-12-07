@@ -56,6 +56,8 @@ For a historical nondefault review model, give its original `--model` explicitly
 
 For a Responses receipt or a registered legacy route, the check retains only its structurally valid historical `route` binding and reports `route_validation=historical_binding_only`, `current_route_verified=false`. Legacy recognition is read-only and does not configure a current transport. Neither `receipt_current` nor `ready` verifies the current service route, reviewer identity or availability. The listed research actions remain blocked by this check alone even when local materials match; their existing authorization and review gates still apply. Use `-B` as shown to suppress Python bytecode-cache writes.
 
+To preview a history import without touching the target ledger, use `python -B "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --ledger-backfill <project-root> --ledger-dir <target-directory> --dry-run`. Review `would_append` and coverage; only omit `--dry-run` for an authorized append. See [ledger history](independent-review.md) for the difference from review preflight.
+
 ## Profile lookup fallback
 
 1. Project root `governance-profile.json`.
