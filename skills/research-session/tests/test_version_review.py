@@ -447,7 +447,7 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(len(closure.Proxy.requests), before + 1)
 
     def test_interrupted_version_initial_can_use_one_bound_replacement(self):
-        from test_unknown_replacement import ledger, reserve
+        from test_unknown_replacement import add_supplement, ledger, reserve
 
         predecessor = pathlib.Path(os.environ.get("RS_TEST_VERSION_REPLACEMENT_PREDECESSOR") or closure.SCRIPT)
         current_dispatch = predecessor == closure.SCRIPT
@@ -455,7 +455,7 @@ class VersionReviewTest(unittest.TestCase):
         with patch.object(closure, "SCRIPT", predecessor):
             previous = self.first_pass(old_task)
         previous_bytes = previous.read_bytes()
-        terms = "Approved to resend this review once and accept duplicate delivery and charges."
+        terms = "Approved to review the fixture."
         new_task = self.new_version_task(old_task, previous, terms=terms)
         options = self.version_materials(previous, approval=new_task)
         candidate = self.pack("version-first.md")
@@ -481,9 +481,8 @@ class VersionReviewTest(unittest.TestCase):
         assessment.update(
             decision="reserve_one_replacement", outcome="unknown", operator="fixture",
             reviewed_at=ledger.utc_now(), basis="bound originals inspected",
-            limitations="remote outcome unknown", review_record=ledger._bound_file(str(note)),
-            duplicate_risk_authority=json.loads(new_task.read_bytes())["approval_source"],
-            authorization_excerpt=terms, duplicate_cost_and_delivery_covered=True)
+            limitations="remote outcome unknown", review_record=ledger._bound_file(str(note)))
+        add_supplement(self, assessment)
         replacement = reserve(self, home, entry, assessment)
         retry = (*options, "--replace-unknown", replacement["replacement_of"])
         new_pack = self.pack("version-replacement.md")

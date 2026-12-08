@@ -1797,6 +1797,8 @@ def _normal_release_valid(lock: dict[str, Any], group: list[dict[str, Any]]) -> 
 
 
 def _aware_epoch(value: str) -> float:
+    if not isinstance(value, str):
+        raise ValueError("recovery timestamps require a timezone")
     moment = datetime.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value))
     if moment.tzinfo is None:
         raise ValueError("recovery timestamps require a timezone")
@@ -2015,17 +2017,38 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
             raise ValueError("original task approval cannot be verified")
         approved = _read_json(approval["path"])
         source = approved["approval_source"]
+        authority = value.get("duplicate_risk_authority")
         excerpt = value.get("authorization_excerpt")
+        latest_attempt = max(_aware_epoch(item["created_at"]) for item in
+                             target["attempts"] or [{"created_at": target["intent_created_at"]}])
+        reviewed = _aware_epoch(value["reviewed_at"])
         if (approved.get("allow_unknown_replacement", True) is not True
-                or _bound_file(source["path"]) != source or value.get("duplicate_risk_authority") != source
+                or _bound_file(source["path"]) != source
                 or value.get("duplicate_cost_and_delivery_covered") is not True
                 or not isinstance(excerpt, str) or not excerpt.strip()
-                or excerpt not in open_text_source(source["path"])
-                or _aware_epoch(value["reviewed_at"]) < max(_aware_epoch(item["created_at"]) for item in
-                    target["attempts"] or [{"created_at": target["intent_created_at"]}])):
-            raise ValueError("bind the original authority and its terms covering possible duplicate cost and delivery")
-        if not _explicit_replacement_terms(excerpt, source["path"]):
-            raise ValueError("original authority must cover a new delivery and a possible duplicate charge")
+                or reviewed < latest_attempt):
+            raise ValueError("verify the original task authority for possible duplicate cost and delivery")
+        if "supplemental_authorization" in value:
+            supplement = value["supplemental_authorization"]
+            identity = {"intent_entry_id": target["intent_entry_id"],
+                        "guard_id": target["lock"]["guard_id"], "pack_sha256": target["pack_sha256"]}
+            if (not isinstance(supplement, dict) or not isinstance(authority, dict)
+                    or not isinstance(authority.get("path"), str)
+                    or _bound_file(authority["path"]) != authority
+                    or norm_path(authority["path"]) == norm_path(source["path"])
+                    or any(supplement.get(key) != expected for key, expected in identity.items())):
+                raise ValueError("supplemental authorization must bind the original intent, guard and package")
+            approved_at = supplement.get("approved_at")
+            authority_text = open_text_source(authority["path"])
+            if (not latest_attempt <= _aware_epoch(approved_at) <= reviewed
+                    or approved_at not in authority_text
+                    or any(expected not in authority_text for expected in identity.values())):
+                raise ValueError("supplemental authorization must record the bound request and approval time")
+        elif authority != source:
+            raise ValueError("bind the original authority or a request-specific supplemental authorization")
+        if (excerpt not in open_text_source(authority["path"])
+                or not _explicit_replacement_terms(excerpt, authority["path"])):
+            raise ValueError("authority must cover a new delivery and a possible duplicate charge")
         return value
     if bool(target["receipts"]) != (value["decision"] == "reconcile_receipted_send"):
         raise ValueError("receipt state requires its distinct reconciliation decision")

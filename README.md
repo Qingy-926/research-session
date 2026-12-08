@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.10.1** 源码候选支持新版复核预检、通过后另行批准的任务接续，以及新版首审中断后经授权的一次补发。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.10.2** 源码候选支持新版复核预检、通过后另行批准的任务接续，以及为终态未知的请求绑定独立补充授权后补发一次。
 
 ## What this project is
 
@@ -15,7 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
-- Version **7.10.1** validates new version-review candidates locally, supports a new task linked to a passed predecessor, and allows one authorized replacement for an interrupted initial review.
+- Version **7.10.2** validates new version-review candidates locally, supports a new task linked to a passed predecessor, and binds a separate approval for one replacement of an unknown send.
 - Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
 - Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout.
 - Version **7.6.0** continues reviews on the same chain when there is verified progress. Check the current approval before each submission and bind its predecessor when adding a new approval.

@@ -10,6 +10,10 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.10.2] - local source date: 2026-12-08
+
+- Bind a separate user decision covering duplicate delivery and billing after an unknown send. The replacement keeps the original approval, limits, and single-use reservation.
+
 ## [7.10.1] - local source date: 2026-12-08
 
 - Allow one authorized replacement for an interrupted initial review of a new material revision, reusing the existing recovery reservation and atomic claim.

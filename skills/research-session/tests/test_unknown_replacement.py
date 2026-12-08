@@ -125,6 +125,75 @@ def test_explicit_duplicate_delivery_and_charge_need_no_separate_quota(client):
     assert len(task.closure.Proxy.requests) == 2
 
 
+def add_supplement(client, assessment, approved_at=None):
+    terms = "Approved to resend this review once and accept duplicate delivery and charges."
+    decision = client.project / "supplemental-decision.md"
+    target = assessment["target"]
+    approved_at = approved_at or ledger.utc_now()
+    decision.write_text(
+        "\n".join((terms, target["intent_entry_id"], target["lock"]["guard_id"],
+                   target["pack_sha256"], approved_at)),
+        encoding="utf-8")
+    assessment.update(
+        duplicate_risk_authority=ledger._bound_file(str(decision)),
+        authorization_excerpt=terms,
+        supplemental_authorization={
+            "intent_entry_id": target["intent_entry_id"],
+            "guard_id": target["lock"]["guard_id"],
+            "pack_sha256": target["pack_sha256"],
+            "approved_at": approved_at,
+        },
+    )
+    assessment["reviewed_at"] = ledger.utc_now()
+    return decision
+
+
+def test_explicit_supplement_can_bind_unknown_send_without_rewriting_original(client):
+    home, entry, assessment, args, old = unknown_case(
+        client, limit=None, terms="Approved to review the fixture.")
+    approval, original_decision = client.approval_files[:2]
+    originals = [path.read_bytes() for path in (approval, original_decision, old)]
+    decision = add_supplement(client, assessment)
+    wrong = dict(assessment, supplemental_authorization=dict(
+        assessment["supplemental_authorization"], intent_entry_id="another-intent"))
+    with pytest.raises(ValueError, match="authority|authorization"):
+        reserve(client, home, entry, wrong)
+    assert len(task.closure.Proxy.requests) == 1
+    reserved = reserve(client, home, entry, assessment)
+    replacement_args = [*args, "--replace-unknown", reserved["replacement_of"]]
+    decision_bytes = decision.read_bytes()
+    decision.write_bytes(decision_bytes + b"\nchanged")
+    assert client.invoke(client.pack("drifted-authority.md"), extra=replacement_args)[0].returncode == 2
+    assert len(task.closure.Proxy.requests) == 1
+    decision.write_bytes(decision_bytes)
+    run, result = client.invoke(client.pack("supplemental-replacement.md"), extra=replacement_args)
+    assert run.returncode == 0, result
+    assert len(task.closure.Proxy.requests) == 2
+    assert [path.read_bytes() for path in (approval, original_decision, old)] == originals
+
+
+@pytest.mark.parametrize(("limit", "permitted", "approved_at", "omit_time", "reason"), [
+    (1, True, None, False, "budget"),
+    (2, False, None, False, "authority"),
+    (2, True, "2000-01-01T00:00:00Z", False, "authoriz"),
+    (2, True, "2099-01-01T00:00:00Z", False, "authoriz"),
+    (2, True, None, True, "authoriz"),
+])
+def test_supplement_requires_live_budget_permission_and_bound_time(
+        client, limit, permitted, approved_at, omit_time, reason):
+    home, entry, assessment, _, _ = unknown_case(
+        client, limit=limit, permitted=permitted, terms="Approved to review the fixture.")
+    decision = add_supplement(client, assessment, approved_at=approved_at)
+    if omit_time:
+        time = assessment["supplemental_authorization"]["approved_at"]
+        decision.write_text(decision.read_text(encoding="utf-8").replace(time, ""), encoding="utf-8")
+        assessment["duplicate_risk_authority"] = ledger._bound_file(str(decision))
+    with pytest.raises(ValueError, match=reason):
+        reserve(client, home, entry, assessment)
+    assert len(task.closure.Proxy.requests) == 1
+    assert Path(assessment["target"]["lock"]["path"]).exists()
+
+
 def test_authority_ended_after_reservation(client):
     home, entry, assessment, args, _ = unknown_case(client)
     reserved = reserve(client, home, entry, assessment)

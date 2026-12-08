@@ -24,7 +24,7 @@ research-session/
 ## Codex 安装
 
 1. 将同一插件目录放入 Codex 的 marketplace 插件目录（保持目录名与清单 `name` 一致：`research-session`）。
-2. Codex 以 `plugin.json` 的 `version`（当前 `7.10.1`）识别与升级插件。
+2. Codex 以 `plugin.json` 的 `version`（当前 `7.10.2`）识别与升级插件。
 3. 在会话中确认入口技能与子技能可见。
 
 ## Claude 安装
@@ -66,7 +66,7 @@ research-session/
 - **绘图自检**：在插件根执行 `python skills/research-session/scripts/figure.py list templates`，再用图库样例分别运行 `preview`、`render` 和 `check`。帮助和列表只需 Python；绘图需要 `matplotlib`，原生 PowerPoint 与可编辑框图需要 `python-pptx`，模板的 PPTX 工作簿核验还需要 `openpyxl`。安装到执行绘图的同一 Python 环境，例如 `python -m pip install matplotlib python-pptx openpyxl`。
 - **Codex 或 Claude 未识别插件**：
   1. 确认对应宿主的清单存在且可解析；按技能目录安装时，确认安装了所需技能；
-  2. 确认包内清单的 `version` 一致且等于技能文件声明的 `7.10.1`；
+  2. 确认包内清单的 `version` 一致且等于技能文件声明的 `7.10.2`；
   3. 确认清单 `skills` 指向的 `./skills/` 存在，且其中含 `research-session/SKILL.md`；
   4. 重新加载宿主。
 - **清单版本不一致**：预检直接报错（fail-closed），不会选用其中一份继续。

@@ -1,6 +1,7 @@
 {
-  "current_rules_sha256": "31fd4c7f536e679606c56003a26a41700ef5cfa5ee7af617831cfeaa9282af1e",
+  "current_rules_sha256": "97d7b3d98041881801e634dc56b64b6ee0052d649dbb199c6d6ebf423cfbadb4",
   "compatible_previous": {
+    "31fd4c7f536e679606c56003a26a41700ef5cfa5ee7af617831cfeaa9282af1e": "7.10.2 can bind a request-specific decision covering duplicate delivery and billing. A replacement revalidates the original task, evidence, route, output limit and single reservation. Review criteria and recorded verdicts are unchanged.",
     "93d2d5fb270b52499c0759f3604725247e667d18356e68d1868b448f45fed01e": "The 7.10.0 dispatcher can leave an unknown version-initial request. Its original binding and authorization still apply. An explicitly reserved replacement revalidates that binding, the passed predecessor, consumer evidence, route and output limit, then consumes the reservation once. Review criteria and recorded verdicts are unchanged.",
     "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4": "7.9.0 to 7.10.0 shares latest-pass validation between dry run and claim and adds an explicit new-task link. Version review revalidates the previous receipt, new material, consumer evidence and authorization.",
     "c4f057ef2580f284ccc4d671215041f74ae8c8542698ca03ed6664b6317e45ff": "7.8.0 to 7.9.0 adds read-only backfill preview and Claude manifest inspection, removes preflight file output, and clarifies figure delivery. Original receipt interpretation, scientific criteria, send claims and authorization remain unchanged. Revalidate original evidence for bounded historical inspection, preflight and remediation; no inherited pass, resend or execution authority.",
@@ -87,6 +88,7 @@
     "ce9dff9e3dc05df390a7a4589408e87053b8fadd9237e48cc9a5be338046bffc": "7.1.0 merges the standalone research-reporting skill into the entry route and adds references/reporting.md (progress, advisor talk, slide walkthrough, audit modes). Review contracts, scientific gates, send locks, receipts, model/effort and round limits are unchanged. Revalidate original evidence before continuation; this compatibility grants no pass, resend or execution authority."
   },
   "verified_actions": {
+    "31fd4c7f536e679606c56003a26a41700ef5cfa5ee7af617831cfeaa9282af1e": ["historical_read", "local_preflight", "remediation", "version_review", "replace_unknown"],
     "93d2d5fb270b52499c0759f3604725247e667d18356e68d1868b448f45fed01e": ["historical_read", "local_preflight", "remediation", "version_review", "replace_unknown"],
     "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4": ["historical_read", "local_preflight", "remediation", "version_review"],
     "7bd355952fca141e0b4fc399d4ca85113f6d810eafe799866deac5cafa2761d7": ["historical_read", "local_preflight", "remediation", "version_review"],
