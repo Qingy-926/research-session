@@ -1926,7 +1926,7 @@ def _dispatch_main(*, offline_transport=None):
              0 if status == 200 else 2)
 
     if args.replace_unknown and (not args.task_approval or args.retry_truncated_tokens
-                                 or args.version_review or args.unattended_state):
+                                 or args.unattended_state):
         emit({"ok": False, "stage": "args", "error": "replacement needs the original task and permits one request"}, 2)
     if not args.pack or not args.point:
         emit({"ok": False, "stage": "args", "error": "--pack 与 --point 均为必填"}, 2)

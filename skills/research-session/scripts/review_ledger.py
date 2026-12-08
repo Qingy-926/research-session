@@ -565,6 +565,11 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                 raise ValueError("task approval changed before claim")
             task_authority = review_task.claim_authority(task_approval, binding, scope, entries,
                                                          version_review=version_review)
+            if output_cap is not None:
+                # 保留发送诊断落盘前发生进程中断时所需的请求绑定。
+                task_authority["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
+        if replaces_unknown:
+            task_authority["replaces_unknown_intent"] = replaces_unknown
         revision_value = 1
         if previous_path:
             import review_version
@@ -666,11 +671,6 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                 raise ValueError("an approved task cannot continue through the manual remediation entry")
         entry = send_intent(scope, binding, pack, cycle,
                             revision=revision_value if "version" in binding else None)
-        if task_approval and output_cap is not None:
-            # Survives a process exit between dispatch and the first diagnostic write.
-            entry["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
-        if replaces_unknown:
-            entry["replaces_unknown_intent"] = replaces_unknown
         entry.update(task_authority)
         added = _append_locked(home, path, [entry])
         if not added:

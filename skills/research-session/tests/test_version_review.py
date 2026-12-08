@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 import test_review_closure as closure
 import test_task_review as task
@@ -410,9 +411,10 @@ class VersionReviewTest(unittest.TestCase):
         self.assertIn("preserve task scope", result["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
-    def new_version_task(self, old_task, previous, *, name="next-task"):
+    def new_version_task(self, old_task, previous, *, name="next-task",
+                         terms="Approved: review and remedy the next material revision."):
         decision = self.project / (name + "-decision.md")
-        decision.write_text("Approved: review and remedy the next material revision.", encoding="utf-8")
+        decision.write_text(terms, encoding="utf-8")
         new_task = self.project / (name + ".json")
         record = json.loads(old_task.read_bytes())
         for key in ("max_requests", "reserved_requests", "deadline", "closeout_seconds"):
@@ -443,6 +445,71 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(result["revision"], 2)
         self.assertEqual(len(closure.Proxy.requests), before + 1)
+
+    def test_interrupted_version_initial_can_use_one_bound_replacement(self):
+        from test_unknown_replacement import ledger, reserve
+
+        predecessor = pathlib.Path(os.environ.get("RS_TEST_VERSION_REPLACEMENT_PREDECESSOR") or closure.SCRIPT)
+        current_dispatch = predecessor == closure.SCRIPT
+        old_task = self.approval(max_requests=1, reserved_requests=0)
+        with patch.object(closure, "SCRIPT", predecessor):
+            previous = self.first_pass(old_task)
+        previous_bytes = previous.read_bytes()
+        terms = "Approved to resend this review once and accept duplicate delivery and charges."
+        new_task = self.new_version_task(old_task, previous, terms=terms)
+        options = self.version_materials(previous, approval=new_task)
+        candidate = self.pack("version-first.md")
+        original_bytes = candidate.read_bytes()
+        closure.Proxy.response_status = "in_progress"
+        with patch.object(closure, "SCRIPT", predecessor):
+            run, failed = self.invoke(candidate, previous, extra=options)
+        self.assertEqual(run.returncode, 2, failed)
+        self.assertEqual(failed["failure_kind"], "response_incomplete")
+        self.assertEqual(len(closure.Proxy.requests), 2)
+        closure.Proxy.response_status = "completed"
+        home = os.environ["RESEARCH_SESSION_LEDGER_DIR"]
+        scope = {"project_id": ledger.project_identity(self.project), "project_root": str(self.project),
+                 "canonical": ledger.canonical_reviews(str(self.project))}
+        summary = ledger.preflight(home, scope, self.review_id, 1)
+        rows = ledger.read_entries(home)
+        claim = next(row for row in rows if row.get("intent_id") == failed["intent_id"]
+                     and row["kind"] == "send_intent")
+        entry = summary["unknown_locks"][0]["entry_id"]
+        assessment = ledger.send_lock_recovery_template(home, entry)
+        note = self.project / "bounded-check.txt"
+        note.write_text("The first send has no available terminal response.", encoding="utf-8")
+        assessment.update(
+            decision="reserve_one_replacement", outcome="unknown", operator="fixture",
+            reviewed_at=ledger.utc_now(), basis="bound originals inspected",
+            limitations="remote outcome unknown", review_record=ledger._bound_file(str(note)),
+            duplicate_risk_authority=json.loads(new_task.read_bytes())["approval_source"],
+            authorization_excerpt=terms, duplicate_cost_and_delivery_covered=True)
+        replacement = reserve(self, home, entry, assessment)
+        retry = (*options, "--replace-unknown", replacement["replacement_of"])
+        new_pack = self.pack("version-replacement.md")
+        run, preview = self.invoke(new_pack, previous, extra=(*retry, "--dry-run"))
+        self.assertEqual(run.returncode, 0, preview)
+        run, _ = self.invoke(self.pack("drift.md", "Changed material."), previous, extra=retry)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(len(closure.Proxy.requests), 2)
+        if current_dispatch:
+            self.assertTrue(claim["recovery_request"]["binding"]["version"])
+            self.assertGreater(claim["recovery_request"]["max_output_tokens"], 0)
+        run, result = self.invoke(new_pack, previous, extra=retry)
+        self.assertEqual(run.returncode, 0, result)
+        self.assertEqual(result["revision"], 2)
+        receipt = json.loads(pathlib.Path(result["receipt"]).read_bytes())
+        self.assertEqual(receipt["round"], 1)
+        self.assertEqual(receipt["context"]["stage"], "version_initial")
+        claims = [row for row in ledger.read_entries(home) if row["kind"] == "send_intent"]
+        self.assertEqual(len(claims), 3)
+        self.assertEqual(claims[-1]["replaces_unknown_intent"], claim["entry_id"])
+        self.assertEqual(claims[-1]["version_parent_sha256"], digest(previous))
+        run, _ = self.invoke(self.pack("version-third.md"), previous, extra=retry)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(len(closure.Proxy.requests), 3)
+        self.assertEqual(candidate.read_bytes(), original_bytes)
+        self.assertEqual(previous.read_bytes(), previous_bytes)
 
     def test_new_version_does_not_consume_another_objects_legacy_authority(self):
         other = "independent-subject"
