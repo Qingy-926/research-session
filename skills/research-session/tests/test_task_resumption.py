@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -58,6 +59,7 @@ class TaskResumptionTest(unittest.TestCase):
                       approval_source=pin(decision),
                       resumption={"previous": pin(old_path), "receipt": pin(receipt_path),
                                   "terminal": pin(terminal), "ended_at": now.isoformat()})
+        record.pop("version_continuation", None)
         resumed.write_text(json.dumps(record), encoding="utf8")
         previous_files = [
             Path(row["path"]) for row in json.loads(self.manifest.read_bytes())["files"]
@@ -164,9 +166,23 @@ class TaskResumptionTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
                 self.assertEqual(len(closure.Proxy.requests), 1, result)
 
-    def resumed_version(self, explicit):
-        original = self.approval(allow_version_rechecks=True)
+    def resumed_version(self, explicit, *, separate_version_task=False):
+        original = (self.approval(max_requests=1, reserved_requests=0) if separate_version_task
+                    else self.approval(allow_version_rechecks=True))
         parent = self.first_pass(original)
+        if separate_version_task:
+            decision = self.project / "version-task-decision.md"
+            decision.write_text("Approve a successor version task.", encoding="utf8")
+            next_task = self.project / "version-task.json"
+            record = json.loads(original.read_bytes())
+            for key in ("max_requests", "reserved_requests", "deadline", "closeout_seconds"):
+                record.pop(key)
+            record.update(task_id="separately-approved-version",
+                          started_at=dt.datetime.now(dt.timezone.utc).isoformat(), approval_source=pin(decision),
+                          version_continuation={"previous": pin(original), "receipt": pin(parent)})
+            next_task.write_text(json.dumps(record), encoding="utf8")
+            self.approval_files.extend((decision, next_task))
+            original = next_task
         options = self.version_materials(parent, approval=original, explicit=explicit)
         self.adverse()
         run, first = self.invoke(self.pack("version-initial.md"), str(parent), extra=options)
@@ -174,7 +190,12 @@ class TaskResumptionTest(unittest.TestCase):
         previous = Path(first["receipt"])
         version_binding = json.loads(previous.read_bytes())["binding"]["version"]
         previous_bytes = previous.read_bytes()
-        resumed, _ = self.resumed_approval(original, previous)
+        resumed, terminal = self.resumed_approval(original, previous)
+        if separate_version_task:
+            registered = subprocess.run([sys.executable, "-B", str(closure.SCRIPT),
+                "--register-task-stop", str(terminal), "--task-approval", str(original)],
+                capture_output=True, encoding="utf-8", timeout=20)
+            self.assertEqual(registered.returncode, 0, registered.stdout + registered.stderr)
         self.progress(3)
         consumer = self.consumer_materials(revision=2, round_number=2)
         closure.Proxy.response = closure.report()
@@ -193,6 +214,9 @@ class TaskResumptionTest(unittest.TestCase):
 
     def test_resumption_preserves_explicit_version_permission(self):
         self.resumed_version(explicit=True)
+
+    def test_resumption_after_separately_approved_version_keeps_its_revision(self):
+        self.resumed_version(explicit=True, separate_version_task=True)
 
     def test_resumed_task_can_extend_without_changing_scope_or_budget(self):
         original = self.approval()

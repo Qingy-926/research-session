@@ -1,5 +1,5 @@
 {
-  "current_rules_sha256": "4499ef4ab4a1a47c3891f8d33bf199d4cc5186a27926947694ad9654db9b38b2",
+  "current_rules_sha256": "93d2d5fb270b52499c0759f3604725247e667d18356e68d1868b448f45fed01e",
   "compatible_previous": {
     "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4": "7.9.0 to 7.10.0 shares latest-pass validation between dry run and claim and adds an explicit new-task link. Version review revalidates the previous receipt, new material, consumer evidence and authorization.",
     "c4f057ef2580f284ccc4d671215041f74ae8c8542698ca03ed6664b6317e45ff": "7.8.0 to 7.9.0 adds read-only backfill preview and Claude manifest inspection, removes preflight file output, and clarifies figure delivery. Original receipt interpretation, scientific criteria, send claims and authorization remain unchanged. Revalidate original evidence for bounded historical inspection, preflight and remediation; no inherited pass, resend or execution authority.",

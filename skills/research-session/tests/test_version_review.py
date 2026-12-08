@@ -410,16 +410,15 @@ class VersionReviewTest(unittest.TestCase):
         self.assertIn("preserve task scope", result["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
-    def test_new_version_task_can_continue_from_a_pass_with_exhausted_legacy_limit(self):
-        old_task = self.approval(max_requests=1, reserved_requests=0)
-        previous = self.first_pass(old_task)
-        decision = self.project / "next-task-decision.md"
+    def new_version_task(self, old_task, previous, *, name="next-task"):
+        decision = self.project / (name + "-decision.md")
         decision.write_text("Approved: review and remedy the next material revision.", encoding="utf-8")
-        new_task = self.project / "next-task.json"
+        new_task = self.project / (name + ".json")
         record = json.loads(old_task.read_bytes())
         for key in ("max_requests", "reserved_requests", "deadline", "closeout_seconds"):
             record.pop(key)
-        record.update(task_id="next-revision-task", started_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+        record.update(task_id=name, review_ids=[self.review_id],
+                      started_at=dt.datetime.now(dt.timezone.utc).isoformat(),
                       approval_source={"path": str(decision), "sha256": digest(decision)},
                       version_continuation={
                           "previous": {"path": str(old_task), "sha256": digest(old_task)},
@@ -427,6 +426,12 @@ class VersionReviewTest(unittest.TestCase):
                       })
         new_task.write_text(json.dumps(record), encoding="utf-8")
         self.approval_files.extend((new_task, decision))
+        return new_task
+
+    def test_new_version_task_can_continue_from_a_pass_with_exhausted_legacy_limit(self):
+        old_task = self.approval(max_requests=1, reserved_requests=0)
+        previous = self.first_pass(old_task)
+        new_task = self.new_version_task(old_task, previous)
         options = self.version_materials(previous, approval=new_task)
         candidate = self.pack("continued-version.md")
         before = len(closure.Proxy.requests)
@@ -439,16 +444,37 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(result["revision"], 2)
         self.assertEqual(len(closure.Proxy.requests), before + 1)
 
+    def test_new_version_does_not_consume_another_objects_legacy_authority(self):
+        other = "independent-subject"
+        old_task = self.approval(review_ids=[self.review_id, other], max_requests=2, reserved_requests=0)
+        previous = self.first_pass(old_task)
+        new_task = self.new_version_task(old_task, previous)
+        options = self.version_materials(previous, approval=new_task)
+        run, _ = self.invoke(self.pack("version-a.md"), previous, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.review_id = other
+        self.source = self.project / "other.py"
+        self.source.write_text("threshold = 0.5\n", encoding="utf-8")
+        self.update_manifest(extra=self.approval_files[:2])
+        options = ("--task-approval", str(old_task), "--timeout", "5")
+        pack = self.pack("other.md", text="Evidence for the other subject.")
+        before = len(closure.Proxy.requests)
+        preview, _ = self.invoke(pack, extra=(*options, "--dry-run"))
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        run, _ = self.invoke(pack, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+
     def test_read_only_preflight_distinguishes_candidate_pack_from_previous_receipt(self):
         previous = self.first_pass()
         options = self.version_materials(previous)
         candidate = self.pack("version-preflight.md")
         before = len(closure.Proxy.requests)
-        run = subprocess.run([sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
+        command = [sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
                               "--pack", str(candidate), "--point", "1", "--inputs", str(self.manifest),
                               "--previous", str(previous), "--model", "fixture-review-model",
-                              "--version-approval", str(self.version_approval), "--consumer-check", options[-1]],
-                             capture_output=True, text=True, encoding="utf-8", timeout=15)
+                              "--version-approval", str(self.version_approval), "--consumer-check", options[-1]]
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertTrue(run.stdout, run.stderr)
         result = json.loads(run.stdout)
@@ -457,6 +483,28 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(result["version_candidate"]["state"], "valid")
         self.assertFalse(result["receipt_current"])
         self.assertFalse(result["gate_passed"])
+        candidate.write_bytes(b" \n")
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["version_candidate"]["state"], "invalid")
+        self.assertIn("复核包为空", result["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+    def test_conflicting_latest_passes_cannot_start_a_version(self):
+        previous = self.first_pass()
+        duplicate = json.loads(previous.read_bytes())
+        other_pack = self.directory / "second-original.md"
+        other_pack.write_bytes(pathlib.Path(duplicate["pack"]["path"]).read_bytes())
+        duplicate["pack"]["path"] = str(other_pack)
+        duplicate.pop("terminal_response", None)
+        other_pack.with_suffix(".md.review.json").write_text(json.dumps(duplicate), encoding="utf-8")
+        self.register_fixture_as_historical()
+        options = self.version_materials(previous)
+        before = len(closure.Proxy.requests)
+        for suffix in ((), ("--dry-run",)):
+            run, result = self.invoke(self.pack("conflict.md"), previous, extra=(*options, *suffix))
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertIn("conflicting receipts", result["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
     def test_task_bound_pass_cannot_be_downgraded_to_controlled_version(self):

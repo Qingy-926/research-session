@@ -217,6 +217,8 @@ def validate_verification(path, files):
 
 
 def lint_pack(raw, inputs):
+    if not raw.strip():
+        raise ValueError("复核包为空")
     files = {identity(row["path"]): row for row in inputs["files"]}
     source_blocks, example_blocks, offset, narrative = 0, 0, 0, []
     # Parse fences by byte offsets: CRLF and missing final newline are evidence, not formatting.

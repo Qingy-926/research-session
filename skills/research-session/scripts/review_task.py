@@ -32,13 +32,13 @@ def within_window(when, effective, deadline):
     return (effective is None or effective <= when) and (deadline is None or when < deadline)
 
 
-def request_count(entries, scope, start):
+def request_count(entries, scope, start, *, separate_intents=()):
     import review_ledger
 
     project_rows = [row for row in entries if row.get("project_id") == scope["project_id"]]
     # A row already registered before task start cannot represent a new request.
     window = [row for row in project_rows if row.get("kind") in ("send_intent", "attempt", "receipt")
-              and timestamp(row["created_at"]) >= start]
+              and row.get("intent_id") not in separate_intents and timestamp(row["created_at"]) >= start]
     histories = {}
 
     def checked_history(row):
@@ -283,6 +283,16 @@ def validate_receipt(receipt, chain):
         raise ValueError("historical receipt differs from its bound task approval")
 
 
+def version_task_link(chain, task_id):
+    return next((task["version_continuation"] for task, *_ in task_segment(chain)
+                 if task["task_id"] == task_id and "version_continuation" in task), None)
+
+
+def validate_version_task_parent(link, parent):
+    if not review_evidence.same_file_proof(parent, link["receipt"]):
+        raise ValueError("first request in a version task must use its authorized passed predecessor")
+
+
 def claim_authority(path, binding, scope, entries, *, version_review=False):
     import review_ledger
 
@@ -292,8 +302,8 @@ def claim_authority(path, binding, scope, entries, *, version_review=False):
     ancestors = {row[1] for row in chain.values()} - {current}
     cancelled = {row.get("resolves") for row in entries
                  if row.get("resolution_type") in {"claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
-    version_link = next((row[0]["version_continuation"] for row in task_segment(chain)
-                         if "version_continuation" in row[0]), None)
+    version_link = version_task_link(chain, data["task_id"])
+    version_branch = any("version_continuation" in row[0] for row in chain.values())
     started_version = False
     for row in entries:
         if row.get("project_id") != scope["project_id"]:
@@ -307,19 +317,23 @@ def claim_authority(path, binding, scope, entries, *, version_review=False):
         if row["kind"] != "send_intent" or not prior or prior == current or row["entry_id"] in cancelled:
             continue
         prior_ancestors = set(row.get("task_ancestors", ()))
-        if (current in prior_ancestors
-                or prior not in ancestors and (same_task or prior_ancestors.intersection(ancestors))):
+        same_object = row["review_id"] == binding["review_id"] and row["point"] == binding["point"]
+        if ((same_object or same_task or not (version_branch or row.get("task_version_branch"))) and
+                (current in prior_ancestors
+                 or prior not in ancestors and (same_task or prior_ancestors.intersection(ancestors)))):
             raise ValueError("task approval is stale or conflicts with a claimed continuation")
         if prior in ancestors:
             summary = review_ledger.summarize(
                 entries, scope["project_id"], row["review_id"], row["point"], scope["canonical"])
             if any(pending["entry_id"] == row["entry_id"] for pending in summary["unresolved_intents"]):
                 raise ValueError("previous task approval still has an unreconciled request")
-    if version_link and not started_version and (not version_review or not review_evidence.same_file_proof(
-            (binding.get("version") or {}).get("parent"), version_link["receipt"])):
-        raise ValueError("first request in a version task must use its authorized passed predecessor")
-    return {"task_approval_sha256": current, "task_ancestors": sorted(ancestors),
-            "task_id": data["task_id"], "task_started_at": data["started_at"]}
+    if version_link and not started_version:
+        validate_version_task_parent(version_link, binding["version"]["parent"] if version_review else None)
+    authority = {"task_approval_sha256": current, "task_ancestors": sorted(ancestors),
+                 "task_id": data["task_id"], "task_started_at": data["started_at"]}
+    if version_branch:
+        authority["task_version_branch"] = True
+    return authority
 
 
 def register_stop(terminal_path, approval_path, home, audit):
@@ -387,9 +401,16 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
     if entries is not None:
         segment = list(task_segment(chain))
         start = min(timestamp(item["started_at"]) for item, *_ in segment)
+        segment_hashes = {row[1] for row in segment}
+        # A separately approved version consumes only the authorization for its object.
+        separate_intents = {row["intent_id"] for row in entries if row["kind"] == "send_intent"
+                            and row.get("project_id") == scope["project_id"]
+                            and (row["review_id"], row["point"]) != (binding["review_id"], binding["point"])
+                            and row.get("task_version_branch") and row["task_approval_sha256"] not in segment_hashes
+                            and segment_hashes.intersection(row.get("task_ancestors", ()))}
         capped = next((item for item, *_ in segment if "max_requests" in item), None)
         if capped is not None:
-            used = request_count(entries, scope, start)
+            used = request_count(entries, scope, start, separate_intents=separate_intents)
             if used + capped["reserved_requests"] >= capped["max_requests"]:
                 raise ValueError("task request budget exhausted")
         import review_ledger
@@ -398,11 +419,11 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
             for point in data["points"]:
                 summary = review_ledger.summarize(entries, scope["project_id"], review_id,
                                                   point, scope["canonical"])
-                if any(row.get("request_type") == "format_correction"
+                if any(row.get("request_type") == "format_correction" and row.get("intent_id") not in separate_intents
                        for row in summary["unresolved_intents"]):
                     raise ValueError("task has an unreconciled format correction")
                 for row in summary["canonical_receipts"]:
-                    if timestamp(row["created_at"]) < start:
+                    if row.get("intent_id") in separate_intents or timestamp(row["created_at"]) < start:
                         continue
                     with open(row["receipt"], "rb") as handle:
                         receipt_raw = handle.read()

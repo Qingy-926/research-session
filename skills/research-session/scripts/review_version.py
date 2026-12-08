@@ -248,9 +248,13 @@ def validate_changes(binding, previous, previous_path, authorization):
 
 def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, for_send=True, sent_at=None):
     import review_ledger
+    if binding.get("disputes"):
+        raise ValueError("disputes只用于带有效--previous的整改复核")
     prior_scope = review_ledger.validate_scope(previous["pack"]["path"], previous["binding"])
     if prior_scope != scope:
         raise ValueError("version predecessor belongs to another project root, identity or authority directory")
+    if review_ledger.norm_path(Path(previous_path).parent) != scope["canonical"]:
+        raise ValueError("version predecessor receipt must be in the authoritative reviews directory")
     if ((previous.get("report") or {}).get("decision") != "通过"
             or previous.get("review_counted") is not True or previous.get("error") is not None
             or "unattended" in previous):
@@ -263,9 +267,16 @@ def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, 
     review_ledger.validate_recipient(binding, previous["binding"])
     files = file_map(binding)
     old_raw = evidence.bound_file(previous_path, files)
+    parent = {"path": os.path.realpath(previous_path), "sha256": evidence.sha(old_raw),
+              "revision": revision(previous), "cycle": previous.get("cycle", 1)}
     approval = validate_authorization(approval_path, previous_path, previous, binding, scope,
                                       timeout, for_send=for_send, sent_at=sent_at)
+    task = binding.get("task_approval")
+    if task:
+        chain = review_task.approval_chain(task["path"], binding["files"])
+        link = review_task.version_task_link(chain, task["task_id"])
+        prior_task = previous["binding"].get("task_approval") or {}
+        if link and prior_task.get("task_id") != task["task_id"]:
+            review_task.validate_version_task_parent(link, parent)
     changes = validate_changes(binding, previous, previous_path, approval)
-    return {"parent": {"path": os.path.realpath(previous_path), "sha256": evidence.sha(old_raw),
-                        "revision": revision(previous), "cycle": previous.get("cycle", 1)},
-            "authorization": approval, "changes": changes}
+    return {"parent": parent, "authorization": approval, "changes": changes}

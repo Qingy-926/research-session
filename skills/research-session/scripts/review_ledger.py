@@ -301,7 +301,7 @@ def _fingerprint(value: dict[str, Any]) -> str:
         "failed_paths", "skipped_paths", "unreadable_paths", "link_exclusions", "resolves", "note", "path", "error", "scan_id", "occurrence_id", "scan_version", "resolution_type", "evidence_source", "evidence_sha256", "attestation", "attestation_sha256",
         "guard_id", "lock_sha256", "lock_mtime_ns", "lock_size", "attempt_sha256",
         "recovery_id", "prepared_id", "archive", "pack_archive",
-        "request_type", "source_receipt_sha256", "task_approval_sha256", "task_ancestors",
+        "request_type", "source_receipt_sha256", "task_approval_sha256", "task_ancestors", "task_version_branch",
         "correction_sha256", "task_id", "task_started_at", "replaces_unknown_intent",
         "prior_outcome", "recovery_request", "fault_sha256", "review_subject",
     )
@@ -504,13 +504,17 @@ def validate_version_predecessor(summary, binding, previous_path, previous, cycl
     records = summary["canonical_receipts"]
     if not records:
         raise ValueError("previous passed receipt is not registered for this cycle")
-    latest = max(records, key=lambda r: (r.get("cycle", 1), r.get("revision", 1), r["round"]))
+    def coordinates(row):
+        return row.get("cycle", 1), row.get("revision", 1), row["round"]
+
+    latest_coordinates = max(map(coordinates, records))
+    latest = [row for row in records if coordinates(row) == latest_coordinates]
+    if len({row["receipt_sha256"] for row in latest}) != 1:
+        raise ValueError("version review has conflicting receipts at the latest coordinates")
     if (_file_sha256(previous_path) != parent["sha256"]
-            or latest.get("receipt_sha256") != parent["sha256"]
-            or latest.get("decision") != "通过"
-            or latest.get("cycle", 1) != cycle
-            or latest.get("revision", 1) != previous.get("revision", 1)
-            or latest.get("round") != previous["round"]):
+            or latest_coordinates != (cycle, previous.get("revision", 1), previous["round"])
+            or not any(row["receipt_sha256"] == parent["sha256"] and row.get("decision") == "通过"
+                       and norm_path(row["receipt"]) == norm_path(previous_path) for row in latest)):
         raise ValueError("version review requires the latest passed predecessor, never an earlier pass")
 
 
