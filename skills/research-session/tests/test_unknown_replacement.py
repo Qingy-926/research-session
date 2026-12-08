@@ -130,20 +130,19 @@ def add_supplement(client, assessment, approved_at=None):
     decision = client.project / "supplemental-decision.md"
     target = assessment["target"]
     approved_at = approved_at or ledger.utc_now()
-    decision.write_text(
-        "\n".join((terms, target["intent_entry_id"], target["lock"]["guard_id"],
-                   target["pack_sha256"], approved_at)),
-        encoding="utf-8")
+    fields = {
+        "intent_entry_id": target["intent_entry_id"],
+        "guard_id": target["lock"]["guard_id"],
+        "pack_sha256": target["pack_sha256"],
+        "approved_at": approved_at,
+    }
+    decision.write_text(terms + "\n\n" + "\n".join(f"- {key}: {value}" for key, value in fields.items()),
+                        encoding="utf-8")
     assessment.update(
         duplicate_risk_authority=ledger._bound_file(str(decision)),
         authorization_excerpt=terms,
         duplicate_cost_and_delivery_covered=True,
-        supplemental_authorization={
-            "intent_entry_id": target["intent_entry_id"],
-            "guard_id": target["lock"]["guard_id"],
-            "pack_sha256": target["pack_sha256"],
-            "approved_at": approved_at,
-        },
+        supplemental_authorization=fields,
     )
     assessment["reviewed_at"] = ledger.utc_now()
     return decision
@@ -190,6 +189,28 @@ def test_supplement_requires_live_budget_permission_and_bound_time(
         decision.write_text(decision.read_text(encoding="utf-8").replace(time, ""), encoding="utf-8")
         assessment["duplicate_risk_authority"] = ledger._bound_file(str(decision))
     with pytest.raises(ValueError, match=reason):
+        reserve(client, home, entry, assessment)
+    assert len(task.closure.Proxy.requests) == 1
+    assert Path(assessment["target"]["lock"]["path"]).exists()
+
+
+@pytest.mark.parametrize("defect", ["mention_only", "conflicting_guard", "partial_paragraph", "future_review"])
+def test_supplement_binds_explicit_fields_and_complete_decision(client, defect):
+    home, entry, assessment, _, _ = unknown_case(client, terms="Approved to review the fixture.")
+    approved_at = "2099-01-01T00:00:00Z" if defect == "future_review" else None
+    decision = add_supplement(client, assessment, approved_at=approved_at)
+    text = decision.read_text(encoding="utf-8")
+    if defect == "mention_only":
+        text = text.replace("- guard_id: ", "Mentioned in discussion: ")
+    elif defect == "conflicting_guard":
+        text += "\n- guard_id: different-request"
+    elif defect == "partial_paragraph":
+        text = text.replace("\n\n", "\nOnly applies to a different request.\n\n", 1)
+    else:
+        assessment["reviewed_at"] = "2099-01-01T01:00:00Z"
+    decision.write_text(text, encoding="utf-8")
+    assessment["duplicate_risk_authority"] = ledger._bound_file(str(decision))
+    with pytest.raises(ValueError, match="authoriz"):
         reserve(client, home, entry, assessment)
     assert len(task.closure.Proxy.requests) == 1
     assert Path(assessment["target"]["lock"]["path"]).exists()

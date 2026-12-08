@@ -1811,6 +1811,16 @@ def _bound_file(path: str) -> dict[str, str]:
     return {"path": path, "sha256": _file_sha256(path)}
 
 
+def _bound_snapshot(path: str, sha256: str) -> bytes:
+    if not os.path.isabs(path) or not _ordinary_unlinked_file(path):
+        raise ValueError("recovery authorization and evidence must be ordinary, unlinked absolute files")
+    with open(_long_path(path), "rb") as source:
+        raw = source.read()
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise ValueError("recovery authorization or evidence changed")
+    return raw
+
+
 def _recovery_snapshot(home: str | None, entry_id: str, *, archived_lock: str | None = None,
                        expected_lock: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     entries = read_entries(home)
@@ -1988,9 +1998,7 @@ def _unknown_request(target):
 
 
 def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
-    if _bound_file(path)["sha256"] != sha256:
-        raise ValueError("recovery evidence changed")
-    value = _read_json(path)
+    value = json.loads(_bound_snapshot(path, sha256).decode("utf-8"))
     if (value.get("schema") != "research-session/send-lock-recovery/v1"
             or (value.get("decision"), value.get("outcome")) not in {
                 ("recover_failed_send", "not_accepted"),
@@ -2012,10 +2020,9 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
     target = value["target"]
     if value["decision"] == "reserve_one_replacement":
         approval = _unknown_request(target)["binding"].get("task_approval")
-        if (not isinstance(approval, dict)
-                or _bound_file(approval["path"])["sha256"] != approval["sha256"]):
+        if not isinstance(approval, dict):
             raise ValueError("original task approval cannot be verified")
-        approved = _read_json(approval["path"])
+        approved = json.loads(_bound_snapshot(approval["path"], approval["sha256"]).decode("utf-8"))
         source = approved["approval_source"]
         authority = value.get("duplicate_risk_authority")
         excerpt = value.get("authorization_excerpt")
@@ -2028,26 +2035,38 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
                 or not isinstance(excerpt, str) or not excerpt.strip()
                 or reviewed < latest_attempt):
             raise ValueError("verify the original task authority for possible duplicate cost and delivery")
-        if "supplemental_authorization" in value:
+        supplemental = "supplemental_authorization" in value
+        if supplemental:
             supplement = value["supplemental_authorization"]
             identity = {"intent_entry_id": target["intent_entry_id"],
                         "guard_id": target["lock"]["guard_id"], "pack_sha256": target["pack_sha256"]}
             if (not isinstance(supplement, dict) or not isinstance(authority, dict)
+                    or set(authority) != {"path", "sha256"}
                     or not isinstance(authority.get("path"), str)
-                    or _bound_file(authority["path"]) != authority
                     or norm_path(authority["path"]) == norm_path(source["path"])
                     or any(supplement.get(key) != expected for key, expected in identity.items())):
                 raise ValueError("supplemental authorization must bind the original intent, guard and package")
             approved_at = supplement.get("approved_at")
-            authority_text = open_text_source(authority["path"])
-            if (not latest_attempt <= _aware_epoch(approved_at) <= reviewed
-                    or approved_at not in authority_text
-                    or any(expected not in authority_text for expected in identity.values())):
-                raise ValueError("supplemental authorization must record the bound request and approval time")
+            if not latest_attempt <= _aware_epoch(approved_at) <= reviewed <= time.time():
+                raise ValueError("supplemental authorization time must follow the attempt and precede actual review")
+            identity["approved_at"] = approved_at
         elif authority != source:
             raise ValueError("bind the original authority or a request-specific supplemental authorization")
-        if (excerpt not in open_text_source(authority["path"])
-                or not _explicit_replacement_terms(excerpt, authority["path"])):
+        authority_text = _bound_snapshot(authority["path"], authority["sha256"]).decode("utf-8-sig")
+        authority_text = authority_text.replace("\r\n", "\n").replace("\r", "\n")
+        if supplemental:
+            for key, expected in identity.items():
+                fields = re.findall(rf"(?m)^-[ \t]+{key}:[ \t]*([^\n]*)$", authority_text)
+                if [field.strip() for field in fields] != [expected]:
+                    raise ValueError("supplemental authorization must record each exact request field once")
+            paragraphs = re.split(r"\n[ \t]*\n", authority_text.strip())
+            if excerpt.strip() not in [paragraph.strip() for paragraph in paragraphs]:
+                raise ValueError("supplemental authorization requires the complete decision paragraph")
+        else:
+            source_lines = {line.strip() for line in authority_text.splitlines()}
+            if any(line.strip() not in source_lines for line in excerpt.splitlines() if line.strip()):
+                raise ValueError("authority must cover a new delivery and a possible duplicate charge")
+        if excerpt not in authority_text or not _explicit_replacement_terms(excerpt):
             raise ValueError("authority must cover a new delivery and a possible duplicate charge")
         return value
     if bool(target["receipts"]) != (value["decision"] == "reconcile_receipted_send"):
@@ -2132,19 +2151,9 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
     return value
 
 
-def open_text_source(path):
-    with open(_long_path(path), encoding="utf-8-sig") as source:
-        return source.read()
-
-
-def _explicit_replacement_terms(excerpt, path):
-    # Machine-check scope words and the full cited paragraph. The host must
-    # verify its meaning, authorship and conditions against the original decision.
-    lines = {line.strip() for line in open_text_source(path).splitlines() if line.strip()}
-    paragraphs = [line.strip() for line in excerpt.splitlines() if line.strip()]
+def _explicit_replacement_terms(excerpt):
+    # The host verifies meaning, authorship and conditions against the original decisions.
     text = excerpt.casefold()
-    if not paragraphs or not all(line in lines for line in paragraphs):
-        return False
     if re.search(r"\b(?:not|never|forbid|prohibited|unauthorized)\b|未经|不允许|不得|不能|禁止|不授权|未授权|请勿", text):
         return False
     return all(re.search(pattern, text) for pattern in (
