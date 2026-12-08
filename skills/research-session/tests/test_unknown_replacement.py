@@ -137,6 +137,7 @@ def add_supplement(client, assessment, approved_at=None):
     assessment.update(
         duplicate_risk_authority=ledger._bound_file(str(decision)),
         authorization_excerpt=terms,
+        duplicate_cost_and_delivery_covered=True,
         supplemental_authorization={
             "intent_entry_id": target["intent_entry_id"],
             "guard_id": target["lock"]["guard_id"],
