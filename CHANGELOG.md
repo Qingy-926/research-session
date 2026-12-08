@@ -10,6 +10,11 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.10.1] - local source date: 2026-12-08
+
+- Allow one authorized replacement for an interrupted initial review of a new material revision, reusing the existing recovery reservation and atomic claim.
+- Persist the original request binding and output limit for new-version sends before transport starts.
+
 ## [7.10.0] - local source date: 2026-12-07
 
 - Support a separately approved version-review task anchored to the latest pass.

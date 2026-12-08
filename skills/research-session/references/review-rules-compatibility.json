@@ -1,5 +1,5 @@
 {
-  "current_rules_sha256": "29bd3350669344c68f70e92540258a352c9605a0481db05d67a4727bc85a2f9a",
+  "current_rules_sha256": "31fd4c7f536e679606c56003a26a41700ef5cfa5ee7af617831cfeaa9282af1e",
   "compatible_previous": {
     "93d2d5fb270b52499c0759f3604725247e667d18356e68d1868b448f45fed01e": "The 7.10.0 dispatcher can leave an unknown version-initial request. Its original binding and authorization still apply. An explicitly reserved replacement revalidates that binding, the passed predecessor, consumer evidence, route and output limit, then consumes the reservation once. Review criteria and recorded verdicts are unchanged.",
     "3420903ca8298fbd1c9fc7f9d5d025290f0968a5eb703666a338eb34001289c4": "7.9.0 to 7.10.0 shares latest-pass validation between dry run and claim and adds an explicit new-task link. Version review revalidates the previous receipt, new material, consumer evidence and authorization.",
