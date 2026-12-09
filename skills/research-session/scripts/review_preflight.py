@@ -36,9 +36,6 @@ def runtime_context() -> dict:
     if manifests and package_version != version.group(1):
         raise ValueError("loaded plugin package and skill versions do not match")
     rules = dispatch.rules_binding(dispatch.REFERENCE_MD)
-    manifest = json.loads((root / "references/review-rules-compatibility.json").read_bytes())
-    if manifest.get("current_rules_sha256") != rules["rules_sha256"]:
-        raise ValueError("loaded source does not match its rules compatibility manifest")
     script = root / "scripts/audit_dispatch.py"
     return {"skill_root": str(root), "skill_version": version.group(1), "package_version": package_version,
             "dispatch_path": str(script), "dispatch_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
@@ -83,9 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         dimensions["rules"] = {"state": "unknown", "reason": str(exc)}
     try:
         if historical_path:
-            _, checks = dispatch.load_checklist(args.point, dispatch.REFERENCE_MD)
             receipt_raw = Path(historical_path).read_bytes()
-            receipt = dispatch.load_receipt(historical_path, len(checks), raw=receipt_raw)
+            receipt = dispatch.inspect_receipt(historical_path, raw=receipt_raw)["receipt"]
             context = dispatch.receipt_context(receipt)
             dimensions["receipt"] = {
                 "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
@@ -206,16 +202,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("local receipt check requires its original bound pack")
             result["receipt_decision"] = (receipt.get("report") or {}).get("decision", "未完成")
             result["binding"] = binding
-            result["receipt_current"] = binding == receipt["binding"]
+            result["receipt_current"] = dispatch.same_review_binding(binding, receipt["binding"])
             if result["receipt_current"]:
                 result["ready"] = True
             elif binding["rules_sha256"] != receipt["binding"]["rules_sha256"]:
-                transition = dispatch.compatible_rules_transition(receipt["binding"]["rules_sha256"], binding)
+                transition = dispatch.compatible_rules_transition(
+                    receipt["binding"]["rules_sha256"], binding, action="local_preflight")
                 result["rules_transition"] = transition
-                keys = set(binding) | set(receipt["binding"])
-                same_evidence = all(binding.get(key) == receipt["binding"].get(key) for key in keys
-                                    if key not in {"rules_sha256", "compatibility_manifest_sha256"})
-                result["compatible_for_continuation"] = same_evidence
+                result["compatible_for_continuation"] = dispatch.same_review_binding(
+                    binding, receipt["binding"], action="local_preflight")
             if not result["receipt_current"]:
                 result["error"] = "receipt is historical for this binding; no inherited approval or automatic resend"
             if result["receipt_current"] or result["compatible_for_continuation"]:

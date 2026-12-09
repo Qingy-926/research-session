@@ -113,6 +113,42 @@ def test_second_round_continuity_recommends_verified_remediation(case):
     assert len(state["calls"]) == 2
 
 
+def test_one_task_approval_covers_verified_remediation_until_pass(case):
+    t, state = case
+    approval = t.approval(recipient={"url": "https://offline.invalid/v1/responses",
+                                    "provider": "responses", "api_key_env": None})
+    path, original = Path(approval), Path(approval).read_bytes()
+    source = Path(json.loads(original)["approval_source"]["path"])
+    source_bytes = source.read_bytes()
+    t.update_manifest(extra=t.approval_files)
+    options = ("--task-approval", approval)
+    pack = t.pack()
+    run, _ = t.invoke(pack, extra=(*options, "--dry-run"))
+    assert run.returncode == 0 and not state["calls"], run.stdout
+    state["report"] = closure.report("待整改", blocker=True)
+    run, first = t.invoke(pack, extra=options)
+    assert run.returncode == 3 and first["round"] == 1, run.stdout
+    first_path = Path(first["receipt"])
+    frozen = first_path.read_bytes()
+    run, repeated = t.invoke(t.pack("identical.md"), first_path, extra=options)
+    assert run.returncode == 3 and repeated["reused"] and len(state["calls"]) == 1, run.stdout
+    run, _ = t.invoke(t.pack("no-progress.md", "Request again without changing the evidence."),
+                      first_path, extra=options)
+    assert run.returncode == 2 and len(state["calls"]) == 1, run.stdout
+    t.progress(1)
+    state["report"] = closure.report()
+    state["report"]["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "Fixture passes."}]
+    corrected = t.pack("corrected.md", "The controlled change has been verified.")
+    run, second = t.invoke(corrected, first_path, extra=options)
+    assert run.returncode == 0 and second["round"] == 2 and second["gate_passed"], run.stdout
+    assert second["next_action"] == "use_current_binding_with_existing_authorization"
+    assert first["binding"]["review_id"] == second["binding"]["review_id"] == t.review_id
+    assert first["binding"]["task_approval"] == second["binding"]["task_approval"]
+    assert second["binding"]["task_approval"]["sha256"] == hashlib.sha256(original).hexdigest()
+    assert path.read_bytes() == original and source.read_bytes() == source_bytes
+    assert first_path.read_bytes() == frozen and len(state["calls"]) == 2
+
+
 def test_remediation_cannot_change_the_responses_recipient(case):
     t, state = case
     state["report"] = closure.report("待整改", blocker=True)
@@ -172,7 +208,8 @@ def test_recipient_change_uses_a_linked_approval_without_resetting_budget(case):
     assert len(state["calls"]) == 2
 
 
-def test_local_closeout_recovers_saved_response_before_receipt_staging(case, monkeypatch):
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_local_closeout_recovers_saved_response_before_receipt_staging(case, monkeypatch, upgrade):
     t, state = case
     pack = t.pack()
     original = pack.read_bytes()
@@ -183,8 +220,19 @@ def test_local_closeout_recovers_saved_response_before_receipt_staging(case, mon
             raise OSError("injected receipt staging failure")
         return original_link(source, destination)
 
+    build_binding = dispatch.make_binding
+    legacy_rules = "ba7f490fc30e12d60e625d554a585125194f1e5f8c6fa92b081ebfaf2f16a67a"
+
+    def legacy_binding(*args, **kwargs):
+        binding = build_binding(*args, **kwargs)
+        binding.pop("review_checklist_count")
+        binding["rules_sha256"] = legacy_rules
+        return binding
+
     with monkeypatch.context() as patch:
         patch.setattr(os, "link", fail_staging)
+        if upgrade:
+            patch.setattr(dispatch, "make_binding", legacy_binding)
         run, result = t.invoke(pack)
     assert run.returncode == 2 and result["stage"] == "append", run.stdout
     assert pack.read_bytes() == original and not list(t.directory.glob(".audit-receipt-*.pending"))
@@ -197,6 +245,34 @@ def test_local_closeout_recovers_saved_response_before_receipt_staging(case, mon
     assert pack.read_bytes().startswith(original)
     assert len(state["calls"]) == 1
     assert not list(t.directory.glob(".review-send-*.lock"))
+    receipt = json.loads(Path(result["receipt"]).read_bytes())
+    if upgrade:
+        assert "review_checklist_count" not in receipt["binding"]
+        assert receipt["binding"]["rules_sha256"] == legacy_rules
+
+
+def test_exact_materials_reuse_a_canonical_legacy_receipt(case, monkeypatch):
+    t, state = case
+    build_binding = dispatch.make_binding
+    legacy_rules, legacy_manifest = PRIOR_RULE_PAIRS[0]
+
+    def legacy_binding(*args, **kwargs):
+        binding = build_binding(*args, **kwargs)
+        binding.pop("review_checklist_count")
+        return dict(binding, rules_sha256=legacy_rules, compatibility_manifest_sha256=legacy_manifest)
+
+    pack = t.pack()
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "make_binding", legacy_binding)
+        run, first = t.invoke(pack)
+    assert run.returncode == 0 and first["gate_passed"], run.stdout
+    receipt = Path(first["receipt"])
+    original = receipt.read_bytes()
+    for path in (pack, t.pack("same-materials.md")):
+        run, reused = t.invoke(path)
+        assert run.returncode == 0 and reused["reused"], run.stdout
+        assert Path(reused["receipt"]) == receipt
+    assert receipt.read_bytes() == original and len(state["calls"]) == 1
 
 
 def test_local_closeout_uses_original_authorization_window(case, monkeypatch):
@@ -363,6 +439,49 @@ def test_local_closeout_publishes_pending_receipt_without_resend(case, monkeypat
         assert not result["gate_passed"]
     assert len(state["calls"]) == 1
     assert not list(t.directory.glob(".review-send-*.lock"))
+
+
+def test_local_closeout_rejects_a_rewritten_pending_report(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    original_link = os.link
+
+    def stop_publish(source, destination):
+        if str(destination).endswith(".review.json"):
+            raise OSError("injected publication failure")
+        return original_link(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", stop_publish)
+        run, result = t.invoke(pack)
+    assert run.returncode == 2 and result["pending_receipt"], run.stdout
+    pending = Path(result["pending_receipt"])
+    record = json.loads(pending.read_bytes())
+    record["report"]["summary"] = "Not the saved response."
+    pending.write_bytes(json.dumps(record).encode())
+    monkeypatch.setattr(dispatch.review_ledger, "_pid_started_at", lambda pid: None)
+    run, blocked = t.invoke(pack, extra=("--finish-review",))
+    assert run.returncode == 2 and "differs from the original request" in blocked["error"], run.stdout
+    assert not pack.with_suffix(".md.review.json").exists()
+    assert len(list(t.directory.glob(".review-send-*.lock"))) == 1 and len(state["calls"]) == 1
+
+
+def test_release_provenance_drift_does_not_invalidate_receipt(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    run, first = t.invoke(pack)
+    assert run.returncode == 0, run.stdout
+    receipt = Path(first["receipt"])
+    frozen = receipt.read_bytes()
+    rules_binding = dispatch.rules_binding
+
+    def changed_table(reference):
+        return {**rules_binding(reference), "compatibility_manifest_sha256": "a" * 64}
+
+    monkeypatch.setattr(dispatch, "rules_binding", changed_table)
+    run, replayed = t.invoke(pack)
+    assert run.returncode == 0 and replayed["reused"], run.stdout
+    assert receipt.read_bytes() == frozen and len(state["calls"]) == 1
 
 
 def test_dry_run_cannot_resolve_a_pending_intent(case):
@@ -935,6 +1054,8 @@ def test_terminal_record_from_another_guard_is_not_a_received_fact(case):
 
 
 PRIOR_RULE_PAIRS = [
+    ("ba7f490fc30e12d60e625d554a585125194f1e5f8c6fa92b081ebfaf2f16a67a",
+     "6b9d3068241d561c973c39237728f23bd56e2f4e007485c882d497827ec5d561"),
     ("d3a96d9cf9ca398ea7b59e6680fb9cf5d4a409f09355352e0377a5dce2dc897b",
      "5c28defad30d90f7adee22174001989429938dfdafa632aa742f3554aa0ffcb9"),
     ("0443e518101546377130109ad07256f379ca46b173be8963dd1f239e077adc3a",

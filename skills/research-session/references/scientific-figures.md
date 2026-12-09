@@ -73,28 +73,6 @@ Native diagrams always export PowerPoint shapes, text and attached connectors al
 - **Reference process or architecture image.** Transcribe clear nodes and connectors into that same layout. Mark ambiguous nodes as uncertain and list unresolved links. Redraw statistical figures from verified data.
 - **Analyzed medical data.** Use the [medical figure input contract](figure-inputs.md#medical-results) for sensor panels, Bland–Altman, ROC/PR, calibration, and confusion matrices. Render the declared estimates, intervals, limits and thresholds. Send missing statistics back to the analysis step. Keep patient-level inputs and identifying geometry in the controlled environment.
 - **Individual binomial proportions.** Continue using `research_figure.py` with a `label,successes,total` CSV for marginal Wilson intervals. Use project analysis outputs for paired, repeated or clustered designs.
-- **ECG-InterpBench Fig. 2.** When the project explicitly selects the upstream six-model semantic accessibility atlas and has matching aggregate tables, run `ecg_interpbench_figure.py` with the contract below. See the [original figure](https://arxiv.org/pdf/2607.27404#page=4) at manuscript width.
-
-## ECG-InterpBench Fig. 2
-
-The pinned renderer preserves the six heatmaps, shared color scale, model intervals, concept-family panel, and original Arial style. Use the [upstream manuscript tree](https://github.com/JayDuan123/2027-kdd-ECG-InterpBench/tree/de4e19d9ee8786eadef9d6530a01d585f933e8fc/paper) for the original embedded PDF and caption placement. The public checkout contains the finished figure. Rebuilding its empirical values requires the original analysis tables.
-
-```bash
-python ecg_interpbench_figure.py figure-spec.json new-output --arial-dir "<directory containing Arial faces>"
-```
-
-Use NumPy, pandas and Matplotlib, and supply the four Arial faces named in the upstream `paper_figure_style.py`. Set `version` to `1`. In `analysis`, describe `test_set`, `observation_unit`, `denominator`, `exclusions`, and `interval_source`. Declare `family_aggregation` as `unweighted_mean` and `display_peak` as `per_model_grid_max` only when those conventions match the reviewed analysis. The upstream code takes the concept means and marks each model's highest grid cell solely for display. Scientific selection, interval estimation and threshold selection belong to the analysis step.
-
-For each entry under `sources`, provide `table` (path relative to the spec or a controlled absolute path), byte `sha256`, `result_id`, portable generating `command`, `classification: aggregate`, and the existing sharing `approval` ID. Use only these CSV headers.
-
-| Source | Columns |
-|---|---|
-| `surface` | `model,relative_depth,expansion_E,test_semantic_alignment_mean` |
-| `model_profiles` | `model,metric,observed_common_scale_auc,ci_low,ci_high` |
-| `concept_profiles` | `model,concept,observed_common_scale_auc_abs_correlation` |
-
-Use the six upstream models, a common complete depth/expansion grid, one `semantic_alignment` profile per model, and the same set of registered concepts per model. The new folder contains PDF, 300 DPI PNG, and a provenance record with hashes and the rebuild command. The spec and CSVs remain in the input location. For an editable research source retain the spec, permitted aggregate inputs and pinned renderer. For separate native editing of workflow figures use the editable diagram route.
-
 ## Plan the panels around the research question
 
 1. Select the comparison, mechanism, or procedure the figure needs to explain. Inspect the target journal's current figure instructions and one comparable published example. Record final width, panel labels, smallest readable text, permitted formats and raster resolution. Published layouts guide visual hierarchy. The author template governs submission.

@@ -32,10 +32,8 @@ def dispatch(monkeypatch):
 
 
 @pytest.fixture
-def binding():
-    raw = MANIFEST.read_bytes()
-    return {"rules_sha256": rule_sources.digest(str(SKILL), str(SKILL / "references" / "codex-review-pack.md")),
-            "compatibility_manifest_sha256": hashlib.sha256(raw).hexdigest()}
+def binding(dispatch):
+    return dispatch.rules_binding(dispatch.REFERENCE_MD)
 
 
 def test_translated_description_keeps_exact_pre_translation_compatibility(dispatch, binding):

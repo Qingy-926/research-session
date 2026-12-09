@@ -14,8 +14,8 @@ EXAMPLES = ROOT / "skills/research-session/templates/examples"
 
 
 def run(*arguments):
-    return subprocess.run([sys.executable, str(SCRIPT), *map(str, arguments)],
-                          capture_output=True, text=True, check=False)
+    return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), *map(str, arguments)],
+                          capture_output=True, encoding="utf-8", check=False)
 
 
 def test_list_styles_and_templates():
@@ -31,7 +31,8 @@ def test_list_styles_and_templates():
 
 @pytest.mark.parametrize("args", [("--help",), ("list", "styles"), ("list", "templates")])
 def test_figure_discovery_without_site_packages(args):
-    result = subprocess.run([sys.executable, "-S", str(SCRIPT), *args], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-X", "utf8", "-S", str(SCRIPT), *args],
+                            capture_output=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
 

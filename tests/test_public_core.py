@@ -1,9 +1,10 @@
 import importlib.util
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
+
+import pytest
 
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -53,9 +54,6 @@ def test_provider_config_binds_public_route_and_reads_secret_only_from_env(tmp_p
 def test_public_runtime_has_no_private_machine_defaults():
     paths = [
         DISPATCH,
-        DISPATCH.with_name("audit_state.py"),
-        DISPATCH.with_name("audit_raw.py"),
-        DISPATCH.with_name("shadow_compare.py"),
         PLUGIN_ROOT / "skills" / "research-session" / "references" / "plugin-invocation.md",
         PLUGIN_ROOT / "references" / "local-method-library.md",
     ]
@@ -67,11 +65,10 @@ def test_public_runtime_has_no_private_machine_defaults():
     assert hits == []
 
 
-def test_shadow_compare_requires_explicit_log_path():
-    script = DISPATCH.with_name("shadow_compare.py")
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    result = subprocess.run([sys.executable, "-B", str(script), "--show"],
-                            capture_output=True, text=True, encoding="utf-8", env=env)
+@pytest.mark.parametrize("retired_flag", ["--unattended-state", "--unattended-action"])
+def test_retired_fixture_flags_reject_before_provider_probe(tmp_path, retired_flag):
+    result = subprocess.run([sys.executable, "-B", str(DISPATCH), retired_flag, "fixture", "--probe"],
+                            capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
     assert result.returncode == 2
-    assert json.loads(result.stdout)["stage"] == "args"
+    payload = json.loads(result.stdout)
+    assert payload["stage"] == "unattended" and payload["request_started"] is False

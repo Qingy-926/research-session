@@ -19,6 +19,8 @@ FINDING_KINDS = ("blocking", "advice", "execution_gate")
 CLOSURE_STATES = ("已解决", "未解决")
 STATUSES = ("verified_local", "verified_external", "unverified", "absent")
 V2_SCHEMA = "research-session/review/v2"
+# The three formal counts were fixed before receipts started storing their own count.
+LEGACY_CHECKLIST_COUNTS = {1: 7, 2: 5, 3: 5}
 # Verified producer snapshots with the original lossy repair downgrade.
 LEGACY_REPAIR_RULES_SHA256 = (
     "adaaf0144dcb5d31f3c6859377cf2161828f0a8576012783ab24863412e013cb",  # 74941ff
@@ -408,6 +410,15 @@ def validate_first_review_scope(scope, files):
 
 
 
+def bound_checklist_count(binding, legacy_count):
+    if legacy_count is None:
+        legacy_count = LEGACY_CHECKLIST_COUNTS.get(binding.get("point"))
+    count = binding.get("review_checklist_count", legacy_count)
+    if type(count) is not int or count < 1:
+        raise ValueError("invalid bound review checklist count")
+    return count
+
+
 def load_receipt(path, checklist_count, *, raw=None):
     data = json.loads(open_bytes(path) if raw is None else raw)
     if not isinstance(data, dict) or data.get("schema") not in {
@@ -464,18 +475,19 @@ def load_receipt(path, checklist_count, *, raw=None):
         first_review = binding.get("first_review") if data["round"] == 1 else None
         if first_review is not None:
             validate_first_review_scope(first_review, binding["files"])
-        parse_review(json.dumps(data["report"], ensure_ascii=False), checklist_count,
+        parse_review(json.dumps(data["report"], ensure_ascii=False), bound_checklist_count(binding, checklist_count),
                      disputes=binding.get("disputes"), first_review=first_review)
     return data
 
 
-def inspect_receipt(path, checklist_count, *, raw=None):
+def inspect_receipt(path, checklist_count=None, *, raw=None):
     """Read native evidence and its applied contract, without project approval.
 
-    Only receipt, signed package and version-parent bytes are read. Controlled
-    scientific inputs are declarations here; project gates verify them later.
+    Reads the receipt, package, and any bound version parent or terminal response.
+    Controlled inputs are declarations here; project gates verify them separately.
     """
     data = load_receipt(path, checklist_count, raw=raw)
+    checklist_count = bound_checklist_count(data["binding"], checklist_count)
     context = receipt_context(data)
     diagnostics = []
     saved = data.get("report")

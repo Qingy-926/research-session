@@ -1,4 +1,4 @@
-"""Relocating guidance must not remove it from the review's trusted binding."""
+"""A release edit keeps the contract stable unless it changes a review criterion."""
 
 import argparse
 import hashlib
@@ -22,7 +22,7 @@ class AuditModule(Protocol):
 
 
 class SplitRuleBindingTest(unittest.TestCase):
-    def test_changes_in_each_extracted_rule_invalidate_binding(self):
+    def test_release_edits_keep_the_binding_and_a_checklist_edit_changes_it(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules), patch.object(sys, "path", list(sys.path)):
             root = Path(directory)
             copied = root / "skill"
@@ -40,16 +40,17 @@ class SplitRuleBindingTest(unittest.TestCase):
                 "files": [{"path": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}]}), encoding="utf-8")
             args = argparse.Namespace(inputs=str(manifest), pack=str(root / "pack.md"),
                 reference=str(copied / "references" / "codex-review-pack.md"), point=1)
-            for name in ("project-work.md", "preregistration.md", "independent-review.md", "autonomous-start.md",
-                         "paper-audit.md", "manuscript-writing.md"):
-                with self.subTest(reference=name):
-                    reference = copied / "references" / name
-                    before = audit.make_binding(args, "fixture-review-model", "0" * 64)["rules_sha256"]
-                    original = reference.read_bytes()
-                    _ = reference.write_bytes(original + b"\nChanged rule fixture.\n")
-                    after = audit.make_binding(args, "fixture-review-model", "0" * 64)["rules_sha256"]
-                    self.assertNotEqual(before, after, f"Unbound extracted rule: {name}")
-                    _ = reference.write_bytes(original)
+            before = audit.make_binding(args, "fixture-review-model", "0" * 64)
+            for relative in ("SKILL.md", "references/project-work.md", "references/scientific-figures.md",
+                             "scripts/audit_dispatch.py"):
+                path = copied / relative
+                change = b"\n# Optional release note.\n"
+                _ = path.write_bytes(path.read_bytes() + change)
+            self.assertEqual(before, audit.make_binding(args, "fixture-review-model", "0" * 64))
+            reference = Path(args.reference)
+            _ = reference.write_bytes(reference.read_bytes().replace(b"- [ ] ", b"- [ ] Revised criterion: ", 1))
+            self.assertNotEqual(before["rules_sha256"],
+                                audit.make_binding(args, "fixture-review-model", "0" * 64)["rules_sha256"])
 
 
 if __name__ == "__main__":

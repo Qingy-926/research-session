@@ -5,8 +5,9 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
+
+from review_evidence import publish_pack
 
 
 def build_manifest(review_id, inputs, subject=None):
@@ -33,18 +34,12 @@ def build_manifest(review_id, inputs, subject=None):
     return result
 
 
+def manifest_bytes(value):
+    return (json.dumps(value, indent=2) + "\n").encode("utf-8")
+
+
 def publish_manifest(path, value):
-    # Publish a complete file without replacing a concurrent writer's output.
-    fd, pending = tempfile.mkstemp(prefix=".review-inputs-", suffix=".pending", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            json.dump(value, stream, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(pending, path)
-    finally:
-        os.unlink(pending)
+    publish_pack(path, manifest_bytes(value))
 
 
 def main(argv=None):

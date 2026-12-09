@@ -10,20 +10,7 @@ from pathlib import Path
 
 import review_evidence as evidence
 import review_task
-
-V2_SCHEMA = "research-session/review/v2"
-
-
-def revision(receipt):
-    value = receipt.get("revision", 1)
-    if type(value) is not int or value < 1:
-        raise ValueError("invalid material revision")
-    if receipt.get("schema") == V2_SCHEMA:
-        if value < 2:
-            raise ValueError("v2 version receipt requires revision >= 2")
-    elif value != 1:
-        raise ValueError("v1 historical receipts always have revision 1")
-    return value
+from review_receipt import V2_SCHEMA, revision
 
 
 def file_map(binding):

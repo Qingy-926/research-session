@@ -1,17 +1,46 @@
-"""Single source of truth for the files bound into the review rules digest.
-
-Every file that can change a review criterion, a receipt's continuation
-meaning, or the dispatch/ledger behavior that interprets them belongs here.
-Adding or removing an entry changes ``rules_sha256`` and therefore invalidates
-continuation until the change is registered in
-``references/review-rules-compatibility.json``.
-"""
+"""Formal review contract identity and the legacy source digest."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+from pathlib import Path
 
+
+# Changes to these semantics require a new contract and replay before allowing migration.
+REVIEW_POLICY = (
+    "formal-gates/v1: preregistration before execution, raw results before registration, evidence before final claims",
+    "binding/v1: exact package, inputs, review object, point, prior verdict, provider route and applicable authority",
+    "continuation/v1: reuse exact binding; count same-object rounds; new version after changed passed material",
+    "send/v1: verify current authority and evidence; claim the guard and journal intent before transport",
+    "closeout/v1: original authority at send time; exact response, package, intent and guard; local publication only",
+    "replacement/v1: unknown delivery stays unknown; explicit duplicate-cost and delivery authority, single reservation, same inputs and route, original output limit",
+)
+
+
+def contract_digest(reference, paper_audit, load_checklist, build_prompt):
+    """Hash the operative checklists and initial and remediation review instructions."""
+    previous = {"report": {"findings": [{"id": "B1", "kind": "blocking"}]}}
+    first_review = {"claims": ["claim"], "editable_reports": ["report.md"]}
+    dispute = {"id": "D1", "finding_id": "B1", "claim": "claim",
+               "reproduction": {"artifact": "results.json", "json_pointer": "/count",
+                                "observed": 1, "expected": 2}}
+    prompts = []
+    for point in (1, 2, 3):
+        _, checks = load_checklist(point, reference)
+        cases = [(None, None), (previous, None), (previous, {"disputes": [dispute]})]
+        if point == 3:
+            cases.extend([(None, {"first_review": first_review}),
+                          ({**previous, "binding": {"first_review": first_review}}, None)])
+        prompts.extend(build_prompt(point, "", checks, "", baseline, metadata)
+                       for baseline, metadata in cases)
+    sections = Path(paper_audit).read_text(encoding="utf-8").split("\n## ")
+    double_gate, = (section for section in sections if section.startswith("Two-gate check "))
+    value = json.dumps([REVIEW_POLICY, prompts, double_gate.strip()], ensure_ascii=False)
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+# Retained solely to reconstruct the source identity of pre-migration releases.
 RULE_FILES = (
     "scripts/audit_dispatch.py",
     "scripts/review_evidence.py",

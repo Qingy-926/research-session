@@ -50,13 +50,23 @@ def fixture(tmp_path, monkeypatch, request):
     _, items = dispatch.load_checklist(2, dispatch.REFERENCE_MD)
     report = dispatch.review_contract(len(items))["response_template"]
     receipt = tmp_path / "receipt.json"
-    receipt.write_text(json.dumps({
+    write_receipt(receipt, {
         "schema": "research-session/review/v1", "synthetic_fixture": True,
         "round": 1, "binding": binding, "report": report,
         "pack": {"path": str(pack), "before_bytes": pack.stat().st_size,
                  "after_sha256": hashlib.sha256(pack.read_bytes()).hexdigest()},
-    }), encoding="utf-8")
+    })
     return {"root": tmp_path, "dispatch": dispatch, "source": source, "pack": pack, "inputs": inputs, "receipt": receipt}
+
+
+def write_receipt(path, receipt):
+    pack = receipt["pack"]
+    source = Path(pack["path"])
+    receipt["raw_report"] = json.dumps(receipt["report"], ensure_ascii=False)
+    content = source.read_bytes()[:pack["before_bytes"]] + receipt["raw_report"].encode("utf-8")
+    source.write_bytes(content)
+    pack["after_sha256"] = hashlib.sha256(content).hexdigest()
+    path.write_text(json.dumps(receipt), encoding="utf-8")
 
 
 def invoke(fixture, *, receipt=True):
@@ -124,7 +134,7 @@ def test_preflight_never_writes_run_manifest(fixture, monkeypatch, valid):
 def test_preflight_uses_receipt_model_when_model_flag_is_omitted(fixture):
     receipt = json.loads(fixture["receipt"].read_bytes())
     receipt["binding"]["model"] = "actual-reviewer"
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     code, result = invoke(fixture)
     assert code == 0, result
     assert result["binding"]["model"] == "actual-reviewer"
@@ -141,7 +151,7 @@ def test_preflight_counts_actionable_blockers_for_incomplete_receipt(fixture):
         "change": "Include the final snapshot.", "acceptance": "The over-limit case is rejected.",
         "repair": {"status": "needs_context", "reason": "The caller context is not in this pack."},
     }]
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     _, result = invoke(fixture)
     assert result["receipt"]["actionable_blockers"] == 1
 
@@ -168,7 +178,7 @@ def test_changed_material_preserves_review_stop(fixture, candidate, round_number
             row.update(status="不适用", reason="Fixture.", finding_ids=[])
         report["checklist"][0].update(status="存疑", finding_ids=["B1"], missing_evidence="Source X")
         report["claim_checks"] = [dict(report["checklist"][0])]
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     fixture["source"].write_text('{"metric":0.2}\n', encoding="utf-8")
     inputs["files"][0]["sha256"] = hashlib.sha256(fixture["source"].read_bytes()).hexdigest()
     fixture["inputs"].write_text(json.dumps(inputs), encoding="utf-8")
@@ -209,7 +219,7 @@ def test_historical_responses_binding_is_checked_without_claiming_live_route(fix
              "wire_model": "offline-unconfigured", "provider": "fixture-provider",
              "api_key_env": "FIXTURE_PROVIDER_TOKEN"}
     receipt["binding"]["route"] = route
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     before = fixture["receipt"].read_bytes()
     code, result = invoke(fixture)
     assert code == 0
@@ -229,7 +239,7 @@ def test_registered_legacy_route_remains_read_only_and_keeps_its_verdict(fixture
     receipt["binding"]["route"] = route
     receipt["binding"]["rules_sha256"] = (
         "7d2557eacb53a81fc7871b1d073c6ace660b3d422997498146065a86773322e1")
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     before = fixture["receipt"].read_bytes()
     code, result = invoke(fixture)
     assert code == 2
@@ -247,7 +257,7 @@ def test_registered_legacy_route_remains_read_only_and_keeps_its_verdict(fixture
 def test_malformed_historical_route_is_not_treated_as_current(fixture, route):
     receipt = json.loads(fixture["receipt"].read_bytes())
     receipt["binding"]["route"] = route
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     code, result = invoke(fixture)
     assert code == 2
     assert result["receipt_current"] is False
@@ -294,7 +304,7 @@ def test_preflight_never_reads_provider_or_ledger(fixture, monkeypatch, capsys, 
             "transport": "responses", "url": "https://provider.example/v1/responses",
             "wire_model": "offline-unconfigured", "provider": "fixture-provider",
             "api_key_env": "FIXTURE_PROVIDER_TOKEN"}
-        fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+        write_receipt(fixture["receipt"], receipt)
         command.extend(["--receipt", str(fixture["receipt"])])
     code = module.main(command)
     result = json.loads(capsys.readouterr().out)
@@ -307,7 +317,7 @@ def test_preflight_never_reads_provider_or_ledger(fixture, monkeypatch, capsys, 
 def test_unknown_old_rules_cannot_be_whitelisted_by_version_name(fixture):
     receipt = json.loads(fixture["receipt"].read_bytes())
     receipt["binding"]["rules_sha256"] = "f" * 64
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     code, result = invoke(fixture)
     assert code == 2
     assert result["compatible_for_continuation"] is False
@@ -338,7 +348,7 @@ def test_consumer_target_distinguishes_remediation_version_and_saved_receipt(
             "change": "Supply the field before another review.",
             "acceptance": "The field is shown in the bound pack.",
         }]
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     if changed:
         fixture["source"].write_text('{"metric":0.2}\n', encoding="utf-8")
     check = fixture["root"] / "consumer-check.json"
@@ -375,7 +385,7 @@ def test_exact_known_rules_transition_is_not_inherited_approval(fixture):
     manifest = json.loads((ROOT / "references/review-rules-compatibility.json").read_bytes())
     previous = next(iter(manifest["compatible_previous"]))
     receipt["binding"]["rules_sha256"] = previous
-    fixture["receipt"].write_text(json.dumps(receipt), encoding="utf-8")
+    write_receipt(fixture["receipt"], receipt)
     code, result = invoke(fixture)
     assert code == 2
     assert result["compatible_for_continuation"] is True

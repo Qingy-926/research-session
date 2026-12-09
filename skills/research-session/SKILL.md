@@ -66,7 +66,7 @@ description: Use when starting or resuming a research project, reading papers, d
 
 ### 正式复核与任务授权
 
-按[授权和累计整改](references/independent-review.md#授权和累计整改)核对本次批准、前驱和新证据。发送状态未知按恢复入口处理；科学硬门未过时暂停依赖步骤。
+按[授权和累计整改](references/independent-review.md#授权和累计整改)核对本次批准、前驱和新证据。默认用[一条命令推进一个复核点](references/independent-review.md#一条命令推进一个复核点)：按工单整改后重跑同一命令，只在科学口径变化、连续两次未过、故障解除确认、缺受控原件四处用提问卡找用户。科学硬门未过时暂停依赖步骤。
 
 ## §6 三个独立复核点
 

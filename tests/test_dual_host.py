@@ -163,17 +163,9 @@ def test_provider_and_args_errors_match_the_recovery_contract(monkeypatch, capsy
     assert missing["stage"] in recovery["error_stages"]
 
 
-def test_pause_and_recovery_semantics_match_the_contract(tmp_path, monkeypatch):
+def test_recovery_semantics_match_the_contract():
     recovery = read_contract("recovery.v1.json")
-    monkeypatch.delenv("RESEARCH_SESSION_FIXTURE_TEMP_ROOT", raising=False)
-    runtime = load_script("dual_host_autonomy_run", "autonomy_run.py")
     ledger = load_script("dual_host_review_ledger", "review_ledger.py")
-    assert issubclass(runtime.RunError, ValueError)
-    project = tmp_path / "project-999-fixture"
-    project.mkdir()
-    assert runtime.fixture_root(project) == project.resolve()
-    with pytest.raises(runtime.RunError):
-        runtime.fixture_root(tmp_path / "project-123-real")
     blocked = ledger.blocking_reason({"invalid_fixture_corrections": [{"entry_id": "fixture"}]})
     assert blocked is not None
     assert blocked[0] in recovery["error_stages"]

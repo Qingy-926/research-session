@@ -694,8 +694,15 @@ def send_intent(scope: dict[str, str], binding: dict[str, Any], pack: str, cycle
     return _base("send_intent", scope, binding["review_id"], binding["point"], pack=os.path.abspath(pack),
                  pack_sha256=binding["pack_sha256"], cycle=cycle, intent_id=uuid.uuid4().hex,
                  review_subject=subject_key(scope, binding),
+                 review_binding_sha256=review_binding_sha256(binding),
                  revision=revision,
                  version_parent_sha256=(binding.get("version") or {}).get("parent", {}).get("sha256"))
+
+
+def review_binding_sha256(binding):
+    if "review_checklist_count" not in binding:
+        return None
+    return hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def receipt_entry(scope: dict[str, str], binding: dict[str, Any], path: str,
@@ -1097,16 +1104,13 @@ def check_replacement(summary, original_entry, binding, pack, task_approval, out
         raise ValueError("replacement requires an unused reservation and the original task approval")
     value = _read_recovery_evidence(pending[0]["evidence_source"], pending[0]["evidence_sha256"])
     target = value["target"]
-    request = _unknown_request(target)
+    request = _unknown_request(target, confirmed_resend="supplemental_authorization" in value)
     old = request["binding"]
-    if old["rules_sha256"] != binding["rules_sha256"]:
-        from audit_dispatch import compatible_rules_transition
-        compatible_rules_transition(old["rules_sha256"], binding, action="replace_unknown")
+    from audit_dispatch import same_review_binding
     if (not _ordinary_unlinked_file(pack) or norm_path(target["pack"]) == norm_path(pack)
             or norm_path(pending[0]["pack_archive"]) == norm_path(pack)
             or norm_path(os.path.dirname(pack)) != canonical_reviews(target["project_root"])
-            or any(old.get(k) != binding.get(k) for k in old.keys() | binding.keys()
-                   if k not in {"rules_sha256", "compatibility_manifest_sha256"})
+            or not same_review_binding(binding, old, action="replace_unknown")
             or type(output_cap) is not int or output_cap > request["max_output_tokens"]
             or norm_path(task_approval) != norm_path(old["task_approval"]["path"])):
         raise ValueError("replacement requires an independent package, identical inputs, rules, route and approval, and the original output limit")
@@ -1973,7 +1977,14 @@ def send_lock_recovery_template(home: str | None, entry_id: str) -> dict[str, An
         _release_ledger(mutex)
 
 
-def _unknown_request(target):
+def _unknown_request(target, *, confirmed_resend=False):
+    """The original request a replacement may stand in for.
+
+    Without a request-specific confirmation only an unknown outcome qualifies. A
+    confirmed resend also covers technical failures whose outcome is known but left
+    no review: truncation, an empty response, or a retryable HTTP status. The
+    replacement still carries the original material, route and output cap.
+    """
     if not target["intent_id"] or not target["lock"]["guard_id"] or target["receipts"]:
         raise ValueError("replacement requires an identified ordinary send with no receipt")
     if not target["attempts"]:
@@ -1981,14 +1992,19 @@ def _unknown_request(target):
     elif len(target["attempts"]) == 1:
         item = target["attempts"][0]
         raw, request = _read_json_snapshot(item["path"])
+        status = request.get("status") if type(request.get("status")) is int else 0
         uncertain_http = request.get("failure_kind") == "http_error" and (
-            request.get("status") in (408, 409, 499) or 500 <= (request.get("status") or 0) <= 599)
+            status in (408, 409, 499) or 500 <= status <= 599)
+        unknown = ((uncertain_http or request.get("failure_kind") in {"transport", "response_incomplete"})
+                   and (request.get("upstream") or {}).get("response_status") not in {
+                       "completed", "failed", "incomplete", "cancelled"})
+        technical = confirmed_resend and (
+            request.get("failure_kind") in {"response_truncated", "empty_text", "transport", "response_incomplete"}
+            or request.get("failure_kind") == "http_error" and (status == 429 or uncertain_http))
         if (hashlib.sha256(raw).hexdigest() != item["sha256"]
                 or request.get("intent_id") != target["intent_id"]
                 or request.get("guard_id") != target["lock"]["guard_id"]
-                or not (uncertain_http or request.get("failure_kind") in {"transport", "response_incomplete"})
-                or (request.get("upstream") or {}).get("response_status") in {
-                    "completed", "failed", "incomplete", "cancelled"}):
+                or not (unknown or technical)):
             raise ValueError("old request identity or unknown outcome cannot be verified")
     else:
         raise ValueError("multiple distinct attempts need individual accounting")
@@ -2019,7 +2035,8 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
         raise ValueError("independent review original is absent or changed")
     target = value["target"]
     if value["decision"] == "reserve_one_replacement":
-        approval = _unknown_request(target)["binding"].get("task_approval")
+        approval = _unknown_request(target, confirmed_resend="supplemental_authorization" in value
+                                    )["binding"].get("task_approval")
         if not isinstance(approval, dict):
             raise ValueError("original task approval cannot be verified")
         approved = json.loads(_bound_snapshot(approval["path"], approval["sha256"]).decode("utf-8"))
@@ -2244,10 +2261,15 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
         if value["outcome"] == "unknown":
             _check_no_saved_response(target)
             intent = next(row for row in entries if row["entry_id"] == target["intent_entry_id"])
-            if intent.get("replaces_unknown_intent") or intent.get("request_type"):
-                raise ValueError("a replacement or format request cannot itself be replaced")
+            if intent.get("request_type"):
+                raise ValueError("a format request cannot itself be replaced")
+            # A standing authority covers one duplicate delivery. Replacing a replacement
+            # needs a supplemental authorization bound to that exact failed request, so
+            # every further resend carries its own recorded confirmation.
+            if intent.get("replaces_unknown_intent") and "supplemental_authorization" not in value:
+                raise ValueError("a replacement can only be replaced under its own supplemental authorization")
             import review_task
-            old = _unknown_request(target)["binding"]
+            old = _unknown_request(target, confirmed_resend="supplemental_authorization" in value)["binding"]
             approval = old["task_approval"]["path"]
             scope = dict(target, canonical=canonical_reviews(target["project_root"]))
             # Finish a previously prepared local reservation even if its authority

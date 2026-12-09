@@ -44,7 +44,7 @@ are in [continuity and version reviews](continuity-version-review.md).
 
 This governance CLI is not the independent review dispatcher. Define `RS_SKILL_ROOT` as the absolute directory containing the research-session `SKILL.md` actually loaded in this host session, normally `<host-loaded plugin root>/skills/research-session`. Use the host-provided loaded path, not a maintenance source, another cache version, or a shared copy. If the loaded path is unknown, stop dependent dispatch rather than guessing.
 
-Use the same root for `scripts/audit_dispatch.py`, `scripts/review_evidence.py` and `scripts/review_preflight.py`. Resolve paths from that root, not the project working directory. The read-only preflight never reads provider credentials/configuration, scans or writes the review ledger, probes the network, or sends a request:
+Use the same root for `scripts/audit_dispatch.py`, `scripts/review_point.py`, `scripts/review_evidence.py` and `scripts/review_preflight.py`. Resolve paths from that root, not the project working directory. The read-only preflight never reads provider credentials/configuration, scans or writes the review ledger, probes the network, or sends a request:
 
 ```bash
 RS_SKILL_ROOT="<absolute directory of the research-session SKILL.md loaded by this session>"

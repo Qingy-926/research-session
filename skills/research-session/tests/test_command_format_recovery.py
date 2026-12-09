@@ -1,5 +1,6 @@
 """Only recover the observed lossless command wrapper; never recover a pass."""
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -23,11 +24,16 @@ def receipt(tmp_path, *, decision="未完成", round_number=0, argv=None):
               "closed_findings": []}
     raw = json.dumps(report, ensure_ascii=False)
     pack = tmp_path / "pack.md"
-    pack.write_bytes(b"frozen prefix\n" + raw.encode("utf-8"))
-    return {"report": None, "round": round_number, "review_counted": False, "previous": None,
+    prefix = b"frozen prefix\n"
+    content = prefix + raw.encode("utf-8")
+    pack.write_bytes(content)
+    return {"schema": "research-session/review/v1", "report": None, "round": round_number,
+            "review_counted": False, "previous": None,
             "error": "裁决合同未通过: reproduction requires an argv command or JSON pointer (not executed by lint)",
-            "binding": {"rules_sha256": "449a487edeb6fb6f68d2ad046f9e2c0774b1659b7b9fe6bf63d0f7b9b577ed28"},
-            "raw_report": raw, "pack": {"path": str(pack), "before_bytes": len(b"frozen prefix\n")}}
+            "binding": {"rules_sha256": "449a487edeb6fb6f68d2ad046f9e2c0774b1659b7b9fe6bf63d0f7b9b577ed28",
+                        "pack_sha256": hashlib.sha256(prefix).hexdigest()},
+            "raw_report": raw, "pack": {"path": str(pack), "before_bytes": len(prefix),
+                                       "after_sha256": hashlib.sha256(content).hexdigest()}}
 
 
 def test_command_wrapper_is_lossless_and_original_receipt_unchanged(tmp_path):

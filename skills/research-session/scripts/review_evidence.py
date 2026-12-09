@@ -6,7 +6,6 @@ CLI: --source PATH [--lines START END], or --verify RECORD --input PATH
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,16 +15,10 @@ import sys
 import tempfile
 
 
-STATUSES = ("verified_local", "verified_external", "unverified", "absent")
+from review_receipt import check_reproduction, check_status, identity, sha256_hex as sha
+
+
 RESULT_PATTERN = re.compile(r"\b(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def identity(path):
-    return os.path.normcase(os.path.realpath(path))
 
 
 def timestamp(value):
@@ -41,25 +34,6 @@ def timestamp(value):
 def receipt_send_time(receipt):
     """Use the dispatch timestamp when present, with the legacy receipt-time fallback."""
     return timestamp(receipt["sent_at"] if "sent_at" in receipt else receipt["created_at"])
-
-
-def check_status(row):
-    if row.get("verification_status") not in STATUSES:
-        raise ValueError("verification_status must be one of %s" % (STATUSES,))
-
-
-def check_reproduction(value, files=None):
-    if not isinstance(value, dict) or not isinstance(value.get("artifact"), str) or not value["artifact"]:
-        raise ValueError("reproduction.artifact is required")
-    command, pointer = value.get("command"), value.get("json_pointer")
-    command_ok = isinstance(command, list) and bool(command) and all(isinstance(v, str) and v for v in command)
-    pointer_ok = isinstance(pointer, str) and (pointer == "" or pointer.startswith("/"))
-    if not command_ok and not pointer_ok:
-        raise ValueError("reproduction requires an argv command or JSON pointer (not executed by lint)")
-    if "observed" not in value or "expected" not in value:
-        raise ValueError("reproduction requires observed and expected")
-    if files is not None and identity(value["artifact"]) not in {identity(r["path"]) for r in files}:
-        raise ValueError("reproduction artifact is not bound in files")
 
 
 def validate_metadata(data, files=None):
@@ -172,7 +146,8 @@ def bound_file(path, files, expected=None):
     if row is None:
         raise ValueError("evidence file is not bound in inputs: %s" % path)
     raw = Path(path).read_bytes()
-    if sha(raw) != row["sha256"] or (expected is not None and sha(raw) != expected):
+    actual = sha(raw)
+    if actual != row["sha256"] or (expected is not None and actual != expected):
         raise ValueError("evidence SHA256 mismatch: %s" % path)
     return raw
 
@@ -229,8 +204,12 @@ def lint_pack(raw, inputs):
             narrative.append(raw[offset:])
             break
         narrative.append(raw[offset:match.start()])
-        before = raw[:match.start()].splitlines()
-        marker = before[-1] if before else b""
+        # 只读标记行，保留原 splitlines 对 CR 的处理。
+        marker_end = max(0, match.start() - 1)
+        if raw[marker_end - 1:marker_end] == b"\r":
+            marker_end -= 1
+        marker_start = raw.rfind(b"\n", 0, marker_end) + 1
+        marker = raw[marker_start:marker_end].rsplit(b"\r", 1)[-1]
         if marker.startswith(b"<!-- research-source ") and marker.endswith(b" -->"):
             metadata = json.loads(marker[len(b"<!-- research-source "):-4])
             original = bound_file(metadata["path"], files, metadata["sha256"])
@@ -269,6 +248,45 @@ def lint_pack(raw, inputs):
             "verifications": verified, "coverage": "marked source bytes and declared verification only; not semantic completeness"}
 
 
+def validate_pack_draft(raw: bytes) -> None:
+    """Require a nonempty UTF-8 draft before publication."""
+    if not raw.decode("utf-8").strip():
+        raise ValueError("review package draft is empty")
+
+
+def publish_pack(target: Path, raw: bytes) -> str | None:
+    """Publish without replacement and return any temporary alias needing cleanup."""
+    fd, pending = tempfile.mkstemp(prefix=".review-pack-", suffix=".pending", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.name == "nt":
+            # Windows rename fails if the destination already exists.
+            os.rename(pending, target)
+            pending = None
+        else:
+            os.link(pending, target)
+    except BaseException:
+        if pending is not None:
+            try:
+                os.unlink(pending)
+            except OSError:
+                pass
+        raise
+    if pending is not None:
+        try:
+            os.unlink(pending)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if not target.samefile(pending) or target.read_bytes() != raw:
+                raise ValueError("published review package changed before temporary alias cleanup")
+            return pending
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -286,18 +304,10 @@ def main():
             if not args.output:
                 raise ValueError("--prepare-pack requires a new --output path")
             raw = Path(args.prepare_pack).read_bytes()
-            if not raw.decode("utf-8").strip():
-                raise ValueError("review package draft is empty")
-            target = Path(args.output).absolute()
-            fd, pending = tempfile.mkstemp(prefix=".review-pack-", suffix=".pending", dir=target.parent)
-            try:
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(raw)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.link(pending, target)
-            finally:
-                os.unlink(pending)
+            validate_pack_draft(raw)
+            pending = publish_pack(Path(args.output).absolute(), raw)
+            if pending:
+                print(json.dumps({"published": True, "cleanup_pending": pending}, ensure_ascii=True))
         elif args.source:
             text = render_source(args.source, *(args.lines or (None, None)))
             if args.output:

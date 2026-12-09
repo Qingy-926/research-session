@@ -11,7 +11,7 @@ What it deliberately does **not** do:
 - It does not ghostwrite papers or fabricate evidence. Drafting without sources is capped and must be marked as unverified.
 - It does not invent citations, metrics, reviewer comments, or "novelty" verdicts. Unknown sources stay unknown; unmeasured numbers stay unmeasured.
 - It does not grant experiment, budget, data, or publishing permission. Passing a gate is not new authorization.
-- Background controller runs are limited to synthetic fixtures. The legacy in-session guard checks previously bound plans and approvals.
+- The in-session guard checks plans and approvals within the current authorized session.
 
 ## Status
 
@@ -23,7 +23,6 @@ What it deliberately does **not** do:
 - Version **7.4.0** adds a unified local recovery entry: `--review-recovery` diagnoses a blocked ledger record first and only then applies an explicitly chosen type and action; legacy recovery commands remain available under the same argument checks. Receipt clearances now require a retained original whose SHA256 matches the ledger, and a clearance no longer hides the receipt from the duplicate-first-review guard. Skills stay at 19; see the [upgrade notes](CHANGELOG.md#740---local-source-date-2026-12-02) for existing ledgers.
 - Local deployment of **6.8.0** was accepted on **2026-11-26**, with all five installed entries matching the release manifest. This is installed-file and offline compatibility evidence.
 - Public publication dates are the actual dates recorded by GitHub Releases. Local source or deployment dates do not establish public publication or online runtime verification.
-- The background unattended controller is implemented as an offline fixture only; it is not a production release mechanism. The in-session guard runs only in the current approved session.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation and real online calls through the host/provider remain **unverified** (see [Limitations](#limitations-and-unverified-items)).
 
 ## Quick start
@@ -46,9 +45,10 @@ Use the plugin manager or install the skills through Claude's user skill directo
 
 ## Run it offline (no provider)
 
-No gateway, model, or credential is required for local checks. For formal review
-preparation, generate a SHA256 manifest from the selected files using
-[`review_manifest.py`](skills/research-session/references/review-evidence.md#正式送审材料).
+Local checks run without a provider. Use
+[`review_prepare.py`](skills/research-session/references/review-evidence.md#正式送审材料)
+with a draft and selected evidence to publish a byte-preserving pack and its SHA-256
+manifest in one command. Existing manifests and batches use the same local checks.
 To check whether the dispatcher has a provider configured:
 
 ```bash
@@ -80,7 +80,6 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 | Independent review and controlled recovery | Three review points, evidence binding, send lock, revocable recovery, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](skills/research-session/references/independent-review.md), [`audit_dispatch.py`](skills/research-session/scripts/audit_dispatch.py) |
 | In-session research progression | Prioritize the next authorized action and continue from actual results | Host or external dependency（宿主或外部依赖）for retrieval and the actual project runner | [research-progression](skills/research-session/references/research-progression.md) |
 | Figures and full manuscript | Render source-bound medical results, build editable PowerPoint diagrams, and revise a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering, optional Matplotlib and python-pptx | [figure contracts](skills/research-session/references/figure-inputs.md), [manuscript writing](skills/research-session/references/manuscript-writing.md) |
-| Background unattended controller | Startup card, bounded chain, pause/resume | Offline fixtures only（仅离线夹具） | [autonomous-start](skills/research-session/references/autonomous-start.md), [`autonomy_run.py`](skills/research-session/scripts/autonomy_run.py) |
 | Full response-letter workflow | End-to-end rebuttal letter generation | Not supported（未支持） | — |
 
 Not supported in this release: a built-in multi-source retriever, retrieving/training/monitoring stacks, a server-side lineage database, a full benchmark/eval-viewer system, and production unattended research. These are not implied by the rows above.
@@ -102,7 +101,7 @@ consumer checks are described in [continuity and version reviews](docs/continuit
 Existing projects keep their layout; `.review-project.json` may optionally declare a relative
 `reviews_dir`. Project identity and cumulative request history do not change with that location.
 
-The versioned v1 contracts (provider/adapter, run manifest, recovery semantics) are documented in [contracts/README.md](contracts/README.md). Run manifests are **off by default**: set `RESEARCH_SESSION_RUN_MANIFEST_DIR` to opt into redacted `<run_id>.json` files for supported dispatch and autonomous-control runs. Local review preflight and dispatch dry runs do not write manifests. There is no telemetry service.
+The [contract guide](contracts/README.md) describes the formal review identity, the project-owned receipt reader, and the versioned provider, run-manifest, and recovery interfaces. Set `RESEARCH_SESSION_RUN_MANIFEST_DIR` to opt into redacted `<run_id>.json` files for supported dispatch commands.
 
 ## First-review contract for isolated candidates
 

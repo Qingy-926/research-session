@@ -3,8 +3,16 @@
 本目录是 research-session 5.0.0 的最小版本化契约，Trae 与 Codex 共用同一份文件；测试只依赖标准库，不引入 JSON Schema 库或遥测服务。
 
 - `provider-adapter.v1.json`：provider 配置允许的键只有 `url`、`model`、`provider`、`api_key_env`，与 `audit_dispatch.py` 的 `_provider_config` 严格一致。`api_key_env` 只写环境变量名，任何密钥值都不得写入配置、日志或回执。解析后的路由把 `wire_model` 视为 `model` 后仍应符合该 schema。
-- `run-manifest.v1.json`：支持此功能的 CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过；`completed` 仅表示进程正常结束，不是科学通过或授权。默认关闭：设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 可让 `audit_dispatch.py` 与 `autonomy_run.py` 的适用命令写入 `<run_id>.json`，不覆盖既有文件。`review_preflight.py` 与 dispatch `--dry-run` 不写清单。
+- `run-manifest.v1.json`：CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过。设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 后，`audit_dispatch.py` 的适用命令写入新的 `<run_id>.json`。只读预检与 `--dry-run` 不写清单。
 - `recovery.v1.json`：暂停/恢复与错误语义的稳定字符串，逐项对应脚本真实输出；新增状态必须先改脚本再加枚举。
+
+## 回执读取
+
+正式读取入口是 [review_receipt.py](../skills/research-session/scripts/review_receipt.py) 的 `inspect_receipt(path, checklist_count=None, *, raw=None)`，只依赖 Python 标准库。新项目配置将读取器的原字节归档在项目内，记录归档路径和 SHA-256，并在加载前核对摘要。固定后的读取器随项目交付，可跨宿主插件更新或缓存清理继续使用。只有项目需要读取新格式时才另存经过原件回放验证的快照，并由新配置绑定。
+
+传入回执路径，或传入用于诊断的 `path` 和回执原字节 `raw`。结果含 `receipt`、`context` 和 `diagnostics`。新回执按原绑定的检查项数量解释。旧回执使用对应复核点的历史值，调用方也可传入该轮实际数量。当前授权、材料、发送与登记由预检和派发入口核对。
+
+三点 `audit_dispatch.py --show-contract --point <1|2|3>` 输出当前合同。发行 ZIP 的逐文件清单记录软件来源。普通版本号、制图或非合同文档调整无需兼容登记。变更正式判据、报告解释、授权或防重语义时，对照 `tests/test_rule_binding_coverage.py` 中的合同快照和离线回放，再逐项登记已验证的迁移动作。
 
 ## 版本策略
 

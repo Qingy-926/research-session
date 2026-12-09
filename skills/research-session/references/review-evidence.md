@@ -8,17 +8,42 @@
 确定送审对象和复核点后，选出支持当前主张的原件、直接依赖和必要验证。包正文只纳入本点裁决需要的原文片段、数字与定位。草稿、检索和本地排障可以先进行，正式送审时再固定材料。
 
 ```bash
-python "$RS_SKILL_ROOT/scripts/review_evidence.py" \
-  --prepare-pack "<复核包草稿>" --output "<项目权威 reviews 目录中的新包路径>"
-python "$RS_SKILL_ROOT/scripts/review_manifest.py" --review-id "<稳定对象 ID>" \
-  --input "<原件>" --input "<直接依赖>" --output "<新的 inputs.json>"
+python "$RS_SKILL_ROOT/scripts/review_prepare.py" \
+  --draft "<复核包草稿>" --output "<项目权威 reviews 目录中的新包路径>" \
+  --review-id "<稳定对象 ID>" --input "<原件>" --input "<直接依赖>" \
+  --inputs "<新的 inputs.json>"
 ```
 
-包和清单分别发布，目标路径必须是新路径。每个材料用一个 `--input`，相对路径从调用目录解析。生成器写入规范绝对路径和原始字节的 SHA256。后续轮次按[复核包模板](codex-review-pack.md)另补当前需要的元数据，并把引用的批准、验证记录和日志列入 `files`。用生成的文件作为 `--inputs`，按[独立复核流程](independent-review.md)预检。
+每个材料用一个 `--input`，相对路径从调用目录解析。清单写入规范绝对路径和原始字节的 SHA256。需要批准、整改或验证等元数据时，先按[复核包模板](codex-review-pack.md)完整起草清单，把引用的证据列入 `files`，再用下文的现成清单入口。送审前按[独立复核流程](independent-review.md)预检。
 
 清单覆盖所列文件的精确版本。材料完整性及路径语义由项目核对。同内容移到新路径仍是绑定变化，有明确对应时可用 `renames` 标注，旧回执保留原判词。
 
 同一主材料会出现在不同复核包时，可用 `--subject "<已选原件>"` 记录稳定对象路径。后续沿用该标识。共用附件可以列入各对象的 `files`。没有稳定对象路径的旧清单仍按原 `review_id` 和包哈希检查。
+
+### 一次准备并校验
+
+已有草稿和 `inputs.json` 时，单包直接运行（相对路径从调用目录解析）：
+
+```bash
+python "$RS_SKILL_ROOT/scripts/review_prepare.py" \
+  --draft "draft.md" --inputs "inputs.json" --output "pack.md"
+```
+
+批量处理时，把要处理的包列成作业文件：
+
+```json
+[
+  {"draft": "draft.md", "inputs": "inputs.json", "output": "pack.md"}
+]
+```
+
+```bash
+python "$RS_SKILL_ROOT/scripts/review_prepare.py" "jobs.json"
+```
+
+作业路径相对作业文件，清单里的路径仍相对各自清单。使用现成清单时省略 `--review-id`、`--input` 和 `--subject`。输出目录须已存在。每次运行重新校验输入，同批共用的清单和相同草稿可复用校验结果。包保持草稿原字节，回报包和清单的 SHA-256。
+
+全部机械检查通过后才逐份写入。写入中断后可用原参数重跑，只复用独立且逐字节相同的产物。若非 Windows 系统在发布后未能清理临时链接，命令报告目标路径和待清理路径；重跑只识别并清理与目标同 inode、同字节的别名，其余硬链接阻断复用。运行中保持草稿和证据稳定。该入口仅离线准备，送审时仍重验材料与授权。
 
 ## 原文从文件生成
 
