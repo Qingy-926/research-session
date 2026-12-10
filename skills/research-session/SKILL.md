@@ -15,7 +15,7 @@ description: Use when starting or resuming a research project, reading papers, d
 | 已有材料制图 | [科研图制作](references/scientific-figures.md)及图件直接来源。 |
 | 单项科研工作 | 选 §2 对应入口。 |
 | 启动、接续或跨阶段交付 | 按[科研推进](references/research-progression.md)定位阶段，继续下一项已授权工作。 |
-| 正式复核或定稿 | 在对应阶段加载 [独立复核](references/independent-review.md)。 |
+| 正式复核或回执解释 | 按 §6 定位触发条件，再加载[独立复核](references/independent-review.md)。 |
 
 按交付物分流。范围明确时直接做；科学口径或交付物待定时只问会改变做法的取舍。
 
@@ -39,24 +39,25 @@ description: Use when starting or resuming a research project, reading papers, d
 
 | 本次目标 | 读取与出口 |
 |---|---|
-| 立项、设计或预注册 | `research-grill`：写可证伪主张与判据，再走[预注册](references/preregistration.md)与复核点1 |
+| 普通动作与接续 | 按[科研推进](references/research-progression.md)直接执行当前已授权动作；按 §6 判断是否转入复核 |
+| 立项、设计或预注册 | `research-grill`：写可证伪主张与判据，再走[预注册](references/preregistration.md)；复核时点见 §6 |
 | 已批准执行与结果登记 | `research-run`：核 prereg/lock/预算后执行，产物与登记按[项目工作](references/project-work.md) |
 | 登记前独立核验 | `research-verify`：只读核验协议、产物与数字；正式送审仍走本技能的复核传输 |
 | 需要新增文献、追踪近邻/反证或补正文依据 | [检索与正文证据](references/retrieval-evidence.md)：按缺证迭代，记录访问与覆盖范围；已有材料足够的局部问答直接回答 |
 | 综合科学主张、比较结论或发现引用不足以支持表述 | [主张与证据](references/claim-evidence.md)：分清事实/解释/推断/假设，核条件与反证，再读整篇结论；不是新增复核门 |
 | 收尾与正式结果登记 | [项目工作](references/project-work.md)相应节；状态变化回既有 README |
-| 提出或评估创新点、查新与对照公平性 | `innovation-design` → `innovation-stress-test` → `novelty-and-baseline-review`；把主张落成可证伪实验用 `claim-driven-experiment-design`，之后接[预注册](references/preregistration.md)与复核点1 |
+| 提出或评估创新点、查新与对照公平性 | `innovation-design` → `innovation-stress-test` → `novelty-and-baseline-review`；把主张落成可证伪实验用 `claim-driven-experiment-design`，之后接[预注册](references/preregistration.md) |
 | 精读单篇论文或理解其方法与实验 | `paper-deep-reading`；只问局部时直接回答，不强制整篇报告 |
 | 投稿前审查或预演审稿人质疑 | `research-reviewer`；攻击具体 idea 时结合 `innovation-stress-test`，审稿判断不冒充 CLI 复核 |
 | 起草或审计论文引言、贡献与边界表述 | `research-introduction`；先有核源、查新与已测证据，缺证显式标注 |
 | 判断研究问题与瓶颈、处理目标/路径不确定 | `research-mentor` / `task-perspectives` 按需组合；常规执行不加载 |
-| 正式复核、整改或恢复 | [独立复核](references/independent-review.md)；由状态图定位证据、命令和停点 |
+| §6 触发正式复核或需要解释回执 | [独立复核](references/independent-review.md)；由状态图定位证据、命令和停点 |
 | 隔离首审候选验证 | [候选首审合同](references/codex-review-pack.md#候选首审合同)；固定项和关键主张逐项查完，从结论反查原件、同根因横查影响；不替代正式科研门 |
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
 | 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
 | 科研绘图 | [科研图制作](references/scientific-figures.md)：先用 `figure.py list` 选样式与模板，再交编辑源、数据与经检查的导出件 |
-| 论文润色、完整稿件或正式定稿 | [稿件写作](references/manuscript-writing.md)；局部编辑独立完成，正式定稿走点3 |
+| 论文润色、完整稿件或正式定稿 | [稿件写作](references/manuscript-writing.md)；局部编辑直接完成，复核时点见 §6 |
 | 进展汇报、导师/组会讲稿、PPT 逐页讲解 | [汇报](references/reporting.md)：选进展/快报/教学/审计/全景模式，省略操作流水，不自动转文件制作 |
 | 落笔前核对引用与数字绑定、审稿回复防编造 | `claim_citation_guard.py` 离线守卫：`--sources` 核 `[[cite:ID]]`、`--evidence` 核 `[[result:ID]]`、`--require-search-note` 核无检索降级；exit 0 通过、2 拒绝，只做机械核对 |
 | 需要有界组装已选原文摘录 | `evidence_context.py` 复用 sources JSON，保留来源 ID、位置与访问级别；不截断原文、不认证语义支持，详见[检索参考](references/retrieval-evidence.md) |
@@ -64,19 +65,20 @@ description: Use when starting or resuming a research project, reading papers, d
 
 只读触发的参考；同时涉及多种产物再组合。模式名称不创造批准门。目标、科学口径或重大取舍未定时按宿主允许的提问渠道裁决，回答后续做。
 
-### 正式复核与任务授权
+## §6 复核触发条件
 
-按[授权和累计整改](references/independent-review.md#授权和累计整改)核对本次批准、前驱和新证据。默认用[一条命令推进一个复核点](references/independent-review.md#一条命令推进一个复核点)：按工单整改后重跑同一命令，只在科学口径变化、连续两次未过、故障解除确认、缺受控原件四处用提问卡找用户。科学硬门未过时暂停依赖步骤。
+| 编号 | 条件 | 处理 |
+|---|---|---|
+| T1 | 预注册正式批准、锁定或不可逆执行前 | 点 1 核对事前判据、依据和输入哈希门 |
+| T2 | 正式判据出数后、登记前 | 点 2 核对原始字段、未事后改判和辅助读数 |
+| T3 | 对外科研汇报定稿前 | 点 3 核对数字四要素、措辞边界、不声称清单和 `fragile` 处置（[双门核查](references/paper-audit.md)） |
+| T4 | 通过后绑定材料发生变化 | 当前动作需要有效复核时，按当前绑定走新版首审。保留旧判词 |
+| T5 | 同一分支连续两次失败且无新证据 | 暂停该分支，请用户选择继续、换设计或停止 |
+| T6 | 外发、发布、公共接口变更或需要新授权 | 取得覆盖该动作的授权后再执行 |
 
-## §6 三个独立复核点
+局部润色、只读阅读和接续、已批准范围内的 exploratory、候选预注册草稿、草稿图、科学口径相同的格式或措辞修正，直接做本次交付。按实际动作保存产物、命令与哈希。
 
-| 点 | 时机与不可省略项 |
-|---|---|
-| 1 | 批准前/执行前：事前判据、依据、输入哈希门 |
-| 2 | 正式判据出数后/登记前：JSON数字、未事后改判、辅助读数 |
-| 3 | 对外科研汇报定稿前：数字四要素、措辞边界、fragile处置 |
-
-三个点共用[独立复核流程](references/independent-review.md)。使用明确配置的 Responses provider、指定模型和 `xhigh`。报告复核是否完成、当前材料是否通过，并用平实中文说明对下一步的影响。历史意见按已验证的兼容范围接续，保留原判词及累计用量。回执丢失按该手册做一次有界查验，依据结果和原授权决定下一步。
+触发正式复核或需要解释回执时，读[独立复核](references/independent-review.md)，按[任务授权](references/independent-review.md#授权和累计整改)核对本次批准。正式复核使用[单命令入口](references/independent-review.md#一条命令推进一个复核点)，报告当前材料是否通过及下一步。科学硬门未过时暂停依赖步骤。
 
 ## §8 缺证与停止
 

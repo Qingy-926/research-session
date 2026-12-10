@@ -85,6 +85,89 @@ def test_adverse_returns_work_order_and_draft(client):
     assert "| B1 |" in draft and "Set the preregistered threshold" in draft
 
 
+def write_tasks_args(client, receipt, target, *, digest=None):
+    return [
+        "--reviews-dir", str(client.directory), "--point", "1", "--review-id", client.review_id,
+        "--previous", str(receipt), "--write-tasks", str(target),
+        "--expected-receipt-sha256", digest or hashlib.sha256(receipt.read_bytes()).hexdigest(),
+    ]
+
+
+def test_write_tasks_appends_distinct_work_and_preserves_manual_items(client, monkeypatch, capsys):
+    approval = with_approval(client)
+    report = closure.report("待整改", blocker=True)
+    second = dict(report["findings"][0], id="B2", change="Retain the raw threshold evidence.")
+    report["findings"].append(second)
+    closure.Proxy.response = report
+    code, first, run = run_point(client, client.pack(), approval=approval)
+    assert code == 3, run.stdout + run.stderr
+    receipt = Path(first["receipt"])
+    receipt_bytes = receipt.read_bytes()
+    tasks = client.project / "tasks.md"
+    manual = b"# Tasks\r\n\r\n- [x] Keep the manual item."
+    tasks.write_bytes(manual)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("task projection must not dispatch or scan the ledger")
+
+    monkeypatch.setattr(review_point, "run_script", unexpected)
+    monkeypatch.setattr(ledger, "read_entries", unexpected)
+    args = write_tasks_args(client, receipt, tasks)
+    assert review_point.main(args) == 0
+    outcome = json.loads(capsys.readouterr().out)
+    assert outcome["appended"] == 2
+    assert outcome["local_only"] and not outcome["request_started"] and not outcome["gate_passed"]
+    saved = tasks.read_bytes()
+    assert outcome["tasks_sha256"] == hashlib.sha256(saved).hexdigest()
+    assert saved.startswith(manual)
+    assert saved.count(b"- [ ] [B1]") == saved.count(b"- [ ] [B2]") == 1
+    assert second["change"].encode() in saved
+    assert second["acceptance"].encode() in saved
+    assert second["location"].encode() in saved
+    assert review_point.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["appended"] == 0
+    assert tasks.read_bytes() == saved and receipt.read_bytes() == receipt_bytes
+    assert len(closure.Proxy.requests) == 1
+    monkeypatch.undo()
+
+    client.progress(1)
+    answer = closure.report()
+    answer["closed_findings"] = [
+        {"id": finding, "status": "已解决", "evidence": "Verified bound change."} for finding in ("B1", "B2")
+    ]
+    closure.Proxy.response = answer
+    code, fixed, run = run_point(client, client.pack("corrected.md"), previous=receipt, approval=approval)
+    assert code == 0 and fixed["gate_passed"], run.stdout + run.stderr
+    final_receipt = Path(fixed["receipt"])
+    final_raw = json.loads(final_receipt.read_bytes())
+    assert final_raw["binding"]["review_id"] == client.review_id and final_raw["binding"]["point"] == 1
+    assert [(row["id"], row["status"]) for row in final_raw["report"]["closed_findings"]] == [
+        ("B1", "已解决"), ("B2", "已解决")
+    ]
+    assert review_point.main(write_tasks_args(client, final_receipt, tasks)) == 0
+    assert json.loads(capsys.readouterr().out)["appended"] == 0
+    assert tasks.read_bytes() == saved and receipt.read_bytes() == receipt_bytes
+    assert len(closure.Proxy.requests) == 2
+
+
+def test_write_tasks_rejects_mismatched_identity_and_leaves_empty_order_untouched(client, capsys):
+    code, passed, run = run_point(client, client.pack(), approval=with_approval(client))
+    assert code == 0, run.stdout + run.stderr
+    receipt = Path(passed["receipt"])
+    tasks = client.project / "tasks.md"
+    args = write_tasks_args(client, receipt, tasks)
+    for option, wrong in (("--review-id", "wrong-object"), ("--point", "2"),
+                          ("--expected-receipt-sha256", "0" * 64)):
+        invalid = args.copy()
+        invalid[invalid.index(option) + 1] = wrong
+        assert review_point.main(invalid) == 2
+        assert json.loads(capsys.readouterr().out)["stage"] == "write_tasks"
+        assert not tasks.exists()
+    assert review_point.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["appended"] == 0
+    assert not tasks.exists()
+
+
 def test_reused_adverse_receipt_is_not_reported_as_passed(client):
     approval = with_approval(client)
     client.adverse()

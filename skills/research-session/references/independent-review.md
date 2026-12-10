@@ -1,5 +1,7 @@
 ## §6 独立模型异步复核（三个固定点）
 
+进入本流程的条件见 [SKILL.md §6](../SKILL.md#6-复核触发条件)。
+
 ```mermaid
 flowchart LR
   D["准备材料并核对已有授权"] -->|"代理预检并送审"| S["发送意图已登记"]
@@ -18,7 +20,7 @@ flowchart LR
 
 先核对用户原文。已有授权覆盖对象、复核点、材料范围、接收方及费用条件时，首次送审和后续整改复用同一份 `--task-approval`；缺少覆盖当前动作的授权时，集中一次确认。逐次授权按原范围使用。协议、判据或外发范围发生实质变化时，暂停受影响的动作并请用户裁决。
 
-代理完成预检、材料与 SHA 核验、可机械复算的指标、验证留证和回执登记。合同允许本地销项时，附机器证据关闭该项；仍需独立判断时，凭实质整改或新证据，沿同一 `review_id` 和复核点增量送审。当前绑定通过即结束该轮复核。同一问题连续两次送审未过且无新证据时，暂停依赖步骤并集中请用户裁决一次。
+代理完成预检、材料与 SHA 核验、可机械复算的指标、验证留证和回执登记。合同允许本地销项时，附机器证据关闭该项；仍需独立判断时，凭实质整改或新证据，沿同一 `review_id` 和复核点增量送审。当前绑定通过即结束该轮复核。重复失败按入口 §6 的 T5 处理。
 
 `rules_sha256` 标识正式复核合同，由三点必查项、响应合同、裁决指令和执行语义计算。发行构建清单另行记录文件摘要。升级后先按原始绑定解释历史回执，再按本次动作校验材料、合同与授权。只有真实改变复核语义时，才按已回放的动作更新兼容登记。
 
@@ -39,7 +41,7 @@ stdout 是一行 JSON。exit `0` 表示通过、已收尾或骨架已生成；`3
 | 停点 | 触发 | 用户决定后 |
 |---|---|---|
 | `scientific_scope_change` | 主会话对照预注册确认科学口径变化，并传入 `--scientific-scope-changed` | 用户裁决保留原口径或批准新口径并重新预注册 |
-| `repeated_failure` | 同一问题连续两次未过且无新证据 | 继续整改、换设计或停止 |
+| `repeated_failure` | [T5](../SKILL.md#6-复核触发条件) | 继续整改、换设计或停止 |
 | `fault_confirmation` | 技术性失败：截断、空响应、传输中断、429、408/409/499、5xx、送达未知 | 用户确认故障已解除后，宿主填确认记录并重发一次；不设次数上限，每次都问 |
 | `missing_controlled_original` | 清单绑定的受控原件找不到或读不出 | 找回原件后重跑，或由用户确认该材料本就不在范围内 |
 
@@ -58,16 +60,22 @@ stdout 是一行 JSON。exit `0` 表示通过、已收尾或骨架已生成；`3
 
 本地已存响应且输入未变时，脚本直接零 HTTP 收尾，不问用户。确认记录和补充授权文件留在 reviews 目录，作为材料链的一部分保留。
 
-| 复核点 | 时机 | 必查项 |
-|---|---|---|
-| 1 批准前 | 预注册草稿完成后、执行前 | 判据出数前写死、门阈值依据、输入哈希门完整 |
-| 2 出数后 | 正式判据出数、登记前 | 数字与 JSON 一致、未事后改判、辅助读数齐 |
-| 3 汇报前 | 对外汇报文稿定稿前 | 数字四要素齐全、措辞边界遵守、不声称清单、fragile 宣称已按三选一处置（paper-audit.md 双门核查） |
+### 将复核工单追加到项目待办
 
-流程（模板、JSON 合同与增量包见 [codex-review-pack.md](codex-review-pack.md)）：
+宿主确认当前整改所用的回执和预期 SHA-256 后，指定项目的既有待办文件。命令只读该回执及其绑定证据，按 finding ID、改法和验收内容去重。空工单不写入。输出 `appended` 为本次新写入的条数，exit `0` 表示离线处理完成，exit `2` 表示核对或写入失败。按[任务计划](autonomous-start.md)记录本地验收与正式销项。
+
+```bash
+python "$RS_SKILL_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews 目录>" \
+  --point <1|2|3> --review-id "<对象 ID>" --previous "<回执>" \
+  --expected-receipt-sha256 "<完整 SHA-256>" --write-tasks "<项目 tasks.md 或 checklist.md>"
+```
+
+### 正式送审流程
+
+按 [SKILL.md §6](../SKILL.md#6-复核触发条件) 选点，从 [送审包合同](codex-review-pack.md) 取逐项检查模板、JSON 合同和增量包模板。点 3 的 `fragile` 处置依据见 [双门核查](paper-audit.md)。
 
 1. **固定审查对象与关闭条件**。协议是否自洽、实现是否符合协议、运行是否就绪分栏说明。实现主张须审前固定适用输入域、可信边界、正/负/边界验收用例与测试入口（模板 `acceptance_cases.json`）。科学和来源主张固定所需原件、字段与核对方式。主会话先完成本地可机械核验的检查，再制作当前复核点的[最小证据包与输入清单](review-evidence.md#正式送审材料)。复核包从项目权威 `01-资料/reviews` 送审。发送前在台账锁内重核历史并登记发送意图。同一项目、`review_id`、复核点只允许一个进程发送。历史项目用 `--ledger-backfill <项目根>` 回填登记并保留历史原件。
-2. **先本地预检，再首次送审**：同一命令先加 `--dry-run`，检查绑定、包内保真度与当前合同模板，确认 active ID 与整改表一致。调用前按[入口与只读核对](plugin-invocation.md#independent-review-entry-and-read-only-continuity-check)设置 `RS_SKILL_ROOT`，只用本会话实际加载技能附带的脚本；同名共享副本与插件副本不能混用。新会话先从 README 定位原件/输入清单/历史回执，用 `review_preflight.py` 核脚本路径、规则摘要与精确兼容关系；该检查不发送、不碰台账、不继承旧通过。`--show-contract --point <1|2|3>` 输出生产/消费共用字段与模板；`--validate-report <原报告或回执> --point ...` 仅离线解析已收到意见，可追加 `--previous <基线>`，不访问代理、不产生放行。原文/源码片段只用 `review_evidence.py --source` 从文件生成，带路径/SHA/行范围并逐字节对账；测试摘要绑定机器可读 `verification.json`（命令、起止时间、exit、输入及日志 SHA）。`--lint-pack` 可独立离线检查，正常送审也强制执行同一检查；细则见 [review-evidence.md](review-evidence.md)。
+2. **先本地预检，再首次送审**：按[单命令入口](#一条命令推进一个复核点)增加 `--dry-run` 可单独查看预检结果。直接调用 `audit_dispatch.py` 时使用下方命令。调用前按[入口与只读核对](plugin-invocation.md#independent-review-entry-and-read-only-continuity-check)设置 `RS_SKILL_ROOT`，使用当前加载的技能脚本。当前动作依赖既有回执且插件或绑定已变化时，从 README 定位回执、原件和输入清单，用 `review_preflight.py` 核脚本路径、规则摘要和兼容性。`audit_dispatch.py --show-contract --point <1|2|3>` 输出生产和消费共用的字段与模板，`--validate-report <原报告或回执> --point ...` 离线解析已收到的意见。原文或源码片段用 `review_evidence.py --source` 生成，测试摘要绑定机器可读 `verification.json`。绑定、保真度和报告合同的检查细则见 [review-evidence.md](review-evidence.md)。
 
    ```bash
    python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
@@ -183,7 +191,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" --revoke-send-recovery "<recov
 
 按[授权和累计整改](#授权和累计整改)核对实际进展及任务授权，绑定同一 `review_id` 和复核点的上一回执。
 
-**通过后受审材料变化走新版复核。** 使用 `--version-review --previous`，绑定新旧材料、差异及新验证。首次任务授权明确含版本复查时沿用该授权，否则按[通用接口](continuity-version-review.md)核实范围并取得授权。协议目标变化时确定新对象。
+处理 [T4](../SKILL.md#6-复核触发条件) 时，使用 `--version-review --previous`，绑定新旧材料、差异及新验证。首次任务授权明确含版本复查时沿用该授权，否则按[通用接口](continuity-version-review.md)核实范围并取得授权。协议目标变化时确定新对象。
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \

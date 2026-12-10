@@ -19,15 +19,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import review_continuity
 import review_evidence
 import review_ledger
+import review_receipt
 
 SCRIPTS = Path(__file__).resolve().parent
 DISPATCH = SCRIPTS / "audit_dispatch.py"
@@ -45,6 +50,7 @@ TECHNICAL_FAILURES = {
     "send_unknown", "http_uncertain",
 }
 WORK_ORDER_FIELDS = ("id", "kind", "location", "evidence", "impact", "change", "acceptance", "domain")
+TASK_KEY = re.compile(rb"<!-- research-work-order ([0-9a-f]{64}) -->\r?$", re.MULTILINE)
 # 确认记录必须逐字包含的授权段。措辞要同时满足台账对补发授权的五项词类检查。
 CONFIRMATION_GRANT = (
     "确认故障已解除，批准重发本次送审一次，"
@@ -155,6 +161,97 @@ def work_order_from(report: dict) -> list[dict]:
                              if key in repair}
         rows.append(row)
     return rows
+
+
+def _markdown_line(value: str) -> str:
+    return html.escape(" ".join(value.splitlines()), quote=False)
+
+
+def _append_work_order(target: Path, review_id: str, point: int, digest: str, order: list[dict]) -> tuple[int, str]:
+    """Serialize local projections and publish an intact append on write failure."""
+    lock = review_ledger._acquire(str(target))
+    try:
+        original = target.read_bytes() if target.exists() else None
+        existing = original or b""
+        existing.decode("utf-8-sig")
+        keys = set(TASK_KEY.findall(existing))
+        items = []
+        for row in order:
+            key = sha(json.dumps([row["id"], row["change"], row["acceptance"]]).encode("ascii")).encode("ascii")
+            if key in keys:
+                continue
+            keys.add(key)
+            finding_id = _markdown_line(row["id"]).replace("[", "&#91;").replace("]", "&#93;")
+            items.append([
+                f'- [ ] [{finding_id}] {_markdown_line(row["change"])} <!-- research-work-order {key.decode("ascii")} -->',
+                f'  - 验收：{_markdown_line(row["acceptance"])}',
+                f'  - 位置：{_markdown_line(row["location"])}',
+                "",
+            ])
+        if not items:
+            return 0, sha(existing)
+        lines = [f"## 复核工单 {_markdown_line(review_id)} / 点{point} / 回执 {digest[:8]}", ""]
+        for item in items:
+            lines.extend(item)
+        newline = b"\r\n" if existing.partition(b"\n")[0].endswith(b"\r") else b"\n"
+        separator = b"" if not existing else newline if existing.endswith(newline) else newline * 2
+        content = existing + separator + newline.join(line.encode("utf-8") for line in lines)
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".review-tasks-", delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                current = target.read_bytes() if target.exists() else None
+                if original != current:
+                    raise ValueError("待办文件已变化，请重新核对后重试")
+                if current is not None:
+                    shutil.copymode(target, pending)
+                os.replace(pending, target)
+            finally:
+                stream.close()
+                pending.unlink(missing_ok=True)
+        return len(items), sha(content)
+    finally:
+        review_ledger._release_ledger(lock)
+
+
+def _write_tasks(args, result: dict, reviews: Path) -> int:
+    result["stage"] = "write_tasks"
+    try:
+        if not args.previous or not args.expected_receipt_sha256:
+            raise ValueError("--write-tasks 需要 --previous 与 --expected-receipt-sha256")
+        path = args.previous.resolve(strict=True)
+        if path.parent != reviews or not path.name.endswith(".review.json"):
+            raise ValueError("回执须来自当前权威 reviews 目录")
+        raw = path.read_bytes()
+        digest = sha(raw)
+        if args.expected_receipt_sha256.lower() != digest:
+            raise ValueError("回执 SHA-256 与预期不符")
+        receipt = review_receipt.inspect_receipt(path, raw=raw)["receipt"]
+        binding = receipt["binding"]
+        if (binding["review_id"] != args.review_id or type(binding["point"]) is not int
+                or binding["point"] != args.point):
+            raise ValueError("回执与指定的复核对象或复核点不符")
+        pack = Path(receipt["pack"]["path"]).resolve(strict=True)
+        scope = review_ledger.validate_scope(str(pack), binding)
+        if pack.parent != reviews:
+            raise ValueError("回执绑定的复核包不在当前权威 reviews 目录")
+        order = work_order_from(receipt.get("report") or {})
+        result.update(ok=True, work_order=order, receipt=str(path), receipt_sha256=digest, appended=0)
+        if order:
+            target = args.write_tasks.resolve()
+            bound = {Path(row["path"]).resolve() for row in binding["files"]}
+            if (target.suffix.lower() != ".md" or not target.is_relative_to(scope["project_root"])
+                    or target.is_relative_to(reviews) or target in bound or args.write_tasks.is_symlink()):
+                raise ValueError("待办路径须为项目内的 Markdown 文件，避开复核证据和受控原件")
+            appended, tasks_sha = _append_work_order(target, args.review_id, args.point, digest, order)
+            result.update(appended=appended, tasks=str(target), tasks_sha256=tasks_sha)
+        return emit(result, 0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        result.update(ok=False, error=str(exc))
+        return emit(result, 2)
 
 
 def unresolved_ids(report: dict) -> list[str]:
@@ -554,10 +651,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirmation", type=Path,
                         help="故障解除确认记录；每次重发各一份，授权且仅授权这一次")
     parser.add_argument("--prepare-only", action="store_true", help="只生成整改骨架与候选清单，不送审")
+    parser.add_argument("--write-tasks", type=Path, help="只从指定回执离线追加整改待办")
+    parser.add_argument("--expected-receipt-sha256", help="--write-tasks 使用的回执 SHA-256")
     args = parser.parse_args(argv)
 
     result = base_result()
     result.update(point=args.point, review_id=args.review_id)
+
+    if args.write_tasks:
+        return _write_tasks(args, result, args.reviews_dir.resolve())
 
     if args.resend_confirmed and not args.pack:
         return decision_stop(result, "fault_confirmation",

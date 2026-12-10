@@ -87,7 +87,7 @@
 
 完整送审语义、锁、台账与恢复见[独立复核](independent-review.md)。本节只列包侧要点。
 
-首次发送前在同一命令末尾加 `--dry-run`：核对真实输入 SHA、包内源码字节/验证证据、基线有效性、当前合同/模板及必销项 ID，生成待发送 prompt，不联网。它不预测模型格式，也不是科学内容检查；输出缺字段时先离线修接口，不继续全文送审。
+默认使用[单命令入口](independent-review.md#一条命令推进一个复核点)，它在正式请求前完成预检。直接调用下方 dispatcher 入口时，可加 `--dry-run` 单独核对输入 SHA、包内源码和验证证据、基线、合同及必销项 ID。遇到缺字段先修正本地材料。
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \

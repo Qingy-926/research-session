@@ -6,7 +6,7 @@ version: 1.0.0
 
 # 独立核验
 
-按阶段读取候选 `prereg`（点 1），或冻结 `prereg` 与 lock、run 目录、适用的对照 run、原件证据、既有总账、前序 verdict 和拟发布最终稿（点 2/3）。实现者自检只作为待复核证据。正式送审走 [research-session §6](../research-session/SKILL.md#6-三个独立复核点)，另核本次材料和接收方授权；本地核验不代替正式回执。
+按阶段读取候选 `prereg`（点 1），或冻结 `prereg` 与 lock、run 目录、适用的对照 run、原件证据、既有总账、前序 verdict 和拟发布最终稿（点 2/3）。实现者自检只作为待复核证据。正式送审走 [research-session §6](../research-session/SKILL.md#6-复核触发条件)，另核本次材料和接收方授权；本地核验不代替正式回执。
 
 | 检查 | 判据 |
 |---|---|
