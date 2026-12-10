@@ -38,21 +38,23 @@ stdout 是一行 JSON。exit `0` 表示通过、已收尾或骨架已生成；`3
 
 | 停点 | 触发 | 用户决定后 |
 |---|---|---|
-| `scientific_scope_change` | `--preregistration` 指向的原件字节与清单绑定值不一致 | 口径未变就重绑清单后重跑；口径已变就停止并重新预注册 |
+| `scientific_scope_change` | 主会话对照预注册确认科学口径变化，并传入 `--scientific-scope-changed` | 用户裁决保留原口径或批准新口径并重新预注册 |
 | `repeated_failure` | 同一问题连续两次未过且无新证据 | 继续整改、换设计或停止 |
 | `fault_confirmation` | 技术性失败：截断、空响应、传输中断、429、408/409/499、5xx、送达未知 | 用户确认故障已解除后，宿主填确认记录并重发一次；不设次数上限，每次都问 |
 | `missing_controlled_original` | 清单绑定的受控原件找不到或读不出 | 找回原件后重跑，或由用户确认该材料本就不在范围内 |
 
-其他预检失败（普通材料漂移、包格式、授权不覆盖）返回 `preflight_failed`，由宿主按错误修好后重跑，不算停点。只改数字或措辞不会重开复核点。
+预注册只有字节变化时先返回 `preregistration_drift`，主会话比较实际科学含义，口径未变可更新清单后继续。其他预检失败（普通材料漂移、包格式）由宿主修好后重跑。已有授权覆盖的动作直接继续，授权缺口按本节开头集中裁决。数字或措辞更正按实际影响补验，当前材料仍须匹配回执绑定。
 
 **故障解除确认记录。** `fault_confirmation` 停点会在 reviews 目录写一份未填的确认模板，路径见 `confirmation_template`：
 
 ```json
 {"schema": "research-session/fault-confirmation/v1", "decision": "", "review_id": "<对象 ID>",
- "point": 1, "confirmed_at": "", "lock_entry_id": "<已知时才有>"}
+ "point": 1, "confirmed_at": "", "lock_entry_id": "<当前失败请求的发送锁>"}
 ```
 
-只有用户在提问卡上选了“已解除”，宿主才可把 `decision` 填为 `fault_cleared`、`confirmed_at` 填为带时区的当前时间，再用原参数加 `--resend-confirmed --confirmation <该文件>` 重跑。脚本据此写出只绑定这一次失败请求的补充授权，生成补发核查记录，走[确需补做一次](#发送中断后的查验与恢复)的同一条台账路径，把原包原字节复制为 `<原名>.resend-<摘要>.md` 后送一次。确认记录与补充授权一一对应，用过即不能再授权下一次。补发再失败时，脚本写新的模板并停在 `fault_confirmation`，选项改为“故障仍在，我再查 / 已再次解除，再重发一次”。之后对补发包重复同一流程，台账逐次登记 `replaces_unknown_intent`。
+模板缺少发送锁时先核查台账，补齐当前失败请求的锁身份。只有用户在提问卡上选了“已解除”，宿主才可把 `decision` 填为 `fault_cleared`、`confirmed_at` 填为带时区的当前时间，再用原参数加 `--resend-confirmed --confirmation <该文件>` 重跑。脚本据此写出只绑定这一次失败请求的补充授权，生成补发核查记录，走[确需补做一次](#发送中断后的查验与恢复)的同一条台账路径，把原包原字节复制为 `<原名>.resend-<摘要>.md` 后送一次。确认记录与补充授权一一对应，用过即不能再授权下一次。补发再失败时，脚本写新的模板并停在 `fault_confirmation`，继续使用“已解除，重发 / 还没解除”两项。之后对补发包重复同一流程，台账逐次登记 `replaces_unknown_intent`。
+
+格式纠正返回 `corrected_previous` 后，宿主将原失败回执、纠正侧件及其请求、原始返回、共享认领证据纳入新清单，用 `--previous <原失败回执> --corrected-previous <侧件>` 接续。整改完成后生成新的增量包、清单与验证记录，更新参数重跑。重复读取同一待整改回执会保留已填写草稿。
 
 本地已存响应且输入未变时，脚本直接零 HTTP 收尾，不问用户。确认记录和补充授权文件留在 reviews 目录，作为材料链的一部分保留。
 

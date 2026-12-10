@@ -10,6 +10,15 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.11.0] - local source date: 2026-12-09
+
+- Add one-command review-point progression, incremental preparation and task-scoped authorization reuse.
+- Keep formal contract identity stable across non-contract edits and preserve receipt replay.
+- Bind every technical-failure resend confirmation to its review object, point and exact send lock; reject cross-object and stale confirmations.
+- Report receipt reuse without claiming a new request; use the same fault-clearance choices before every resend.
+- Remove retired wrappers and move the project-specific ECG-InterpBench adapter out of the plugin.
+
+
 ## [7.10.2] - local source date: 2026-12-08
 
 - Bind a separate user decision covering duplicate delivery and billing after an unknown send. The replacement keeps the original approval, limits, and single-use reservation.

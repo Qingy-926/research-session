@@ -12,6 +12,10 @@ closure = task.closure
 SCRIPT = closure.ROOT / "scripts" / "review_point.py"
 sys.path.insert(0, str(closure.ROOT / "scripts"))
 import review_ledger as ledger
+import review_point
+from test_review_format_workflow import workflow, correction, write
+import audit_dispatch as audit
+import review_format
 
 
 @pytest.fixture
@@ -67,6 +71,7 @@ def test_first_pass_returns_passed_and_reuse_is_not_a_new_request(client):
     code, again, run = run_point(client, pack, approval=approval)
     assert code == 0 and again["dispatch"].get("reused") is True, run.stdout
     assert len(closure.Proxy.requests) == 1
+    assert again["request_started"] is False and again["local_only"] is True
 
 
 def test_adverse_returns_work_order_and_draft(client):
@@ -115,7 +120,7 @@ def test_technical_failure_waits_for_confirmation_then_chains_resends(client, fa
                                  extra=["--resend-confirmed", "--confirmation", str(confirmation)])
     assert code == 2, run.stdout + run.stderr
     assert again["decision_point"] == "fault_confirmation", again
-    assert again["decision_choices"] == ["故障仍在，我再查", "已再次解除，再重发一次"]
+    assert again["decision_choices"] == ["已解除，重发", "还没解除"]
     assert len(closure.Proxy.requests) == 2
 
     # Second confirmed resend replaces the replacement and completes; the bound first
@@ -168,7 +173,7 @@ def test_preregistration_drift_stops_for_scope_decision(client):
     pack = client.pack()
     client.source.write_text("threshold = 0.7\n", encoding="utf-8")
     code, stop, _ = run_point(client, pack, approval=approval,
-                              extra=["--preregistration", str(client.source)])
+                              extra=["--preregistration", str(client.source), "--scientific-scope-changed"])
     assert code == 2 and stop["decision_point"] == "scientific_scope_change"
     assert not closure.Proxy.requests
 
@@ -219,3 +224,134 @@ def test_prepare_only_builds_scaffold_without_sending(client):
                                   extra=["--prepare-only"])
     assert code == 0 and prepared["stage"] == "prepared"
     assert Path(prepared["draft"]).is_file() and len(closure.Proxy.requests) == before
+
+@pytest.mark.parametrize("field,value", [("review_id", "another-review"), ("point", 2), ("lock_entry_id", "another-lock")])
+def test_confirmation_cannot_authorize_a_different_review(client, field, value):
+    approval = with_approval(client)
+    closure.Proxy.response_status = 'in_progress'
+    pack = client.pack()
+    _, stop, _ = run_point(client, pack, approval=approval)
+    confirmation = confirm(client, stop)
+    record = json.loads(confirmation.read_text(encoding='utf-8'))
+    record[field] = value
+    confirmation.write_text(json.dumps(record), encoding='utf-8')
+    closure.Proxy.response_status = 'completed'
+    code, result, run = run_point(client, pack, approval=approval,
+        extra=['--resend-confirmed', '--confirmation', str(confirmation)])
+    assert code == 2, run.stdout
+    assert len(closure.Proxy.requests) == 1
+
+
+def test_preregistration_byte_drift_requires_local_comparison_before_user_decision(client):
+    approval = with_approval(client)
+    pack = client.pack()
+    client.source.write_text(client.source.read_text(encoding="utf-8") + chr(10), encoding="utf-8")
+    code, result, _ = run_point(client, pack, approval=approval,
+                                extra=["--preregistration", str(client.source)])
+    assert code == 2 and result["decision_point"] is None
+    assert result["stage"] == "preregistration_drift"
+    assert not closure.Proxy.requests
+
+
+def test_reused_adverse_receipt_preserves_completed_remediation_draft(client):
+    approval = with_approval(client)
+    client.adverse()
+    pack = client.pack()
+    _, first, _ = run_point(client, pack, approval=approval)
+    draft = Path(first["draft"])
+    completed = draft.read_bytes() + b"\nCompleted remediation and verification evidence.\n"
+    draft.write_bytes(completed)
+    code, _, run = run_point(client, pack, approval=approval)
+    assert code == 3, run.stdout + run.stderr
+    assert draft.read_bytes() == completed
+    assert len(closure.Proxy.requests) == 1
+
+
+@pytest.mark.parametrize("status", [408, 409, 499])
+def test_uncertain_http_failure_requires_fault_confirmation(status):
+    payload = {"failure_kind": "http_error", "status": status}
+    assert review_point.classify_dispatch(2, payload) in review_point.TECHNICAL_FAILURES
+
+
+def test_corrected_previous_is_accepted_by_review_point_cli(client):
+    approval = with_approval(client)
+    client.adverse()
+    _, first = client.invoke(client.pack(), extra=("--task-approval", str(approval), "--timeout", "5"))
+    correction = client.directory / "missing.format-correction.json"
+    code, result, run = run_point(client, client.pack("next.md"), previous=first["receipt"],
+                                 approval=approval, extra=["--corrected-previous", str(correction)])
+    assert code == 2 and result.get("stage") == "preflight_failed", run.stdout + run.stderr
+    assert "unrecognized arguments" not in run.stderr
+    assert len(closure.Proxy.requests) == 1
+
+
+def test_first_failure_counts_toward_two_consecutive_unresolved_reviews():
+    first = {"cycle": 1, "round": 1, "binding": {}, "report": closure.report("待整改", blocker=True)}
+    second = {"cycle": 1, "round": 2, "binding": {"remediation_progress": [
+        {"finding_id": "B1", "kind": "verified_fix"}]},
+        "report": closure.report("待整改", blocker=True)}
+    assert review_point.repeated_findings(second, [first]) == ["B1"]
+
+
+@pytest.mark.parametrize("kind", ["new_evidence", "counterevidence"])
+def test_new_evidence_allows_another_remediation_round(kind):
+    first = {"cycle": 1, "round": 1, "binding": {}, "report": closure.report("待整改", blocker=True)}
+    second = {"cycle": 1, "round": 2, "binding": {"remediation_progress": [
+        {"finding_id": "B1", "kind": kind}]}, "report": closure.report("待整改", blocker=True)}
+    assert review_point.repeated_findings(second, [first]) == []
+
+
+def test_fault_stop_keeps_the_request_accounting(capsys):
+    result = review_point.base_result()
+    result.update(request_started=True, local_only=False)
+    review_point.decision_stop(result, "fault_confirmation", "fixture failure",
+                               ["已解除，重发", "还没解除"], "confirm_fault_cleared_then_resend")
+    emitted = json.loads(capsys.readouterr().out)
+    assert emitted["request_started"] is True and emitted["local_only"] is False
+
+
+def test_corrected_report_supplies_remediation_work_order(workflow):
+    w = workflow
+    assert correction(w) == 0
+    run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--reviews-dir", str(w["reviews"]),
+        "--point", "1", "--review-id", "format-demo", "--previous", str(w["receipt"]),
+        "--corrected-previous", str(w["output"]), "--prepare-only"],
+        capture_output=True, encoding="utf-8", timeout=20)
+    result = json.loads(run.stdout)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert [row["id"] for row in result["work_order"]] == ["B1"]
+    assert len(closure.Proxy.requests) == 1
+
+
+def test_corrected_baseline_reaches_a_pass_through_review_point(workflow, monkeypatch):
+    w = workflow
+    assert correction(w) == 0
+    original = w["receipt"].read_bytes()
+    _, provenance = review_format.recover(w["receipt"], json.loads(original), 7, w["output"], audit)
+    protocol = w["protocol"]
+    protocol.write_text("synthetic remediation", encoding="utf-8")
+    verification = w["reviews"] / "verification.json"
+    checked = audit.review_evidence.run_verification(verification, [sys.executable, "-c",
+        "from pathlib import Path; import sys; assert Path(sys.argv[1]).read_text() == 'synthetic remediation'",
+        str(protocol)], [protocol], protocol.parent)
+    files = [protocol, verification, Path(checked["log"]), w["receipt"], w["output"],
+             *[Path(row["path"]) for row in provenance["artifact_files"]]]
+    manifest = w["reviews"] / "second.inputs.json"
+    write(manifest, {"review_id": "format-demo", "files": [
+        {"path": str(path), "sha256": audit.sha256_hex(path.read_bytes())} for path in dict.fromkeys(files)],
+        "verifications": [str(verification)], "remediation_progress": [
+            {"finding_id": "B1", "path": str(protocol), "verification": str(verification)}]})
+    pack = w["reviews"] / "second.md"
+    pack.write_text("Bound synthetic changes and closure evidence.", encoding="utf-8")
+    answer = closure.report()
+    answer["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "Bound remediation."}]
+    monkeypatch.setattr(closure.Proxy, "response", answer)
+    run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--reviews-dir", str(w["reviews"]),
+        "--review-id", "format-demo", "--pack", str(pack), "--inputs", str(manifest), "--point", "1",
+        "--previous", str(w["receipt"]), "--corrected-previous", str(w["output"]),
+        "--responses-url", w["url"], "--model", "fixture-reviewer", "--no-stream"],
+        capture_output=True, encoding="utf-8", timeout=20)
+    result = json.loads(run.stdout)
+    assert run.returncode == 0 and result["gate_passed"] is True, run.stdout + run.stderr
+    assert result["dispatch"]["round"] == 2 and len(closure.Proxy.requests) == 2
+    assert w["receipt"].read_bytes() == original

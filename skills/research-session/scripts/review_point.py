@@ -2,7 +2,7 @@
 
 The host AI fixes what the returned work order lists and re-invokes this same
 command. It stops only for the four standing decision points: a scientific
-口径 change against the bound preregistration, the same finding failing twice
+scope change against the bound preregistration, the same finding failing twice
 without new evidence, a technical-failure resend awaiting fault confirmation,
 and a controlled original that cannot be located. Everything else is prepared
 or completed locally and reported back, never silently retried.
@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,9 +28,6 @@ from pathlib import Path
 import review_continuity
 import review_evidence
 import review_ledger
-import review_manifest
-import review_receipt
-import review_task
 
 SCRIPTS = Path(__file__).resolve().parent
 DISPATCH = SCRIPTS / "audit_dispatch.py"
@@ -46,7 +42,7 @@ DECISION_POINTS = (
 # 技术性失败：没有形成可解析裁决，重发不丢弃任何审查意见。
 TECHNICAL_FAILURES = {
     "transport", "response_truncated", "response_incomplete", "empty_text", "http_5xx", "http_429",
-    "send_unknown",
+    "send_unknown", "http_uncertain",
 }
 WORK_ORDER_FIELDS = ("id", "kind", "location", "evidence", "impact", "change", "acceptance", "domain")
 # 确认记录必须逐字包含的授权段。措辞要同时满足台账对补发授权的五项词类检查。
@@ -119,6 +115,8 @@ def classify_dispatch(code: int, payload: dict) -> str:
         return "http_5xx"
     if kind == "http_error" and status == 429:
         return "http_429"
+    if kind == "http_error" and status in {408, 409, 499}:
+        return "http_uncertain"
     send_state = payload.get("send_state", {})
     if payload.get("stage") == "send_guard" and send_state.get("state") in {
             "unknown", "unverifiable", "received_unreconciled"}:
@@ -140,8 +138,7 @@ def pending_send(preflight: dict) -> bool:
 def decision_stop(result: dict, point: str, reason: str, choices: list[str],
                   next_action: str, *, code: int = 2) -> int:
     result.update(stage="decision_point", decision_point=point, decision_reason=reason,
-                  decision_choices=choices, next_action=next_action, local_only=True,
-                  request_started=False)
+                  decision_choices=choices, next_action=next_action)
     return emit(result, code)
 
 
@@ -165,15 +162,15 @@ def unresolved_ids(report: dict) -> list[str]:
 
 
 def repeated_findings(receipt: dict, history: list[dict]) -> list[str]:
-    """Findings the bound task contract treats as failing twice in a row."""
-    report = receipt.get("report") or {}
-    progress = receipt["binding"].get("remediation_progress", [])
-    return sorted(row["finding_id"] for row in progress
-                  if isinstance(row, dict) and isinstance(row.get("finding_id"), str)
-                  and review_task.repeated_failure(history, receipt, row["finding_id"])
-                  and row["finding_id"] in set(unresolved_ids(report)) | {
-                      item["id"] for item in report.get("closed_findings", [])
-                      if item.get("status") == "未解决"})
+    """Count the first adverse review and honor explicitly supplied new evidence."""
+    if not history:
+        return []
+    previous = max(history, key=lambda item: (item.get("cycle", 1), item.get("round", 0)))
+    current_ids = set(unresolved_ids(receipt.get("report") or {}))
+    previous_ids = set(unresolved_ids(previous.get("report") or {}))
+    evidence_ids = {row["finding_id"] for row in receipt["binding"].get("remediation_progress", [])
+                    if row.get("kind") in {"new_evidence", "counterevidence"}}
+    return sorted(current_ids & previous_ids - evidence_ids)
 
 
 def chain_gaps(files: list[dict], preregistration: str | None) -> list[dict]:
@@ -241,7 +238,12 @@ def prepare_next_round(reviews: Path, previous_path: Path, previous: dict, order
                        changed: list[dict], verification: str | None, stem: str) -> dict:
     """Write the incremental draft and a candidate manifest; the host completes the table first."""
     draft_path = reviews / (stem + ".draft.md")
-    draft_path.write_text(build_incremental_draft(previous_path, previous, order), encoding="utf-8")
+    try:
+        with draft_path.open("x", encoding="utf-8") as stream:
+            stream.write(build_incremental_draft(previous_path, previous, order))
+    except FileExistsError:
+        if not draft_path.is_file() or draft_path.is_symlink():
+            raise ValueError("整改草稿须为普通文件: %s" % draft_path)
     prepared = {"draft": str(draft_path), "work_order": order}
     if verification and changed:
         rows = remediation_progress_rows(previous, changed, verification)
@@ -292,6 +294,8 @@ def history_before(receipt: dict, reviews: Path) -> list[dict]:
             continue
         earlier_binding = earlier.get("binding") or {}
         if (earlier_binding.get("review_id") != review_id or earlier_binding.get("point") != point
+                or earlier.get("revision", 1) != receipt.get("revision", 1)
+                or earlier.get("cycle", 1) != receipt.get("cycle", 1)
                 or (earlier.get("cycle", 1), earlier.get("round", 0)) >= order):
             continue
         found.append(earlier)
@@ -308,6 +312,8 @@ def dispatch_args_for(args) -> list[str]:
     built += ["--timeout", str(args.timeout)]
     if args.previous:
         built += ["--previous", str(args.previous)]
+    if args.corrected_previous:
+        built += ["--corrected-previous", str(args.corrected_previous)]
     if args.task_approval:
         built += ["--task-approval", str(args.task_approval)]
     if args.version_review:
@@ -374,11 +380,11 @@ def write_confirmation_template(reviews: Path, review_id: str, point: int, send_
 def fault_stop(args, result: dict, reason: str, *, after_resend: bool) -> int:
     """Every resend waits for the host; the template carries the known lock identity."""
     state = result.get("send_state") or {}
+    scope = review_ledger.validate_scope(str(args.pack), review_ledger._read_json(str(args.inputs)))
+    summary = review_ledger.preflight(args.ledger_dir, scope, args.review_id, args.point)
+    state = dict(state, ledger_entries=summary["unknown_locks"])
     result["confirmation_template"] = write_confirmation_template(
         args.reviews_dir.resolve(), args.review_id, args.point, state)
-    if after_resend:
-        return decision_stop(result, "fault_confirmation", reason,
-                             ["故障仍在，我再查", "已再次解除，再重发一次"], "confirm_fault_cleared_again")
     return decision_stop(result, "fault_confirmation", reason,
                          ["已解除，重发", "还没解除"], "confirm_fault_cleared_then_resend")
 
@@ -408,6 +414,11 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
                              ["填写确认记录后重跑"], "provide_fault_confirmation")
     try:
         confirmation = confirmation_record(args.confirmation)
+        if (confirmation.get("review_id") != args.review_id
+                or type(confirmation.get("point")) is not int
+                or confirmation["point"] != args.point
+                or not confirmation.get("lock_entry_id")):
+            raise ValueError("确认记录须绑定当前复核对象、复核点和具体发送锁")
         scope = review_ledger.validate_scope(str(args.pack), review_ledger._read_json(str(args.inputs)))
         home = args.ledger_dir
         refresh = review_ledger.preflight(home, scope, args.review_id, args.point)
@@ -493,13 +504,18 @@ def correct_format(args, result: dict, payload: dict) -> int:
         return emit(result, 2)
     output = Path(receipt_path).with_suffix(".format-correction.json")
     command = [str(FORMAT), "--receipt", receipt_path, "--expected-receipt-sha256",
-               sha(Path(receipt_path).read_bytes()), "--output", str(output)]
+               sha(Path(receipt_path).read_bytes()), "--output", str(output),
+               "--timeout", str(args.timeout)]
+    if args.port is not None:
+        command += ["--responses-url", "http://127.0.0.1:%d/v1/responses" % args.port]
     for name in ("responses_url", "model", "provider_config", "api_key_env", "ledger_dir"):
         value = getattr(args, name)
         if value:
             command += ["--" + name.replace("_", "-"), str(value)]
     code, correction = run_script(FORMAT, command[1:], args.timeout + 120)
     result.update(stage="format_correction", format_result=correction, receipt=receipt_path)
+    if correction.get("request_started"):
+        result.update(request_started=True, local_only=False)
     if code != 0:
         result.update(error=correction.get("error"), next_action="inspect_format_correction")
         return emit(result, 2)
@@ -515,8 +531,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", type=Path, help="本轮复核包；整改轮由本命令生成骨架")
     parser.add_argument("--inputs", type=Path, help="本轮输入清单")
     parser.add_argument("--previous", type=Path, help="上一轮 .review.json")
+    parser.add_argument("--corrected-previous", type=Path, help="原失败回执对应的受控格式纠正侧件")
     parser.add_argument("--task-approval", type=Path, help="覆盖整个复核点的一次性任务批准")
     parser.add_argument("--preregistration", help="预注册原件绝对路径；材料链以它为锚")
+    parser.add_argument("--scientific-scope-changed", action="store_true",
+                        help="主会话对照预注册后确认科学口径发生变化；仅字节或措辞变化不设置")
     parser.add_argument("--model")
     parser.add_argument("--responses-url")
     parser.add_argument("--provider-config")
@@ -569,16 +588,31 @@ def main(argv: list[str] | None = None) -> int:
     if drifted and args.preregistration and any(
             os.path.normcase(gap["path"]) == os.path.normcase(args.preregistration) for gap in drifted):
         result["drifted_originals"] = drifted
+        if not args.scientific_scope_changed:
+            result.update(stage="preregistration_drift",
+                          next_action="compare_scientific_scope_then_rebind_or_declare_change")
+            return emit(result, 2)
+
+    if args.scientific_scope_changed:
         return decision_stop(result, "scientific_scope_change",
-                             "预注册原件与绑定时的字节不一致；口径是否变化须由你判断",
-                             ["口径未变，按当前字节重绑后继续", "口径已变，停止并重新预注册"],
+                             "主会话对照预注册后确认科学口径发生变化",
+                             ["批准新口径并重新预注册", "保留原口径"],
                              "judge_preregistration_change")
 
     if args.prepare_only:
         if not args.previous or not args.previous.is_file():
             result.update(stage="args", error="--prepare-only 需要上一轮回执")
             return emit(result, 2)
-        previous, _ = load_receipt(args.previous)
+        try:
+            previous, _ = load_receipt(args.previous)
+            if args.corrected_previous:
+                import audit_dispatch
+                _, checks = audit_dispatch.load_checklist(args.point, audit_dispatch.REFERENCE_MD)
+                previous, _ = audit_dispatch.recover_corrected_baseline(
+                    str(args.previous), previous, len(checks), str(args.corrected_previous), args.ledger_dir)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            result.update(stage="preflight_failed", error=str(exc), next_action="inspect_previous_receipt")
+            return emit(result, 2)
         order = work_order_from(previous.get("report") or {})
         stem = args.pack.stem if args.pack else args.review_id + "-r" + str(previous.get("round", 0) + 1)
         prepared = prepare_next_round(reviews, args.previous.resolve(), previous, order, [], None, stem)
@@ -632,7 +666,8 @@ def main(argv: list[str] | None = None) -> int:
         code, payload, result = prepared
     else:
         code, payload = run_script(DISPATCH, dispatch_args, args.timeout + 120)
-    result.update(request_started=True, dispatch=payload)
+    result.update(request_started=not payload.get("reused", False),
+                  local_only=bool(payload.get("reused", False)), dispatch=payload)
 
     kind = classify_dispatch(code, payload)
     if kind == "passed":
