@@ -298,6 +298,36 @@ def test_local_closeout_uses_original_authorization_window(case, monkeypatch):
     assert len(state["calls"]) == 1
 
 
+def test_local_closeout_preserves_historical_http_route(case, monkeypatch):
+    t, state = case
+    pack = t.pack()
+    url = "http://offline.invalid/v1/responses"
+    state["recipient"] = url
+    route = dispatch.responses_route
+    link = os.link
+
+    def legacy_route(args, model):
+        approved = route(SimpleNamespace(**{**vars(args), "responses_url": url.replace("http:", "https:")}), model)
+        return dict(approved, url=url)
+
+    def fail_publication(source, destination):
+        if str(destination).endswith(".review.json"):
+            raise OSError("injected receipt publication failure")
+        return link(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "responses_route", legacy_route)
+        patch.setattr(os, "link", fail_publication)
+        run, failed = t.invoke(pack, extra=("--responses-url", url))
+    assert run.returncode == 2 and failed["pending_receipt"], run.stdout
+    monkeypatch.setattr(dispatch.review_ledger, "_pid_started_at", lambda pid: None)
+    run, closed = t.invoke(pack, extra=("--responses-url", url, "--finish-review"))
+    assert run.returncode == 0 and closed["closeout_complete"] and closed["local_only"], run.stdout
+    receipt = json.loads(Path(closed["receipt"]).read_bytes())
+    assert receipt["binding"]["route"]["url"] == url
+    assert len(state["calls"]) == 1
+
+
 def test_saved_verdict_remains_usable_after_send_authorization_expires(case, monkeypatch):
     t, state = case
     approval = t.approval()

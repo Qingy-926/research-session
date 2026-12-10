@@ -30,6 +30,29 @@ class ResponsesProviderTest(unittest.TestCase):
         self.assertEqual(route["transport"], "responses")
         self.assertNotIn("secret-fixture", repr(route))
 
+    def test_route_requires_https_except_for_loopback(self):
+        for url in ("http://127.0.0.1/v1/responses", "http://[::1]/v1/responses",
+                    "http://localhost/v1/responses", "https://provider.example/v1/responses"):
+            with self.subTest(url=url):
+                self.assertEqual(m.responses_route(self.args(responses_url=url), "fixture")["url"], url)
+        for host in ("provider.example", "localhost.example", "127.0.0.2"):
+            with self.subTest(host=host), self.assertRaises(m.ProviderNotConfigured):
+                m.responses_route(self.args(responses_url=f"http://{host}/v1/responses"), "fixture")
+
+    def test_probe_rejects_remote_http_before_request(self):
+        argv = ["audit_dispatch.py", "--probe", "--responses-url", "http://provider.example/v1/responses",
+                "--model", "fixture"]
+        out = io.StringIO()
+        with patch.object(m, "http_get_models", return_value=(200, '{"data":[{"id":"fixture"}]}')) as request, \
+                patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+            m.main()
+        self.assertEqual(stopped.exception.code, 2)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["stage"], "probe")
+        self.assertFalse(result["request_started"])
+        request.assert_not_called()
+
     def test_invalid_url_and_embedded_credentials_are_rejected(self):
         for url in ("https://example.com/v1", "https://user:secret@example.com/v1/responses",
                     "https://example.com/v1/responses?key=secret"):

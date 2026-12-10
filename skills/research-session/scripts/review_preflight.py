@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_dispatch as dispatch
 from review_continuity import (
-    compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer, receipt_action,
+    compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer,
     inspect_send_state,
 )
 
@@ -213,8 +213,6 @@ def main(argv: list[str] | None = None) -> int:
                     binding, receipt["binding"], action="local_preflight")
             if not result["receipt_current"]:
                 result["error"] = "receipt is historical for this binding; no inherited approval or automatic resend"
-            if result["receipt_current"] or result["compatible_for_continuation"]:
-                dimensions["receipt"]["continuation"] = receipt_action(receipt)
         else:
             data = Path(args.pack).read_bytes()
             if not data.strip():
@@ -225,17 +223,12 @@ def main(argv: list[str] | None = None) -> int:
         result["error"] = str(exc)
         if args.previous:
             result["version_candidate"] = {"state": "invalid", "error": str(exc)}
-    if (dimensions["receipt"]["state"] == "valid" and dimensions["files"]["state"] == "changed"
-            and "continuation" not in dimensions["receipt"]):
-        # 材料变化不撤销原回执要求的停点，也不使历史回执可继续执行。
-        historical = receipt_action(receipt)
-        if (historical["disposition"] in {"needs_user_decision", "rejected_stop", "incomplete_stop"}
-                or dimensions["receipt"].get("review_policy") == "unified"):
-            dimensions["receipt"]["continuation"] = historical
     result["send_state"] = (inspect_send_state(args.pack, candidate["review_id"], args.point)
                             if "candidate" in locals() and isinstance(candidate, dict)
                             and isinstance(candidate.get("review_id"), str) else {"state": "not_checked"})
-    diagnostic = derive_next_action(**dimensions, send_state=result["send_state"])
+    diagnostic = derive_next_action(
+        **dimensions, send_state=result["send_state"], validated_receipt=receipt,
+        binding_verified=result["receipt_current"] or result["compatible_for_continuation"])
     result.update({key: value for key, value in diagnostic.items()
                    if key not in {"ready", "blocked_steps"}})
     result["blocked_conditions"] = diagnostic["blocked_steps"]

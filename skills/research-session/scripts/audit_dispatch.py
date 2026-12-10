@@ -281,6 +281,14 @@ def _provider_config(args):
 
 def responses_route(args, model):
     """Build a secret-free route; both endpoint and model are mandatory for sending."""
+    route = _configured_route(args, model)
+    parsed = urllib.parse.urlsplit(route["url"])
+    if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        raise ProviderNotConfigured("remote Responses endpoints require HTTPS")
+    return route
+
+
+def _configured_route(args, model):
     config = _provider_config(args)
     cli_url = getattr(args, "responses_url", None)
     port = getattr(args, "port", None)
@@ -829,7 +837,11 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
         marker = os.path.join(project_root, ".review-project.json")
         if os.path.isfile(marker) and "reviews_dir" in json.loads(open_bytes(marker)):
             result["project_config"] = {"path": marker, "sha256": sha256_hex(open_bytes(marker))}
-    route = None if getattr(args, "local_only", False) else optional_responses_route(args, model)
+    route = None
+    if getattr(args, "finish_review", False):
+        route = _configured_route(args, model)
+    elif not getattr(args, "local_only", False):
+        route = optional_responses_route(args, model)
     if route is not None:
         result["route"] = route
     if getattr(args, "task_approval", None):
@@ -1869,7 +1881,7 @@ def _run_review(args):
             args.model or os.environ.get("RESEARCH_SESSION_MODEL") or POINT_MODEL[args.point])
     else:
         try:
-            route = responses_route(args, args.model)
+            route = _configured_route(args, args.model) if args.finish_review else responses_route(args, args.model)
         except ProviderNotConfigured:
             emit({"ok": False, "stage": "provider", "error": "provider_not_configured",
                   "request_started": False}, 2)
@@ -2412,14 +2424,11 @@ def _run_review(args):
             2,
         )
 
-    result, code = review_result(receipt, receipt_path)
-    result.update({"reasoning_effort_requested": REVIEW_REASONING_EFFORT, "model": model,
-                   "provider": provider, "point": args.point, "pack": args.pack,
-                   "pack_sha256": body_sha, "appended_chars": len(block)})
     if ledger_error:
+        pending = review_continuity.resolve_review_action(send_state={"state": "received_unreconciled"})
         emit({"ok": False, "stage": "ledger", "response_received": True,
               "receipt": receipt_path, "ledger_error": ledger_error,
-              "next_action": "reconcile_received_response_no_automatic_resubmit"}, 2)
+              "next_action": pending["next_action"]}, 2)
     try:
         if (make_binding(args, model, body_sha, for_send=False, sent_at=sent_at) != binding
                 or open_bytes(args.pack) != expected_after):
@@ -2427,6 +2436,10 @@ def _run_review(args):
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "verify_binding", "error": str(exc),
               "receipt": receipt_path, "response_applies_to_current_inputs": False}, 2)
+    result, code = review_result(receipt, receipt_path)
+    result.update({"reasoning_effort_requested": REVIEW_REASONING_EFFORT, "model": model,
+                   "provider": provider, "point": args.point, "pack": args.pack,
+                   "pack_sha256": body_sha, "appended_chars": len(block)})
     emit(result, code)
 
 

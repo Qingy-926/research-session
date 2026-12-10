@@ -54,12 +54,13 @@ research-session/
 离线预检、只读治理与合成夹具不需要任何 provider。`review_preflight.py` 只输出到 stdout，不写运行清单。在线复核必须显式配置 Responses 端点与模型：
 
 - 参考 `docs/provider-config.example.json` 创建自己的 provider 配置（只含 `url`、`model`、`provider`、`api_key_env` 四个键）；
+- 远端 Responses 端点须用 `https://`。本地夹具可用 `http://127.0.0.1`、`http://[::1]` 或 `http://localhost`；探活和正式请求均禁止重定向。已保存的旧 HTTP 回信仍可按原绑定离线核对、归档或本地收尾；
 - 凭据只从 `api_key_env` 指定的环境变量读取，配置文件、日志与回执中都不出现密钥；
 - 通过 `--provider-config` 传入，或设置 `RESEARCH_SESSION_PROVIDER_CONFIG`。
 
 ## 故障排查
 
-- **`provider_not_configured`**：未提供端点或模型。命令以退出码 2 停止，输出 `stage=provider` 与 `provider_not_configured: set Responses URL and model explicitly`；按上节配置后重试。不会尝试连接任何本机默认网关。
+- **`provider_not_configured`**：缺少端点或模型，或路由不符合上述要求。命令以退出码 2 停止，`request_started` 为 `false`。正式送审显示 `stage=provider`，探活显示 `stage=probe`。
 - **CLI 自检**：在插件根执行
   `python -m pytest tests skills/research-session/tests -q`。
   测试不访问网络；真实 provider 调用不在默认测试范围内。

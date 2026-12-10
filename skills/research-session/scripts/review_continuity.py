@@ -90,8 +90,7 @@ def actionable_blockers(report):
             and item.get("domain") in {"implementation", "scientific", "wording"}]
 
 
-def receipt_action(receipt):
-    """Interpret one validated receipt without granting authority or reading state."""
+def _receipt_verdict(receipt):
     decision = (receipt.get("report") or {}).get("decision", "未完成")
     routes = None
     if decision == "通过":
@@ -132,6 +131,21 @@ def receipt_action(receipt):
                if routes is not None else {})}
 
 
+_UNRECONCILED_REASON = "Preserve this request and guard; reconcile its local evidence before another send."
+_SEND_ACTIONS = {
+    "received_unreconciled": "reconcile_received_response_no_automatic_resubmit",
+    "unknown": "reconcile_unknown_send_no_automatic_resubmit",
+    "unverifiable": "reconcile_unknown_send_no_automatic_resubmit",
+}
+
+
+def receipt_action(receipt):
+    """Project the recorded verdict, without claiming anything about current authority."""
+    result = resolve_review_action(receipt)
+    result.pop("requirements")
+    return result
+
+
 def response_record_path(pack, guard_id):
     if not isinstance(guard_id, str) or not guard_id:
         raise ValueError("terminal response requires a send guard identity")
@@ -150,7 +164,7 @@ def inspect_send_state(pack, review_id, point):
         if not lock.exists():
             return state
         state.update(state="unknown", guard=str(lock),
-                     next_action="reconcile_unknown_send_no_automatic_resubmit")
+                     next_action=_SEND_ACTIONS["unknown"])
         guard_proof = review_ledger._bound_file(str(lock))
         guard = review_ledger._read_json(str(lock))
         original_pack = Path(guard["pack"])
@@ -231,16 +245,45 @@ def inspect_send_state(pack, review_id, point):
                      response_content=content,
                      upstream=record["upstream"], intent_id=record["intent_id"],
                      current_inputs_match=not changed, changed_inputs=changed,
-                     next_action="reconcile_received_response_no_automatic_resubmit")
+                     next_action=_SEND_ACTIONS["received_unreconciled"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         state.update(state="unverifiable", error=str(exc),
-                     next_action="reconcile_unknown_send_no_automatic_resubmit")
+                     next_action=_SEND_ACTIONS["unverifiable"])
     return state
 
 
-def derive_next_action(*, rules, files, receipt, authorization, consumer, preparation=None, send_state=None):
-    dimensions = dict(rules=rules, files=files, receipt=receipt,
-                      authorization=authorization, consumer=consumer)
+def derive_next_action(*, rules, files, receipt, authorization, consumer, preparation=None, send_state=None,
+                       validated_receipt=None, binding_verified=False):
+    result = resolve_review_action(
+        validated_receipt, dimensions=dict(rules=rules, files=files, receipt=receipt,
+                                           authorization=authorization, consumer=consumer),
+        preparation=preparation, send_state=send_state, binding_verified=binding_verified)
+    result.pop("disposition")
+    return result
+
+
+def resolve_review_action(validated_receipt=None, *, dimensions=None, preparation=None,
+                          send_state=None, binding_verified=False):
+    """Resolve a recorded verdict and, when supplied, today's local action facts."""
+    send_action = _SEND_ACTIONS.get((send_state or {}).get("state"))
+    if dimensions is None:
+        if send_action:
+            return {"disposition": "incomplete_stop", "next_action": send_action, "requirements": [
+                {"condition": "unreconciled_send", "reason": _UNRECONCILED_REASON, "affected_actions": ["send"]}]}
+        return {**_receipt_verdict(validated_receipt), "requirements": []}
+
+    rules, files, receipt, authorization, consumer = (
+        dimensions[key] for key in ("rules", "files", "receipt", "authorization", "consumer"))
+    if validated_receipt is not None and receipt.get("state") == "valid":
+        verdict = _receipt_verdict(validated_receipt)
+        disposition = verdict["disposition"]
+        historical_stop = (disposition in {"needs_user_decision", "rejected_stop", "incomplete_stop"}
+                           or receipt.get("review_policy") == "unified")
+        if (binding_verified or disposition in {"candidate_passed", "fixture_passed"}
+                or (files.get("state") == "changed" and historical_stop)):
+            receipt = dict(receipt, continuation=verdict)
+            dimensions = dict(dimensions, receipt=receipt)
+
     requirements = []
 
     def require(key, reason, actions=("send", "execute", "register", "finalize")):
@@ -252,10 +295,12 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         require("review_directory", preparation["reason"], ("prepare_review", "send"))
         requirements[-1].update(canonical=preparation["canonical"], owner="pack_author")
     continuation = receipt.get("continuation", {})
-    if send_state and send_state.get("state") in {"received_unreconciled", "unknown", "unverifiable"}:
+    disposition = continuation.get("disposition")
+    isolated_pass = disposition in {"candidate_passed", "fixture_passed"}
+    if send_action:
         require("unreconciled_send", "Preserve this request and guard; reconcile its local evidence before another send.",
                 ("send",))
-    if continuation.get("disposition") in {"needs_user_decision", "rejected_stop"}:
+    if disposition in {"needs_user_decision", "rejected_stop"}:
         require("user_decision", "Preserve the verdict; only independent authorized work can continue.")
     missing = (files.get("missing_inputs") or files.get("scope_error")
                or files.get("state") in {"incomplete", "invalid", "not_checked"})
@@ -267,7 +312,7 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
     if expired:
         require("task_authorization", authorization.get("reason", "Current task approval is not effective."),
                 ("send",))
-    changed_pass = receipt.get("decision") == "通过" and files.get("state") == "changed"
+    changed_pass = not isolated_pass and receipt.get("decision") == "通过" and files.get("state") == "changed"
     if changed_pass and authorization.get("version_rechecks") is not True:
         require("version_authorization", "Explicit authorization for this version review is missing.", ("send",))
     if consumer.get("state") == "incompatible":
@@ -286,8 +331,10 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         action = "recover_evidence"
     elif rules.get("state") not in {"current", "compatible"}:
         action = "establish_rules_compatibility"
-    elif send_state and send_state.get("state") in {"received_unreconciled", "unknown", "unverifiable"}:
-        action = send_state["next_action"]
+    elif send_action:
+        action = send_action
+    elif isolated_pass:
+        action = continuation["next_action"]
     elif expired and (receipt.get("decision") != "通过" or files.get("state") != "unchanged"):
         action = "renew_task_authorization"
     elif receipt.get("state") == "absent":
@@ -314,7 +361,8 @@ def derive_next_action(*, rules, files, receipt, authorization, consumer, prepar
         if authorization.get("version_rechecks") is not True:
             explanation += "；正式送审还缺本次版本复核授权"
         explanation += "。"
-    return {**dimensions, "next_action": action, "requirements": requirements,
+    return {**dimensions, "disposition": "incomplete_stop" if send_action else disposition,
+            "next_action": action, "requirements": requirements,
             "summary": explanation,
             "blocked_steps": list(dict.fromkeys(r["condition"] for r in requirements)),
             "unverified": unverified, "ready": False, "gate_passed": False, "review_completed": False}
