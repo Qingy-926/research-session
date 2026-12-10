@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 MANIFESTS = {
-    "trae": ROOT / ".trae-plugin" / "plugin.json",
+    "claude": ROOT / ".claude-plugin" / "plugin.json",
     "codex": ROOT / ".codex-plugin" / "plugin.json",
 }
 REPO_URL = "https://github.com/Qingy-926/research-session"
@@ -27,7 +27,7 @@ SKILL_TOKEN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")
 SKILL_LINK = re.compile(r"^skills/([^/]+)/SKILL\.md$")
 EXTERNAL = re.compile(r"^https?://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:[/?#]\S*)?$")
 REPO_PATH_PREFIXES = ("docs/", "contracts/", "skills/", "scripts/", "references/",
-                      "assets/", "tests/", ".github/", ".trae-plugin/", ".codex-plugin/", "./")
+                      "assets/", "tests/", ".github/", ".claude-plugin/", ".codex-plugin/", "./")
 UPSTREAM_PROJECTS = (
     "HKUSTDial/Supervisor-Skills",
     "HaoYangJin/Research-workflow-Skill",
@@ -66,7 +66,7 @@ def skill_names():
 
 def test_skill_inventory_matches_readme_capability_matrix():
     names = skill_names()
-    assert len(names) == 19, sorted(names)
+    assert len(names) == 21, sorted(names)
     assert "research-session" in names
 
     readme = read(ROOT / "README.md")
@@ -84,7 +84,6 @@ def test_manifests_and_skill_version_agree():
         assert manifest["version"] == version, host
         assert manifest["license"] == "Apache-2.0", host
         assert manifest["repository"] == REPO_URL, host
-    assert manifests["trae"] == manifests["codex"]
 
     skill_text = read(SKILLS / "research-session" / "SKILL.md")
     assert "版本 v%s" % version in skill_text
@@ -118,6 +117,9 @@ def test_generated_release_manifest_uses_the_current_version():
     spec.loader.exec_module(module)
     version = module.artifact_version(ROOT)
     files = module.collect_files(ROOT)
+    assert {path.as_posix() for path in files if path.name == "plugin.json" and path.parts[0].startswith(".")} == {
+        ".codex-plugin/plugin.json", ".claude-plugin/plugin.json",
+    }
     payload = module.build_archive(ROOT, files)
     manifest = module.build_manifest(ROOT, version, files, payload)
     assert manifest["version"] == version
@@ -137,7 +139,8 @@ def test_license_and_third_party_notices():
 
 def test_contract_docs_reference_existing_files():
     contracts_readme = read(ROOT / "contracts" / "README.md")
-    for name in ("provider-adapter.v1.json", "run-manifest.v1.json", "recovery.v1.json"):
+    for name in ("provider-adapter.v1.json", "run-manifest.v1.json", "recovery.v1.json",
+                 "task-approval.v2.json", "authorization-revocation.v1.json", "plan.v2.json"):
         assert (ROOT / "contracts" / name).is_file(), name
         assert name in contracts_readme, name
 

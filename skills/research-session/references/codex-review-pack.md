@@ -1,19 +1,6 @@
 # Codex 复核包（自包含）· 模板与各复核点必查项
 
-> **决策索引（先读这里）**
-> - 用本文件只做两件事：按复核点查必查项；按模板装包。
-> - 合同语义、发送锁、台账、恢复：以 `independent-review.md` 为准。
-> - 包内数字必须"路径 + 字段"；不确定写"未核实"。
-> - 首轮一次列全阻断；风格/措辞/可选优化只能记 advice。
-> - 整改轮只查旧阻断、实际 diff 和受影响的依赖。
-> - 通过不得有阻断或必查项存疑；关键材料不够即未完成。
-
-> 目标：Codex **只读这一个文件**就能完成复核，不需要访问项目其他文件。
-> 包内所有数字必须来自原始产物并注明"路径 + 字段"；不确定的写"未核实"，不猜。
-
-脚本命令先按 [调用入口](plugin-invocation.md#independent-review-entry-and-read-only-continuity-check) 设置 `RS_SKILL_ROOT` 为本会话实际加载的技能根；不凭同名跨副本调用。
-
-正式复核统一使用这里的材料与报告规则。核实已有授权，同一对象沿用 ID 和累计历史。可复用的任务授权通过[任务内连续整改](independent-review.md#任务内连续整改)的 `--task-approval` 绑定。
+按下列必查项和模板组包。数字附原始产物路径和字段。调用、授权和整改见[独立复核](independent-review.md)。
 
 ## 一、各复核点必查项
 
@@ -85,42 +72,7 @@
 
 ## 三、送审与裁决合同
 
-完整送审语义、锁、台账与恢复见[独立复核](independent-review.md)。本节只列包侧要点。
-
-默认使用[单命令入口](independent-review.md#一条命令推进一个复核点)，它在正式请求前完成预检。直接调用下方 dispatcher 入口时，可加 `--dry-run` 单独核对输入 SHA、包内源码和验证证据、基线、合同及必销项 ID。遇到缺字段先修正本地材料。
-
-```bash
-python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
-  --pack "<包绝对路径>" --point <1|2|3> --inputs "<输入清单绝对路径>"
-```
-
-- **用 Git Bash 调用**：stdout 为一行 ASCII 转义 JSON，过程信息走 stderr（避免 PowerShell 5.1 按 GBK 误读 UTF-8）。
-- **状态与退出码**。`decision` 为通过、待整改、不通过或未完成。`review_completed` 表示形成有效裁决，`gate_passed` 表示当前绑定版本通过。正式复核返回 `0` 表示通过，`3` 表示待整改或不通过，`2` 表示未完成。`--probe` 和 `--dry-run` 单独报告本地检查结果。
-- **正式复核的裁决优先级**：存在已证实 blocking 缺陷时判不通过或待整改，不得因同时缺证改成未完成；未完成仅用于无已证实阻断且必要材料不足。缺证类阻断用 `domain=evidence`，实现/科学/文字缺陷分别用 `domain=implementation/scientific/wording`。候选首审仍按原合同处理 `missing_evidence`。
-- 脚本只追加结论段到包尾并复验正文前缀 SHA256；同包旁生成不可覆盖的 `<包名>.review.json` 作为证据回执，不是第二套状态板。
-- 送审保护、台账分类、`--ledger-backfill`、扫描失败阻断、未知发送解除，见[独立复核](independent-review.md) §6 第 1、6 条。包只能从项目权威 `01-资料/reviews` 送审；同一项目/ID/点只允许一个进程发送。
-- 三点均无默认审计模型；必须显式 `--model` 或配置 provider。通道仅为显式 Responses provider（URL 以 `/responses` 结尾，凭据只从 `api_key_env` 读取）；未配置返回 `provider_not_configured`，不取锁、不发请求；不可用时停下报告，不做直连兜底。连接/HTTP/流失败/缺终态与审查否决分开；每次发送最多一次 HTTP 请求；截断默认不重发，显式 `--retry-truncated-tokens` 才重试一次。
-- 结论属审查意见，不是实证；通过不新增执行/登记/定稿授权。
-
-模型只输出一个 JSON 对象，脚本验证结构及裁决一致性：
-
-```json
-{
-  "decision": "通过",
-  "summary": "当前绑定材料无阻断项。",
-  "checklist": [{"item": 1, "status": "通过", "reason": ""}],
-  "findings": [],
-  "closed_findings": []
-}
-```
-
-示例只演示一个必查项，实际必须覆盖所选复核点的全部编号。`status` 为通过/不适用/存疑；后两者须理由。`findings` 每项含 `id/kind/location/evidence/impact/change/acceptance`；`evidence` 可为非空字符串或含非空 `actual_evidence` 的对象。其余基础字段为非空字符串，`domain/verification_status/quantitative_claim/repair/test_case/patch` 为兼容扩展。`repair.patch` 为非空字符串；`repair.test_case` 接受非空字符串或非空 JSON 对象。必需字段与完整模板以 `--show-contract` 为准。`kind`：
-
-- `blocking`：影响当前阶段有效性的具体缺陷，须定位原件/字段、证据、最小改法和可执行验收条件。
-- `advice`：一般优化，不影响当前放行；不为建议数量硬找问题。
-- `execution_gate`：属于未来执行阶段的门；不能藉此推迟当前硬门。
-
-复核方首轮列全当前阶段可证实的阻断，`location/change/acceptance` 写清位置、改法和验收。风格、措辞、可选优化和未经证实的疑点列为 `advice`。整改轮聚焦旧阻断、实际 diff 和受影响依赖。新证据推翻旧结论或涉及科学硬门时，按[复核全面性](independent-review.md#复核全面性与不得无据扩张)处理。通过要求所有必查项通过或有依据地不适用，且无阻断。待整改或不通过须有具体阻断。确实缺证且无已证实阻断时判未完成。
+用[单命令入口](independent-review.md#一条命令推进一个复核点)送审。先按 `--show-contract` 的完整模板编写报告，由 `--validate-report` 核对结构与裁决一致性。判断阻断范围时见[复核全面性](independent-review.md#复核全面性与不得无据扩张)。正式复核有已证实阻断时判待整改或不通过；仅有必要材料缺失时判未完成。候选首审按下节处理缺证。
 
 ### 本地合同校验与故障恢复
 
@@ -130,7 +82,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
   --point 1 --validate-report "<原始报告JSON或旧回执>" --previous "<上一轮原报告或回执>"
 ```
 
-首审省略 `--previous`。本地校验显示 `schema_validated`，旧回执须与原包相符。JSON 围栏、可读的 evidence 对象可本地归一。非通过意见已给齐问题、证据、影响和验收条件时，建议补丁、测试用例或目标绑定不可用，只把修复标为 `needs_context`，逐项列缺口；保留原阻断，允许依据原证据自行整改。缺失判断所需证据、验收条件或对当前阻断的回应时，指出缺项并停止相关判断。`report=null` 的历史回执按[独立复核](independent-review.md#首审报告的受控格式纠正)处理。
+首审省略 `--previous`。读取 `schema_validated` 及诊断；按证据成立的意见先整改。`report=null` 按[受控格式纠正](independent-review.md#首审报告的受控格式纠正)处理。
 
 ### 受控格式纠正旁证
 
@@ -190,11 +142,11 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
   --previous "<上一轮包名>.review.json"
 ```
 
-第二轮 `closed_findings` 必须覆盖上一轮全部 `blocking` ID，每项有 `id/status/evidence`，`status` 只用已解决/未解决；未解决仍列为阻断。新增阻断须指出新证据或与修改的关联，不能借复核扩展目标。
+带上一轮回执运行 `--show-contract`，按输出的阻断 ID 填 `closed_findings`。
 
 核对本次授权、实际进展及批准中的明确限制，沿同一对象与复核点累计整改复核。把未解决的阻断及其影响记入 README。用户选择停止、缩小主张或变更方案时记录实际决定。同一对象与复核点的包和回执保留在项目权威 `01-资料/reviews`。台账按项目身份累计历史，历史记录用 `--ledger-backfill` 登记，保留旧回执原样。
 
-对象、依赖、包正文、复核点和规则完全不变时，脚本直接返回原回执并标 `reused=true`，不请求模型；任何绑定漂移都不能继承旧通过。复核点 2 的正式结果登记须通过；未通过时可记录失败/待复核事实，但不能登记为已通过。
+`reused=true` 表示复用已有回执。点 2 依当前绑定的判词登记结果。
 
 ## 五、有限验收与拆包
 

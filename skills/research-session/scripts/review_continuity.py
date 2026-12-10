@@ -308,8 +308,8 @@ def resolve_review_action(validated_receipt=None, *, dimensions=None, preparatio
         require("evidence", files.get("error") or receipt.get("error") or "Recover specified original evidence.")
     if rules.get("state") not in {"current", "compatible"}:
         require("rules_sha256", rules.get("reason", "No exact verified rules transition."))
-    expired = authorization.get("state") in {"expired", "revoked", "invalid"}
-    if expired:
+    inactive = authorization.get("state") in {"expired", "revoked", "superseded", "invalid"}
+    if inactive:
         require("task_authorization", authorization.get("reason", "Current task approval is not effective."),
                 ("send",))
     changed_pass = not isolated_pass and receipt.get("decision") == "通过" and files.get("state") == "changed"
@@ -335,7 +335,7 @@ def resolve_review_action(validated_receipt=None, *, dimensions=None, preparatio
         action = send_action
     elif isolated_pass:
         action = continuation["next_action"]
-    elif expired and (receipt.get("decision") != "通过" or files.get("state") != "unchanged"):
+    elif inactive and (receipt.get("decision") != "通过" or files.get("state") != "unchanged"):
         action = "renew_task_authorization"
     elif receipt.get("state") == "absent":
         action = "prepare_initial_review"
@@ -391,23 +391,25 @@ def inspect_authorization(path, binding, scope, *, changed_pass=False, version_a
         if not review_task.within_window(now, effective, deadline):
             return {"state": "expired", **time_limit,
                     "reason": "Current approval is outside its effective time window."}
-        review_task.validate(path, binding, scope, 0, for_send=False)
+        event = review_task.approval_version(data) == 2
+        checked = review_task.validate(path, binding, scope, 0, for_send=event)
         enabled = data.get("allow_version_rechecks") is True
         result = {"state": "valid", "version_rechecks": enabled, "mode": data["mode"],
                 **time_limit, "budget": "not_checked",
                 "version_approval": "not_checked" if version_approval else "absent",
                 "reason": "Checked scope, evidence and any recorded time limits. Ledger and usage not inspected."}
-        if version_approval and previous is not None:
+        if (event or version_approval) and previous is not None:
             import review_version
             try:
-                checked = dict(binding, task_approval=review_task.validate(
-                    path, binding, scope, 0, for_send=False))
                 result["version_permission"] = review_version.validate_authorization(
-                    version_approval, previous_path, previous, checked, scope, 0, for_send=False)
+                    version_approval, previous_path, previous, dict(binding, task_approval=checked),
+                    scope, 0, for_send=False)
                 result["version_rechecks"] = True
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 result["version_permission_error"] = str(exc)
         return result
+    except review_task.InactiveAuthorization as exc:
+        return {"state": exc.state, "reason": str(exc), "version_rechecks": False}
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"state": "invalid", "reason": str(exc), "version_rechecks": False}
 

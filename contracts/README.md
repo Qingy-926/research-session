@@ -1,10 +1,13 @@
-# 双端契约 v1
+# 双端契约
 
-本目录是 research-session 5.0.0 的最小版本化契约，Trae 与 Codex 共用同一份文件；测试只依赖标准库，不引入 JSON Schema 库或遥测服务。
+Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Python 标准库。
 
 - `provider-adapter.v1.json`：provider 配置允许的键只有 `url`、`model`、`provider`、`api_key_env`，与 `audit_dispatch.py` 的 `_provider_config` 严格一致。`api_key_env` 只写环境变量名，任何密钥值都不得写入配置、日志或回执。解析后的路由把 `wire_model` 视为 `model` 后仍应符合该 schema。
 - `run-manifest.v1.json`：CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过。设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 后，`audit_dispatch.py` 的适用命令写入新的 `<run_id>.json`。只读预检与 `--dry-run` 不写清单。
 - `recovery.v1.json`：暂停/恢复与错误语义的稳定字符串，逐项对应脚本真实输出；新增状态必须先改脚本再加枚举。
+- `task-approval.v2.json`：用户授权事件，字段为 `approver`、`scope`、`revoked`、`supersedes`、`replacement_of`；未知字段按无效处理。
+- `authorization-revocation.v1.json`：追加式撤销记录，按 SHA 绑定被撤销的批准；不改写原批准字节。
+- `plan.v2.json`：按依赖排序的自主链动作计划。
 
 ## 回执读取
 
@@ -14,7 +17,15 @@
 
 三点 `audit_dispatch.py --show-contract --point <1|2|3>` 输出当前合同。发行 ZIP 的逐文件清单记录软件来源。普通版本号、制图或非合同文档调整无需兼容登记。变更正式判据、报告解释、授权或防重语义时，对照 `tests/test_rule_binding_coverage.py` 中的合同快照和离线回放，再逐项登记已验证的迁移动作。
 
+## 授权事件
+
+用 [授权签发流程](../skills/research-session/references/independent-review.md#授权和累计整改)绑定用户决定与材料。复核发送和自主计划领取检查当前事件状态。撤销在项目根 `authorization-events` 追加记录。新批准用 `supersedes` 绑定旧批准；补发还用 `replacement_of` 绑定未知请求。版本复核把上一版通过回执纳入当前材料。自主计划把计划原字节纳入授权范围，再按动作依赖推进。
+
+迁移时从已绑定的 v1 批准及清单调用 `review_task.migrate_v1_approval(path, files)`，将结果另存为 v2 事件。保留原批准、决定来源、历史回执与台账用于回放。
+
 ## 版本策略
+
+2026-12-10，7.13.0：新增 `task-approval.v2.json`、`authorization-revocation.v1.json` 与 `plan.v2.json`。v2 授权按 `approver` 与 `scope` 执行；v1 回执与台账仍按原语义解释。v1 批准可一次性迁移为 v2，保留 `approver` 与 `scope`，用 `supersedes` 指向原 v1 批准。
 
 2026-11-29，7.0.0：`recovery.v1.json` 增加本地收尾及格式纠正阶段。升级后沿原权威台账登记。收尾结果仅确认本地登记，复用前仍需核对当前输入。
 

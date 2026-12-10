@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Literal
 
 import review_continuity
 import review_evidence
@@ -39,12 +40,18 @@ SCRIPTS = Path(__file__).resolve().parent
 DISPATCH = SCRIPTS / "audit_dispatch.py"
 FORMAT = SCRIPTS / "review_format.py"
 
-DECISION_POINTS = (
+DecisionPoint = Literal[
     "scientific_scope_change",
     "repeated_failure",
     "fault_confirmation",
     "missing_controlled_original",
-)
+]
+DECISION_CHOICES: dict[DecisionPoint, tuple[str, ...]] = {
+    "scientific_scope_change": ("批准新口径并重新预注册", "保留原口径"),
+    "repeated_failure": ("继续整改", "换设计", "停止"),
+    "fault_confirmation": ("已解除，重发", "还没解除"),
+    "missing_controlled_original": ("找回原件后重跑", "确认该材料本就不在范围内"),
+}
 # 技术性失败：没有形成可解析裁决，重发不丢弃任何审查意见。
 TECHNICAL_FAILURES = {
     "transport", "response_truncated", "response_incomplete", "empty_text", "http_5xx", "http_429",
@@ -142,10 +149,10 @@ def pending_send(preflight: dict) -> bool:
             and all(isinstance(row, dict) and row.get("kind") in {"send_intent", "lock"} for row in rows))
 
 
-def decision_stop(result: dict, point: str, reason: str, choices: list[str],
+def decision_stop(result: dict, point: DecisionPoint, reason: str,
                   next_action: str, *, code: int = 2) -> int:
     result.update(stage="decision_point", decision_point=point, decision_reason=reason,
-                  decision_choices=choices, next_action=next_action)
+                  decision_choices=DECISION_CHOICES[point], next_action=next_action)
     return emit(result, code)
 
 
@@ -483,8 +490,7 @@ def fault_stop(args, result: dict, reason: str, *, after_resend: bool) -> int:
     state = dict(state, ledger_entries=summary["unknown_locks"])
     result["confirmation_template"] = write_confirmation_template(
         args.reviews_dir.resolve(), args.review_id, args.point, state)
-    return decision_stop(result, "fault_confirmation", reason,
-                         ["已解除，重发", "还没解除"], "confirm_fault_cleared_then_resend")
+    return decision_stop(result, "fault_confirmation", reason, "confirm_fault_cleared_then_resend")
 
 
 def write_resend_authority(reviews: Path, target: dict, confirmed_at: str) -> tuple[Path, dict]:
@@ -507,9 +513,9 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
     Returns the dispatch outcome, or an emitted stop code when no resend is possible.
     """
     if not args.confirmation or not args.confirmation.is_file():
-        return decision_stop(result, "fault_confirmation",
-                             "重发需要本次失败对应的故障解除确认记录",
-                             ["填写确认记录后重跑"], "provide_fault_confirmation")
+        result.update(stage="args", error="重发需要本次失败对应的故障解除确认记录",
+                      next_action="provide_fault_confirmation")
+        return emit(result, 2)
     try:
         confirmation = confirmation_record(args.confirmation)
         if (confirmation.get("review_id") != args.review_id
@@ -638,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--inputs", type=Path, help="本轮输入清单")
     parser.add_argument("--previous", type=Path, help="上一轮 .review.json")
     parser.add_argument("--corrected-previous", type=Path, help="原失败回执对应的受控格式纠正侧件")
-    parser.add_argument("--task-approval", type=Path, help="覆盖整个复核点的一次性任务批准")
+    parser.add_argument("--task-approval", type=Path, help="覆盖本次对象、复核点与材料的任务批准")
     parser.add_argument("--preregistration", help="预注册原件绝对路径；材料链以它为锚")
     parser.add_argument("--scientific-scope-changed", action="store_true",
                         help="主会话对照预注册后确认科学口径发生变化；仅字节或措辞变化不设置")
@@ -649,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help="显式本地测试端口；无默认")
     parser.add_argument("--reference")
     parser.add_argument("--no-stream", action="store_true")
-    parser.add_argument("--version-review", action="store_true", help="通过后的版本复查；须有初始授权的 allow_version_rechecks")
+    parser.add_argument("--version-review", action="store_true", help="通过后的版本复查；绑定通过回执与当前授权")
     parser.add_argument("--version-approval", type=Path)
     parser.add_argument("--consumer-check")
     parser.add_argument("--timeout", type=int, default=1200)
@@ -671,9 +677,9 @@ def main(argv: list[str] | None = None) -> int:
         return _write_tasks(args, result, args.reviews_dir.resolve())
 
     if args.resend_confirmed and not args.pack:
-        return decision_stop(result, "fault_confirmation",
-                             "重发须指向具体的失败请求，不能凭空重发", ["指定失败的包与清单"],
-                             "provide_failed_request")
+        result.update(stage="args", error="重发须指向具体失败请求的包与清单",
+                      next_action="provide_failed_request")
+        return emit(result, 2)
 
     reviews = args.reviews_dir.resolve()
     if not reviews.is_dir():
@@ -693,7 +699,6 @@ def main(argv: list[str] | None = None) -> int:
         result["missing_originals"] = missing
         return decision_stop(result, "missing_controlled_original",
                              "材料链缺受控原件，不能当作没有这些材料继续",
-                             ["找回原件后重跑", "确认该材料本就不在范围内"],
                              "recover_controlled_originals")
     drifted = [gap for gap in gaps if gap["reason"] == "sha256_drift"]
     if drifted and args.preregistration and any(
@@ -707,7 +712,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.scientific_scope_changed:
         return decision_stop(result, "scientific_scope_change",
                              "主会话对照预注册后确认科学口径发生变化",
-                             ["批准新口径并重新预注册", "保留原口径"],
                              "judge_preregistration_change")
 
     if args.prepare_only:
@@ -764,9 +768,9 @@ def main(argv: list[str] | None = None) -> int:
         unknown_send = True
 
     if args.resend_confirmed and not unknown_send:
-        return decision_stop(result, "fault_confirmation",
-                             "当前没有待补发的失败请求；确认记录不消耗，按普通送审重跑",
-                             ["去掉 --resend-confirmed 重跑"], "rerun_without_resend")
+        result.update(stage="args", error="当前没有待补发的失败请求",
+                      next_action="rerun_without_resend")
+        return emit(result, 2)
 
     if args.dry_run:
         result.update(stage="preflight_passed", next_action="rerun_without_dry_run", request_started=False)
@@ -818,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
                 result["repeated_findings"] = repeated
                 return decision_stop(result, "repeated_failure",
                                      "同一问题连续两次未过且无新证据：%s" % ", ".join(repeated),
-                                     ["继续整改", "换设计", "停止"], "decide_repeated_failure", code=3)
+                                     "decide_repeated_failure", code=3)
         stem = args.review_id + "-r" + str((receipt or {}).get("round", 0) + 1)
         if receipt:
             result.update(prepare_next_round(reviews, Path(payload["receipt"]), receipt, order, [], None, stem))

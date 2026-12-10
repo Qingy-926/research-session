@@ -26,7 +26,7 @@ def runtime_context() -> dict:
     if version is None:
         raise ValueError("loaded skill version is missing")
     manifests = {}
-    for host in (".codex-plugin", ".claude-plugin", ".trae-plugin"):
+    for host in (".codex-plugin", ".claude-plugin"):
         package_path = root.parent.parent / host / "plugin.json"
         if package_path.is_file():
             manifests[host] = json.loads(package_path.read_bytes()).get("version")
@@ -158,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(dimensions["receipt"].get("reason", "version predecessor could not be inspected"))
             if dimensions["rules"]["state"] not in {"current", "compatible"}:
                 raise ValueError(dimensions["rules"]["reason"])
+            authorization = dimensions["authorization"]
+            if authorization["state"] in {"revoked", "superseded"}:
+                raise ValueError(authorization["reason"])
             if Path(args.pack).resolve() == Path(receipt["pack"]["path"]).resolve():
                 raise ValueError("version review requires a separate candidate pack")
             args.version_review = True

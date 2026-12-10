@@ -32,9 +32,11 @@ def client():
 
 def run_point(client, pack, *, previous=None, approval=None, extra=()):
     command = [sys.executable, "-B", str(SCRIPT), "--reviews-dir", str(client.directory),
-               "--point", "1", "--review-id", client.review_id, "--pack", str(pack),
+               "--point", "1", "--review-id", client.review_id,
                "--inputs", str(client.manifest), "--port", str(client.server.server_port),
                "--no-stream", "--timeout", "5"]
+    if pack is not None:
+        command += ["--pack", str(pack)]
     if previous:
         command += ["--previous", str(previous)]
     if approval:
@@ -242,6 +244,17 @@ def test_confirmation_authorizes_one_resend_only(client):
     assert len(closure.Proxy.requests) == 2
 
 
+@pytest.mark.parametrize("with_pack", [False, True])
+def test_resend_argument_errors_are_local_recovery_steps(client, with_pack):
+    approval = with_approval(client)
+    pack = client.pack() if with_pack else None
+    code, outcome, run = run_point(client, pack, approval=approval, extra=["--resend-confirmed"])
+    assert code == 2, run.stdout + run.stderr
+    assert outcome["decision_point"] is None
+    assert outcome["next_action"] == ("rerun_without_resend" if with_pack else "provide_failed_request")
+    assert not closure.Proxy.requests
+
+
 def test_missing_controlled_original_stops(client):
     approval = with_approval(client)
     pack = client.pack()
@@ -388,7 +401,7 @@ def test_fault_stop_keeps_the_request_accounting(capsys):
     result = review_point.base_result()
     result.update(request_started=True, local_only=False)
     review_point.decision_stop(result, "fault_confirmation", "fixture failure",
-                               ["已解除，重发", "还没解除"], "confirm_fault_cleared_then_resend")
+                               "confirm_fault_cleared_then_resend")
     emitted = json.loads(capsys.readouterr().out)
     assert emitted["request_started"] is True and emitted["local_only"] is False
 

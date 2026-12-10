@@ -1,6 +1,6 @@
-"""Shared Trae/Codex consistency suite; standard library plus pytest.
+"""Shared Claude/Codex consistency suite; standard library plus pytest.
 
-Offline only: no network, no provider, and nothing is written to ~/.trae-cn,
+Offline only: no network, no provider, and nothing is written to ~/.claude,
 ~/.codex or any other host cache. Temporary files stay under pytest's tmp_path.
 """
 
@@ -17,7 +17,7 @@ SKILLS = ROOT / "skills"
 CONTRACTS = ROOT / "contracts"
 SCRIPTS = SKILLS / "research-session" / "scripts"
 MANIFESTS = {
-    "trae": ROOT / ".trae-plugin" / "plugin.json",
+    "claude": ROOT / ".claude-plugin" / "plugin.json",
     "codex": ROOT / ".codex-plugin" / "plugin.json",
 }
 PLACEHOLDERS = {"", "local developer", "developer", "your name", "todo", "tbd"}
@@ -62,12 +62,12 @@ def manifests():
 
 
 def test_both_manifests_exist_and_declare_the_same_public_metadata(manifests):
-    assert set(manifests) == {"trae", "codex"}
+    assert set(manifests) == {"claude", "codex"}
     for path in MANIFESTS.values():
         assert path.is_file(), path
     for key in ("name", "version", "description", "author", "repository", "license",
                 "keywords", "skills", "interface"):
-        assert manifests["trae"][key] == manifests["codex"][key], key
+        assert manifests["claude"][key] == manifests["codex"][key], key
     manifest = manifests["codex"]
     assert manifest["name"] == "research-session"
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
@@ -80,7 +80,7 @@ def test_both_manifests_exist_and_declare_the_same_public_metadata(manifests):
 
 def test_skill_discovery_matches_the_manifest_path(manifests):
     skill_files = sorted(SKILLS.glob("*/SKILL.md"))
-    assert len(skill_files) == 19
+    assert len(skill_files) == 21
     names = set()
     for path in skill_files:
         fields = read_skill_header(path)
@@ -88,7 +88,7 @@ def test_skill_discovery_matches_the_manifest_path(manifests):
         assert fields.get("description"), path
         names.add(fields["name"])
     assert "research-session" in names
-    assert len(names) == 19
+    assert len(names) == 21
     declared = (ROOT / manifests["codex"]["skills"]).resolve()
     assert {path.parent.name for path in declared.glob("*/SKILL.md")} == names
 
@@ -172,9 +172,9 @@ def test_recovery_semantics_match_the_contract():
     assert recovery["blocked_state"] == "BLOCKED"
 
 
-def test_trae_host_loads_the_plugin():
-    pytest.skip("requires installed Trae/Codex host: real plugin loading and skill listing are host-verified only")
+def test_claude_host_loads_the_plugin():
+    pytest.skip("requires installed Claude host: real plugin loading and skill listing are host-verified only")
 
 
 def test_codex_marketplace_installs_the_plugin():
-    pytest.skip("requires installed Trae/Codex host: marketplace installation is host-verified only")
+    pytest.skip("requires installed Codex host: marketplace installation is host-verified only")

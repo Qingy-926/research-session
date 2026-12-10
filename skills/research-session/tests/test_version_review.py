@@ -389,6 +389,56 @@ class VersionReviewTest(unittest.TestCase):
         self.assertFalse(result["gate_passed"])
         self.assertEqual(len(closure.Proxy.requests), before)
 
+    def test_v2_permission_can_start_a_version_from_a_v1_pass(self):
+        from test_authorization_send import approval as issue_event
+        from test_authorization_v2 import pin, review_task, write_json
+        import review_receipt
+
+        legacy = self.approval(mode="unattended")
+        previous = self.first_pass(legacy)
+        original = previous.read_bytes()
+        legacy_bytes = legacy.read_bytes()
+        rows = json.loads(self.manifest.read_bytes())["files"]
+        migrated = write_json(self.project / "migrated.json",
+                              review_task.migrate_v1_approval(str(legacy), rows))
+        checked = review_receipt.inspect_receipt(str(previous))
+        self.assertEqual(checked["receipt"]["binding"]["task_approval"]["sha256"], digest(legacy))
+
+        options = self.version_materials(previous, explicit=False)
+        source = pathlib.Path(json.loads(legacy_bytes)["approval_source"]["path"])
+        event, _ = issue_event(self, "new-version", supersedes=migrated, include=(migrated, legacy, source))
+        candidate = self.pack("candidate-v2.json.md")
+        command = [sys.executable, "-B", str(closure.ROOT / "scripts/review_preflight.py"),
+                   "--pack", str(candidate), "--point", "1", "--inputs", str(self.manifest),
+                   "--previous", str(previous), "--task-approval", str(event),
+                   "--consumer-check", options[-1], "--model", "fixture-review-model"]
+        before = len(closure.Proxy.requests)
+        preflight = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        result = json.loads(preflight.stdout)
+        self.assertEqual(result["authorization"]["version_rechecks"], True, preflight.stdout)
+        self.assertEqual(result["version_candidate"]["state"], "valid", preflight.stdout)
+        self.assertEqual(len(closure.Proxy.requests), before)
+
+        run, result = self.invoke(candidate, previous, extra=(*options, "--task-approval", str(event)))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(result["revision"], 2)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+        self.assertEqual(previous.read_bytes(), original)
+        self.assertEqual(legacy.read_bytes(), legacy_bytes)
+
+        events = self.project / "authorization-events"
+        events.mkdir()
+        write_json(events / "revocation.json", {
+            "schema": "research-session/authorization-revocation/v1", "approval": pin(event),
+            "revoked_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        inspected = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        result = json.loads(inspected.stdout)
+        self.assertEqual(result["authorization"]["state"], "revoked", inspected.stdout)
+        self.assertEqual(result["version_candidate"]["state"], "invalid", inspected.stdout)
+        self.assertIn("task_authorization", result["blocked_conditions"])
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+
     def test_adding_new_task_permission_in_a_continuation_is_rejected(self):
         approval = self.approval()
         previous = self.first_pass(approval)

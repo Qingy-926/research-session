@@ -13,7 +13,7 @@ I need to complete [task]. Reconsider it at the top level without changing confi
 1. Separate the explicit task, inferred higher-level objective, and success criteria; identify assumptions.
 2. Compare the current route with approaches that reduce manual work, including automation benefits, costs, human control points, and failure handling. Automation is not necessarily better than a simple process.
 3. Present at most three truly urgent decisions with arguments for and against, key evidence gaps, and recommendations; do not invent decisions to reach three.
-Continue authorized work. Treat proposals outside the objective, budget, protocol, or environment as options requiring a decision, not deployments.
+Continue authorized work. Treat proposals outside the objective, protocol, environment, or authorization as options requiring a decision, not deployments.
 ```
 
 ## Applicability and exit

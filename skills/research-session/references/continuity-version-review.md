@@ -36,7 +36,7 @@ Output retains the v1 `ready`, exit-code and gate-flag meanings. Additive facts:
   `missing` is distinct from intentional removal. Explicit `renames[{from,to}]`
   maps old to new paths; absent a mapping, report removed/omitted plus added.
 - `receipt`: historical decision, point, round, material revision and contract.
-- `authorization`: only local evidence/scope/time checks; request balance is unchecked.
+- `authorization`: current event state and scope, plus legacy approval limits where recorded. Ledger usage is unchecked.
 - `consumer`: checked local compatibility evidence, incompatibility or unchecked.
 - `requirements`, `blocked_conditions`, `unverified`, `summary`, `next_action`:
   missing evidence first, then unknown rule compatibility, then expired task,
@@ -96,9 +96,18 @@ another request. A revision with an adverse verdict requires remediation.
 
 ## Authorization
 
-New initial task approvals may include `allow_version_rechecks: true`; omission
-means disabled. Existing task files and their continuation core are immutable.
-Instead bind a separate `research-session/version-approval/v1` record and invoke
+For an authorization v2 version review, obtain the user's decision on the new
+materials. Issue a new approval with `--supersedes` pointing to the preceding
+task approval. Its material scope includes the latest passed receipt, changes,
+verification and consumer check. Add the approval chain and decision sources to
+`files`. Pass the active event as `--task-approval` with `--version-review` and
+`--previous`. For remediation, bind the superseding event for the corrected
+materials and use the immediate previous receipt. The receipt retains its
+original version parent and permission.
+
+Legacy task approvals can carry `allow_version_rechecks: true`. For legacy
+or controlled submissions with a separate decision, bind a
+`research-session/version-approval/v1` record and invoke
 `--version-approval "<record>"`:
 
 ```json

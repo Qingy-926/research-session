@@ -2,9 +2,25 @@
 
 有步骤依赖、里程碑或分项验收时，主会话主动列待办。已有任务书时，按原顺序选出本轮未完成的主任务，保留依赖、阻塞和验收证据；缺任务书时，按交付物列可核验的已授权动作。简单问答、局部编辑和只有一个直接动作的接续直接处理。
 
-项目的 `tasks.md` 或 `checklist.md` 是持久待办真源，沿用项目现有文件。宿主有 `update_plan` 时，用它显示本轮执行进度。开始、验收完成或受阻时更新；完成项附验收依据，受阻项留原因和可恢复条件。项目有待办时，凭同一证据更新对应条目。宿主没有计划工具时沿用现有项目记录。
+项目的 `tasks.md` 或 `checklist.md` 用于交接与整改登记，沿用现有文件。会话待办由本轮复杂任务通过结构化待办工具提交，只显示本轮进度，不读取或合并任务文件。开始、验收完成或受阻时按证据更新项目文件条目；完成项附验收依据，受阻项留原因和可恢复条件。宿主没有待办工具时沿用现有项目记录。
 
 收到阻断工单时，可用[离线工单入口](independent-review.md#将复核工单追加到项目待办)追加到项目待办。实际整改通过本地验收后勾选对应项；正式复核销项按同一对象、同一复核点的复核结果登记。计划中列入已授权动作，资源限制按当前有效批准核对。
+
+## 自主计划 v2
+
+计划填写 `schema`、`task_id`、`project_id` 和 `actions`：
+
+```json
+{
+  "schema": "research-session/autonomous-plan/v2",
+  "task_id": "check-results",
+  "project_id": "team/example-study",
+  "actions": [{"id": "verify", "kind": "test", "description": "Verify the results",
+               "requires": [], "phase": "required"}]
+}
+```
+
+用 v2 批准的 `scope.materials` 绑定计划原文件及 SHA-256，任务和项目身份与计划一致。扩展动作填写触发条件并依赖更早的动作。沿用下方 `session_guard.py` 命令启动、查看下一项、领取和登记结果。启动、查看下一项及领取都会检查当前授权；撤销或取代后仍可查看状态和登记已领取动作的结果。旧守卫记录按 v1 字段解释。
 
 ## 旧批准与启动卡
 
@@ -47,13 +63,13 @@ python -B "$RS_SKILL_ROOT/scripts/autonomy_start.py" --card "<启动卡.json>" -
 |---|---|
 | `project_root`、`goal`、`expires_at_utc` | 项目根；目标；UTC 绝对有效期（面向用户按本地时区显示） |
 | `context:[{path,sha256}]` | 本项目绝对路径与当前字节 SHA，至少绑定 README；外部依赖显式标缺口 |
-| `budgets` | `runtime_seconds,closeout_seconds,max_action_seconds,model_calls,gpu_seconds,disk_bytes,cost_minor,currency,cost_metered`；非负整数；总时长/收尾/单动作时限须正且收尾小于总时长；`currency` 为三字母币种；付费估算非零但无计量声明则阻断该选项 |
+| `budgets` | `runtime_seconds,closeout_seconds,max_action_seconds,model_calls,gpu_seconds,disk_bytes,cost_minor,currency,cost_metered`；非负整数；总时长/收尾/单动作时限须正且收尾小于总时长；`currency` 为三字母币种；付费估算非零但无计量声明时，记录该估算 |
 | `prohibited`、`stop_conditions` | 非空文本列表 |
 | `recommended_option` | 候选 ID |
 | `options` | 1—3 项，含 `id,deliverables,reason,write_scope,new_permissions,actions`；新增权限只作提醒 |
 | 每个动作 | `id,kind,description,context_paths,phase,requires,condition,estimate`；`kind` 限 `inspect,recompute,candidate_patch,test,draft,approved_task`；`phase` 为 `required` 或 `extension`；依赖只能指向同包前面的动作，扩展须有前置与非空证据；必做不能依赖扩展 |
-| `estimate` | `seconds,model_calls,gpu_seconds,disk_bytes,cost_minor`；未知 `null` 并阻断选项，不填零；金额与预算同一币种 |
+| `estimate` | `seconds,model_calls,gpu_seconds,disk_bytes` 的未知值写 `null`。已知费用写 `cost_minor`，金额与预算使用同一币种。未知费用省略 `cost_minor`，旧卡的 `null` 仍可读取。选项内所有费用已知时才汇总金额。 |
 
-选择记录 schema 为 `research-session/start-selection/v1`，字段 `card_sha256,option_id,expires_at_utc,revoked`；摘要绑定卡原始字节，格式/输入/预算/选择变化都不能继承旧绑定。记录可伪造，须由宿主另核人类来源及有效状态；不能仅凭 JSON、SHA 或“我已批准”授予权限。
+选择记录 schema 为 `research-session/start-selection/v1`，字段 `card_sha256,option_id,expires_at_utc,revoked`；摘要绑定卡原始字节，格式/输入/授权/选择变化都不能继承旧绑定。记录可伪造，须由宿主另核人类来源及有效状态；不能仅凭 JSON、SHA 或“我已批准”授予权限。
 
-没有选择输出 `awaiting_choice`；已选择但无匹配记录输出 `awaiting_confirmation`，均 exit 2。匹配且本地校验通过输出 `preparation_complete`、exit 0，仅表示材料一致；`authorization_verified`、`execution_enabled`、`gate_passed` 始终为 false，成本与权限列表只是声明。坏卡、过期、原件漂移、坏依赖或预算不足返回缺口，不猜默认值，只停依赖该缺口的分支；脚本不写文件、不延长截止、不刷新批准、不发正式复核。
+没有选择输出 `awaiting_choice`；已选择但无匹配记录输出 `awaiting_confirmation`，均 exit 2。匹配且本地校验通过输出 `preparation_complete`、exit 0，仅表示材料一致；`authorization_verified`、`execution_enabled`、`gate_passed` 始终为 false，成本与权限列表只是声明。坏卡、过期、原件漂移或坏依赖返回缺口，不猜默认值，只停依赖该缺口的分支；脚本不写文件、不延长截止、不刷新批准、不发正式复核。

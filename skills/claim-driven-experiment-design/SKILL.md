@@ -1,6 +1,6 @@
 ---
 name: claim-driven-experiment-design
-description: Use when converting research claims or reviewer objections into discriminating experiments, ablations, controls, resource budgets, and stopping rules.
+description: Use when converting research claims or reviewer objections into discriminating experiments, ablations, controls, resource needs, and stopping rules.
 ---
 
 # Claim Driven Experiment Design · 主张驱动实验

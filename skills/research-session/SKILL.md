@@ -5,7 +5,7 @@ description: Use when starting or resuming a research project, reading papers, d
 
 # 科研任务入口
 
-版本 v7.11.0（2026-12-09）。
+版本 v7.13.0（2026-12-10）。
 
 ## 默认推进
 
@@ -21,6 +21,8 @@ description: Use when starting or resuming a research project, reading papers, d
 
 ## §0 职责
 
+- 默认按科研副驾驶推进：先给下一项已授权动作并交付产物，复核只在触发条件满足时介入。
+- 科研执行以用户授权为准。正式复核按用户决定绑定对象、材料及获批接收方，在不可逆动作前确认授权仍为 `active`，判词按回执合同登记。
 - 主会话集成并核验实际证据，不要求固定第二会话或旧双会话定向。普通委派不代替科研独立复核；旧协作快照只读，不登记新行。
 - 按当前明确授权、项目协议和规则执行；技能、审查通过、修复建议不新增权限。冲突只暂停依赖步骤，已授权普通修复继续。
 - 缺证限制相关执行、登记或断言，仍可做授权内诊断、推导和草稿；不得猜数字、伪造通过，阴性与失败分别登记。
@@ -39,9 +41,11 @@ description: Use when starting or resuming a research project, reading papers, d
 
 | 本次目标 | 读取与出口 |
 |---|---|
+| 从想法推进到成稿、不确定下一步 | `research-copilot`：按阶段给出下一项已授权动作并交付产物；复核只在 §6 触发时介入 |
+| 找选题、批量生成研究想法或查新 | `research-scout`：检索→候选清单→查新排序→实验计划与预注册草稿；停在 T1，不跑实验 |
 | 普通动作与接续 | 按[科研推进](references/research-progression.md)直接执行当前已授权动作；按 §6 判断是否转入复核 |
 | 立项、设计或预注册 | `research-grill`：写可证伪主张与判据，再走[预注册](references/preregistration.md)；复核时点见 §6 |
-| 已批准执行与结果登记 | `research-run`：核 prereg/lock/预算后执行，产物与登记按[项目工作](references/project-work.md) |
+| 已批准执行与结果登记 | `research-run`：核 prereg/lock 与执行授权后执行，产物与登记按[项目工作](references/project-work.md) |
 | 登记前独立核验 | `research-verify`：只读核验协议、产物与数字；正式送审仍走本技能的复核传输 |
 | 需要新增文献、追踪近邻/反证或补正文依据 | [检索与正文证据](references/retrieval-evidence.md)：按缺证迭代，记录访问与覆盖范围；已有材料足够的局部问答直接回答 |
 | 综合科学主张、比较结论或发现引用不足以支持表述 | [主张与证据](references/claim-evidence.md)：分清事实/解释/推断/假设，核条件与反证，再读整篇结论；不是新增复核门 |
@@ -55,7 +59,7 @@ description: Use when starting or resuming a research project, reading papers, d
 | 隔离首审候选验证 | [候选首审合同](references/codex-review-pack.md#候选首审合同)；固定项和关键主张逐项查完，从结论反查原件、同根因横查影响；不替代正式科研门 |
 | 新复现、论文方法审计或新对照目标 | [论文审计](references/paper-audit.md)与[复现阶梯](references/reproduction-ladder.md)；按阶梯阶段调用对应审计技能：L0 `paper-source-audit`，L1/L2/L3.5 `reproduction-preflight`，L3/L4 `research-code-audit`，L5 `experiment-matrix-audit`，L6 `metric-verdict-audit`，日志治理 `research-log-governance` |
 | 需要计划、待办或明确任务边界 | [任务计划](references/autonomous-start.md)：列交付物、必做项、触发条件与验收证据；有现成任务书就沿用 |
-| 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限/门/预算与能力已核实才执行，不自动挂后台 |
+| 执行既有已批准的自动链 | [有界自主](references/autonomy-bounds.md)，权限、授权与能力已核实才执行，不自动挂后台 |
 | 科研绘图 | [科研图制作](references/scientific-figures.md)：先用 `figure.py list` 选样式与模板，再交编辑源、数据与经检查的导出件 |
 | 论文润色、完整稿件或正式定稿 | [稿件写作](references/manuscript-writing.md)；局部编辑直接完成，复核时点见 §6 |
 | 进展汇报、导师/组会讲稿、PPT 逐页讲解 | [汇报](references/reporting.md)：选进展/快报/教学/审计/全景模式，省略操作流水，不自动转文件制作 |

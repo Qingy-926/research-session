@@ -57,7 +57,7 @@ def config_sha256(route):
 def component_versions():
     versions = {"python": "%d.%d.%d" % sys.version_info[:3]}
     package = {}
-    for host in (".codex-plugin", ".trae-plugin"):
+    for host in (".codex-plugin", ".claude-plugin"):
         try:
             package = json.loads((PLUGIN_ROOT / host / "plugin.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):

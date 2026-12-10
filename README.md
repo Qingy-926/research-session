@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.11.0** 提供一条命令推进复核点、增量组包与按请求绑定的故障解除确认；保留历史回执与正式复核合同。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.13.0** 以科研副驾驶推进下一项已授权动作，复核在固定点与风险触发时介入。
 
 ## What this project is
 
@@ -15,6 +15,7 @@ What it deliberately does **not** do:
 
 ## Status
 
+- Version **7.13.0** adds `research-copilot` for stage-by-stage research and `research-scout` for ranking research candidates and drafting their plans. Task approvals bind the user's decision and material scope, with append-only revocation and supersession. See the [authorization contracts](contracts/README.md) for plans and historical receipt compatibility.
 - Version **7.11.0** adds a single review-point command, incremental preparation, stable contract identity and request-bound confirmation before every technical-failure resend.
 - Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
 - Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout.
@@ -71,6 +72,8 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 
 | Stage | What the plugin provides | Implementation level | Entry point |
 |---|---|---|---|
+| End-to-end progression (research copilot) | Stage-based next action from question to manuscript; review only at triggers | Built-in offline（内置离线）; execution and retrieval stay external | [`research-copilot`](skills/research-copilot/SKILL.md) |
+| Direction scouting and idea generation | Multi-source search, 8–12 candidates, novelty and baseline check, ranked plan and preregistration draft; no experiments | Built-in offline（内置离线）method; retrieval stays external | [`research-scout`](skills/research-scout/SKILL.md) |
 | Project continuity and recovery | Resume from README, authorization, ledger and direct evidence; read-only binding inspection | Built-in offline（内置离线） | [`research-session`](skills/research-session/SKILL.md), [`review_preflight.py`](skills/research-session/scripts/review_preflight.py) |
 | Paper deep reading and source audit | Layered reading with source locations, unread gaps, and L0 source audit | Host or external dependency（宿主或外部依赖） | [paper-deep-reading](skills/paper-deep-reading/SKILL.md), [paper-source-audit](skills/paper-source-audit/SKILL.md) |
 | Research judgment and innovation | Falsifiable contribution framing, stress testing, novelty/baseline review | Built-in offline（内置离线）; evidence supplied by the user or retrieval | [innovation-design](skills/innovation-design/SKILL.md), [innovation-stress-test](skills/innovation-stress-test/SKILL.md), [novelty-and-baseline-review](skills/novelty-and-baseline-review/SKILL.md), [research-mentor](skills/research-mentor/SKILL.md), [task-perspectives](skills/task-perspectives/SKILL.md) |

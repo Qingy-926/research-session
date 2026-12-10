@@ -10,6 +10,16 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [7.13.0] - local source date: 2026-12-10
+
+- Add `research-copilot`, a natural-language stage workflow that advances the next authorized action from question to manuscript.
+- Add `research-scout`, which turns a direction into ranked candidates, an experiment plan and a preregistration draft; it stops at review point 1 and never runs experiments.
+- Route end-to-end progression from the entry skill; review stays an event at the three fixed points and risk triggers.
+- Bind v2 approvals to the user's decision, material hashes and review scope. Discover append-only revocation and supersession before sending. Bind each replacement to a new decision and its unknown request.
+- Continue reading historical v1 approvals and receipts. Guard v2 autonomous plans by action dependency and active authorization.
+- Report resource estimates when available and omit unknown cost totals. Check Markdown links, reference coverage, duplicate normative lines and Python compilation offline.
+- Package the Codex and Claude manifests. Remove the legacy Trae manifest.
+
 ## [7.11.0] - local source date: 2026-12-09
 
 - Add one-command review-point progression, incremental preparation and task-scoped authorization reuse.

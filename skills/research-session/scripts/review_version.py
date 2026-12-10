@@ -67,6 +67,14 @@ def validate_authorization(path, previous_path, previous, binding, scope, timeou
         if historical_receipt is not None:
             review_task.validate_receipt(historical_receipt, chain)
         current_task = chain[review_task.identity(task_approval["path"])][0]
+        if not path and review_task.approval_version(current_task) == 2:
+            if historical_receipt is not None:
+                permission = historical_receipt["binding"]["version"]["authorization"]
+                if permission.get("kind") not in {"authorization_event", "initial_task_permission"}:
+                    raise ValueError("version receipt lacks bound task authorization")
+                return permission
+            return {"kind": "authorization_event", "task_approval": task_approval,
+                    "previous_sha256": evidence.sha(evidence.bound_file(previous_path, files))}
         if current_task.get("allow_version_rechecks") is True and not path:
             return {"kind": "initial_task_permission",
                     "task_approval": binding["task_approval"],
