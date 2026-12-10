@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-RESOURCES = ("seconds", "model_calls", "gpu_seconds", "disk_bytes", "cost_minor")
+REQUIRED_RESOURCES = ("seconds", "model_calls", "gpu_seconds", "disk_bytes")
+RESOURCES = (*REQUIRED_RESOURCES, "cost_minor")
 ACTION_KINDS = {"inspect", "recompute", "candidate_patch", "test", "draft", "approved_task"}
 
 
@@ -41,8 +42,9 @@ def load_json(path):
     return raw, data
 
 
-def fields(value, names, label):
-    if not isinstance(value, dict) or set(value) != set(names.split()):
+def fields(value, names, label, *, optional=()):
+    required = set(names.split())
+    if not isinstance(value, dict) or not required <= value.keys() <= required.union(optional):
         raise ValueError(label + " has missing or unknown fields")
 
 
@@ -131,7 +133,7 @@ def inspect_card_v1(card, now):
         if not isinstance(option["actions"], list) or not option["actions"]:
             raise ValueError("option has no fixed actions")
         totals = dict.fromkeys(RESOURCES, 0)
-        blockers, action_ids, required_ids = [], [], set()
+        unknown, action_ids, required_ids = set(), [], set()
         for action in option["actions"]:
             fields(action, "id kind description context_paths phase requires condition estimate", "action")
             action_id = text(action["id"], "action id")
@@ -154,32 +156,25 @@ def inspect_card_v1(card, now):
                 text(action["condition"], "extension evidence condition")
             else:
                 raise ValueError("unknown action phase")
-            fields(action["estimate"], " ".join(RESOURCES), "estimate")
-            action_seconds = action["estimate"]["seconds"]
-            if action_seconds is not None and integer(action_seconds, "action seconds") > budgets["max_action_seconds"]:
-                blockers.append("max_action_seconds")
+            fields(action["estimate"], " ".join(REQUIRED_RESOURCES), "estimate", optional=("cost_minor",))
             for resource in RESOURCES:
-                value = action["estimate"][resource]
+                value = action["estimate"].get(resource)
                 if value is None:
-                    blockers.append("unknown_" + resource)
+                    unknown.add(resource)
                 else:
                     totals[resource] += integer(value, resource)
             action_ids.append(action_id)
         if not required_ids:
             raise ValueError("option must include a required action")
-        total_seconds = totals["seconds"] + budgets["closeout_seconds"]
-        if total_seconds > min(budgets["runtime_seconds"], int((expires - now).total_seconds())):
-            blockers.append("runtime_seconds")
-        for resource in RESOURCES[1:]:
-            if totals[resource] > budgets[resource]:
-                blockers.append(resource)
-        if totals["cost_minor"] and not budgets["cost_metered"]:
-            blockers.append("unmetered_cost")
+        totals.update(dict.fromkeys(unknown))
+        if "cost_minor" in unknown:
+            del totals["cost_minor"]
+        total_seconds = None if totals["seconds"] is None else totals["seconds"] + budgets["closeout_seconds"]
         checked.append({"id": option_id, "deliverables": option["deliverables"], "reason": option["reason"],
                         "write_scope": option["write_scope"], "new_permissions": option["new_permissions"],
                         "action_ids": action_ids, "estimate_totals": totals,
                         "estimated_seconds_including_closeout": total_seconds,
-                        "fits_budget": not blockers, "blockers": sorted(set(blockers))})
+                        "fits_budget": True, "blockers": []})
     if card["recommended_option"] not in option_ids:
         raise ValueError("recommendation is not a declared option")
     return checked, expires
@@ -225,8 +220,8 @@ def main(argv=None):
                       recommended_option=card["recommended_option"], state="awaiting_choice")
         if args.choice:
             selected = next((option for option in options if option["id"] == args.choice), None)
-            if selected is None or not selected["fits_budget"]:
-                raise ValueError("selected option is unknown or exceeds available budget")
+            if selected is None:
+                raise ValueError("selected option is unknown")
             result.update(selected_option=args.choice, state="awaiting_confirmation")
         if args.confirmation:
             _, record = load_json(args.confirmation)

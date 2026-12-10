@@ -17,10 +17,15 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import review_task
+from review_evidence import same_file_proof
+
 PLAN_SCHEMA = "research-session/session-plan/v1"
+PLAN_V2_SCHEMA = "research-session/autonomous-plan/v2"
 APPROVAL_SCHEMA = "research-session/session-approval/v1"
 STATE_SCHEMA = "research-session/session-state/v1"
 PHASES = ("required", "extension")
+ACTION_KINDS = {"inspect", "recompute", "candidate_patch", "test", "draft", "approved_task"}
 MAX_BYTES = 65536
 HEX = re.compile(r"[0-9a-f]{64}")
 
@@ -124,22 +129,26 @@ def sha_field(value, label):
 
 
 def validate_plan(plan):
-    names = ("schema", "task_id", "project_id", "plan_sha256", "actions", "deadline",
-             "closeout_seconds")
+    v2 = isinstance(plan, dict) and plan.get("schema") == PLAN_V2_SCHEMA
+    names = ("schema", "task_id", "project_id", "actions")
     legacy_counts = ("max_requests", "reserved_requests")
-    if isinstance(plan, dict) and any(key in plan for key in legacy_counts):
-        names += legacy_counts
+    if not v2:
+        names += ("plan_sha256", "deadline", "closeout_seconds")
+        if isinstance(plan, dict) and any(key in plan for key in legacy_counts):
+            names += legacy_counts
     fields(plan, names, "plan")
-    if plan["schema"] != PLAN_SCHEMA:
+    if not v2 and plan["schema"] != PLAN_SCHEMA:
         raise GuardError("unknown plan schema")
     text(plan["task_id"], "plan task_id")
     text(plan["project_id"], "plan project_id")
-    sha_field(plan["plan_sha256"], "plan plan_sha256")
     computed = plan_digest(plan)
-    if plan["plan_sha256"] != computed:
-        raise GuardError("plan hash drift: plan_sha256 does not match the plan body")
-    deadline = timestamp(plan["deadline"], "plan deadline")
-    integer(plan["closeout_seconds"], "closeout_seconds")
+    deadline = None
+    if not v2:
+        sha_field(plan["plan_sha256"], "plan plan_sha256")
+        if plan["plan_sha256"] != computed:
+            raise GuardError("plan hash drift: plan_sha256 does not match the plan body")
+        deadline = timestamp(plan["deadline"], "plan deadline")
+        integer(plan["closeout_seconds"], "closeout_seconds")
     if "max_requests" in plan:
         max_requests = integer(plan["max_requests"], "max_requests")
         reserved = integer(plan["reserved_requests"], "reserved_requests")
@@ -151,13 +160,25 @@ def validate_plan(plan):
     seen = {}
     required_seconds = 0
     for action in actions:
-        fields(action, ("id", "kind", "description", "seconds", "requires", "phase"), "action")
+        names = ("id", "kind", "description", "requires", "phase")
+        if not v2:
+            names += ("seconds",)
+        elif isinstance(action, dict) and "condition" in action:
+            names += ("condition",)
+        fields(action, names, "action")
         action_id = text(action["id"], "action id")
         if action_id in seen:
             raise GuardError("duplicate action id: " + action_id)
-        text(action["kind"], "action kind")
+        kind = text(action["kind"], "action kind")
         text(action["description"], "action description")
-        seconds = integer(action["seconds"], "action seconds")
+        if v2:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", action_id):
+                raise GuardError("invalid action id: " + action_id)
+            if kind not in ACTION_KINDS:
+                raise GuardError("unknown action kind: " + kind)
+            if "condition" in action and not isinstance(action["condition"], str):
+                raise GuardError("action condition must be text: " + action_id)
+        seconds = 0 if v2 else integer(action["seconds"], "action seconds")
         if action["phase"] not in PHASES:
             raise GuardError("action phase must be required or extension: " + action_id)
         requires = action["requires"]
@@ -215,6 +236,34 @@ def validate_approval(approval, expected_digest, task_id, approval_path):
     return expires
 
 
+def validate_plan_authorization(plan, plan_pin, approval, approval_pin):
+    if review_task.approval_version(approval) != 2:
+        raise GuardError("a v2 plan needs a v2 task authorization")
+    scope = approval.get("scope")
+    if (not isinstance(scope, dict) or approval.get("task_id") != plan["task_id"]
+            or scope.get("project_id") != plan["project_id"]):
+        raise GuardError("authorization does not bind this plan's task and project")
+    materials = scope.get("materials")
+    if not isinstance(materials, list) or not any(
+            same_file_proof(row, plan_pin) for row in materials):
+        raise GuardError("authorization does not bind this plan SHA256")
+    files = [approval_pin, approval["approver"], *materials]
+    if approval.get("supersedes") is not None:
+        files.append(approval["supersedes"])
+    if any(not Path(row["path"]).is_absolute() for row in files):
+        raise GuardError("plan authorization files must use absolute paths")
+    path = approval_pin["path"]
+    checked, _ = review_task.approval_record_v2(path, files, approval_pin["sha256"])
+    if checked.get("replacement_of") is not None:
+        raise GuardError("a replacement authorization covers its bound review request")
+    from review_ledger import project_root_for_path
+
+    state = review_task.authorization_state(path, files, project_root=project_root_for_path(plan_pin["path"]))
+    if state != "active":
+        raise review_task.InactiveAuthorization(state)
+    return state
+
+
 def write_state(path, state):
     path = Path(path)
     if path.parent.is_symlink():
@@ -243,7 +292,10 @@ def load_state(path):
         raise GuardError("unknown session state schema")
     if state.get("status") not in ("running", "paused", "stopped"):
         raise GuardError("session state has an unknown status")
-    for key in ("task_id", "plan_sha256", "deadline", "approval_expires_at", "order", "actions"):
+    required = ("task_id", "plan_sha256", "order", "actions")
+    if state.get("plan_schema") != PLAN_V2_SCHEMA:
+        required += ("deadline", "approval_expires_at")
+    for key in required:
         if key not in state:
             raise GuardError("session state is missing " + key)
     return state
@@ -265,6 +317,8 @@ def require_active(state):
 
 def require_running(state):
     require_active(state)
+    if state.get("plan_schema") == PLAN_V2_SCHEMA:
+        return
     moment = now()
     if moment >= timestamp(state["deadline"], "deadline"):
         raise GuardError("plan deadline exceeded")
@@ -273,13 +327,23 @@ def require_running(state):
 
 
 def verify_bindings(state):
-    _, plan = read_json(state["plan"]["path"])
+    raw, plan = read_json(state["plan"]["path"])
     computed, _, _ = validate_plan(plan)
     if computed != state["plan_sha256"]:
         raise GuardError("plan hash drift: the plan no longer matches the approved plan")
     if plan["task_id"] != state["task_id"]:
         raise GuardError("plan task_id drifted from the running session")
-    _, approval = read_json(state["approval"]["path"])
+    approval_raw, approval = read_json(state["approval"]["path"])
+    if state.get("plan_schema") == PLAN_V2_SCHEMA:
+        if plan["schema"] != PLAN_V2_SCHEMA or digest(raw) != state["plan"]["sha256"]:
+            raise GuardError("plan hash drift: the plan bytes changed since start")
+        if digest(approval_raw) != state["approval"]["sha256"]:
+            raise GuardError("authorization bytes changed since start")
+        if (state["order"] != [action["id"] for action in plan["actions"]]
+                or any(any(state["actions"][action["id"]].get(key) != value for key, value in action.items())
+                       for action in plan["actions"])):
+            raise GuardError("session actions drifted from the authorized plan")
+        return validate_plan_authorization(plan, state["plan"], approval, state["approval"])
     validate_approval(approval, state["plan_sha256"], state["task_id"],
                       state["approval"]["path"])
     state["approval_expires_at"] = approval["expires_at"]
@@ -307,6 +371,8 @@ def remaining_seconds(state):
 
 
 def fits_time(state, action):
+    if state.get("plan_schema") == PLAN_V2_SCHEMA:
+        return True
     needed = action["seconds"] + state["closeout_seconds"]
     if action["phase"] == "extension":
         needed += remaining_required(state)
@@ -345,20 +411,30 @@ def next_action(state):
 
 def public_action(action):
     return {key: action[key] for key in ("id", "kind", "description", "seconds",
-                                         "requires", "phase", "status")}
+                                         "requires", "phase", "status", "condition") if key in action}
 
 
 def start(args):
     raw_plan, plan = read_json(args.plan)
-    _, approval = read_json(args.approval)
+    raw_approval, approval = read_json(args.approval)
     computed, deadline, required_seconds = validate_plan(plan)
-    expires = validate_approval(approval, computed, plan["task_id"], args.approval)
-    if now() >= deadline:
-        raise GuardError("plan deadline has already passed")
-    if now() >= expires:
-        raise GuardError("approval expired")
-    if required_seconds + plan["closeout_seconds"] > (min(deadline, expires) - now()).total_seconds():
-        raise GuardError("insufficient time budget for required actions and closeout")
+    plan_pin = {"path": str(Path(args.plan).resolve()), "sha256": digest(raw_plan)}
+    approval_pin = {"path": str(Path(args.approval).resolve())}
+    if plan["schema"] == PLAN_V2_SCHEMA:
+        approval_pin["sha256"] = digest(raw_approval)
+        validate_plan_authorization(plan, plan_pin, approval, approval_pin)
+        version_fields = {"plan_schema": PLAN_V2_SCHEMA}
+    else:
+        expires = validate_approval(approval, computed, plan["task_id"], args.approval)
+        if now() >= deadline:
+            raise GuardError("plan deadline has already passed")
+        if now() >= expires:
+            raise GuardError("approval expired")
+        if required_seconds + plan["closeout_seconds"] > (min(deadline, expires) - now()).total_seconds():
+            raise GuardError("insufficient time budget for required actions and closeout")
+        version_fields = {"approval_expires_at": approval["expires_at"], **{
+            key: plan[key] for key in ("deadline", "closeout_seconds", "max_requests", "reserved_requests")
+            if key in plan}}
     state_path = Path(args.state)
     if state_path.exists():
         raise GuardError("state file already exists; start cannot reset a session")
@@ -371,15 +447,12 @@ def start(args):
         "task_id": plan["task_id"],
         "project_id": plan["project_id"],
         "plan_sha256": computed,
-        "plan": {"path": str(Path(args.plan).resolve()), "sha256": digest(raw_plan)},
-        "approval": {"path": str(Path(args.approval).resolve())},
+        "plan": plan_pin,
+        "approval": approval_pin,
         "status": "running",
         "created_at": now_text(),
         "updated_at": now_text(),
-        "deadline": plan["deadline"],
-        "approval_expires_at": approval["expires_at"],
-        **{key: plan[key] for key in ("max_requests", "reserved_requests") if key in plan},
-        "closeout_seconds": plan["closeout_seconds"],
+        **version_fields,
         "order": [action["id"] for action in plan["actions"]],
         "actions": {action["id"]: dict(action, status="pending", attempts=0,
                                        evidence=None, reason=None, claimed_at=None,
@@ -397,7 +470,7 @@ def start(args):
 def cmd_next(args):
     state = load_state(args.state)
     require_active(state)
-    verify_bindings(state)
+    authorization = verify_bindings(state)
     require_running(state)
     action = next_action(state)
     if action is None:
@@ -410,15 +483,16 @@ def cmd_next(args):
                          "blocked": [item for item in unfinished if actions[item]["status"] == "blocked"],
                          "failed": [item for item in unfinished if actions[item]["status"] == "failed"]})
         return emit({"status": "stop", "reason": "all_actions_complete"})
-    budget = int(remaining_seconds(state))
+    availability = ({"authorization_state": authorization} if authorization else
+                    {"remaining_seconds": int(remaining_seconds(state))})
     return emit({"status": "ready", "action": public_action(action),
-                 "remaining_seconds": budget, "execution_enabled": False})
+                 **availability, "execution_enabled": False})
 
 
 def cmd_claim(args):
     state = load_state(args.state)
     require_active(state)
-    verify_bindings(state)
+    authorization = verify_bindings(state)
     require_running(state)
     action = ready_action(state, args.action)
     if not fits_time(state, action):
@@ -429,7 +503,8 @@ def cmd_claim(args):
     touch(state, "claimed", args.action, action["claimed_at"])
     write_state(args.state, state)
     return emit({"status": "claimed", "action": public_action(action),
-                 "attempts": action["attempts"], "execution_enabled": False})
+                 "attempts": action["attempts"], "execution_enabled": False,
+                 **({"authorization_state": authorization} if authorization else {})})
 
 
 def cmd_complete(args):
@@ -496,19 +571,26 @@ def cmd_status(args):
         counts[action["status"]] = counts.get(action["status"], 0) + 1
     # Keep progress readable after revocation or if the binding files are unavailable.
     binding_error = None
+    authorization = None
     try:
-        verify_bindings(state)
-    except (GuardError, OSError) as exc:
+        authorization = verify_bindings(state)
+    except review_task.InactiveAuthorization as exc:
+        authorization = exc.state
         binding_error = str(exc)
-    remaining = remaining_seconds(state)
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        binding_error = str(exc)
+    if state.get("plan_schema") == PLAN_V2_SCHEMA:
+        availability = {"authorization_state": authorization or "invalid"}
+    else:
+        remaining = remaining_seconds(state)
+        availability = {"deadline": state["deadline"], "remaining_seconds": int(remaining),
+                        "expired": remaining <= 0}
     return emit({
         "state": state["status"],
         "task_id": state["task_id"],
         "project_id": state["project_id"],
         "plan_sha256": state["plan_sha256"],
-        "deadline": state["deadline"],
-        "remaining_seconds": int(remaining),
-        "expired": remaining <= 0,
+        **availability,
         "binding_error": binding_error,
         "counts": counts,
         "actions": [{"id": action_id, "phase": state["actions"][action_id]["phase"],

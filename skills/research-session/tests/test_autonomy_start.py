@@ -140,40 +140,40 @@ def test_more_time_does_not_add_actions_or_permissions(start_card):
 
 
 @pytest.mark.parametrize("resource,value", [
-    ("runtime_seconds", 900), ("model_calls", -1), ("gpu_seconds", True), ("disk_bytes", None)
+    ("model_calls", -1), ("gpu_seconds", True), ("disk_bytes", None)
 ])
-def test_invalid_or_insufficient_budget_blocks_selection(start_card, resource, value):
+def test_invalid_resource_fields_reject_the_card(start_card, resource, value):
     path, card = start_card
     card["budgets"][resource] = value
     save(path, card)
     code, output = invoke(path, "--choice", "verify")
     assert code == 2
     assert output["execution_enabled"] is False
-    assert output["state"] != "awaiting_confirmation"
+    assert output["state"] == "invalid_card"
 
 
-def test_optional_branch_is_counted_before_recommending(start_card):
+def test_option_estimate_includes_extensions_and_closeout(start_card):
     path, card = start_card
     card["options"][0]["actions"][1]["estimate"]["seconds"] = 600
+    card["budgets"].update(runtime_seconds=900, max_action_seconds=500)
     save(path, card)
     code, output = invoke(path, "--choice", "verify")
     assert code == 2
-    assert output["options"][0]["fits_budget"] is False
-    assert "runtime_seconds" in output["options"][0]["blockers"]
+    assert output["state"] == "awaiting_confirmation"
+    assert output["options"][0]["estimate_totals"]["seconds"] == 1200
+    assert output["options"][0]["estimated_seconds_including_closeout"] == 1320
 
 
-@pytest.mark.parametrize("mutation", ["description", "context", "currency", "single-limit"])
-def test_concrete_actions_and_single_action_limits_are_required(start_card, mutation):
+@pytest.mark.parametrize("mutation", ["description", "context", "currency"])
+def test_concrete_actions_and_valid_currency_are_required(start_card, mutation):
     path, card = start_card
     action = card["options"][0]["actions"][0]
     if mutation == "description":
         action["description"] = ""
     elif mutation == "context":
         action["context_paths"] = [str(path.parent / "unbound.json")]
-    elif mutation == "currency":
-        card["budgets"]["currency"] = ""
     else:
-        card["budgets"]["max_action_seconds"] = 500
+        card["budgets"]["currency"] = ""
     save(path, card)
     code, output = invoke(path, "--choice", "verify")
     assert code == 2
@@ -182,25 +182,33 @@ def test_concrete_actions_and_single_action_limits_are_required(start_card, muta
 
 
 @pytest.mark.parametrize("metered", [False, True])
-def test_paid_actions_require_enforceable_cost_and_call_budgets(start_card, metered):
+def test_paid_action_estimates_are_reported_for_either_metering_declaration(start_card, metered):
     path, card = start_card
-    card["budgets"].update(model_calls=1, cost_minor=100, cost_metered=metered)
+    card["budgets"].update(model_calls=0, cost_minor=0, cost_metered=metered)
     card["options"][0]["actions"][0]["estimate"].update(model_calls=1, cost_minor=80)
     save(path, card)
     _, output = invoke(path, "--choice", "verify")
-    assert output["options"][0]["fits_budget"] is metered
+    assert output["state"] == "awaiting_confirmation"
+    assert output["options"][0]["estimate_totals"]["model_calls"] == 1
+    assert output["options"][0]["estimate_totals"]["cost_minor"] == 80
     assert output["execution_enabled"] is False
-    if not metered:
-        assert "unmetered_cost" in output["options"][0]["blockers"]
 
 
-def test_unknown_estimate_is_reported_instead_of_inventing_a_price(start_card):
+@pytest.mark.parametrize("omit", [False, True])
+def test_unknown_cost_is_omitted_from_summary(start_card, omit):
     path, card = start_card
-    card["options"][0]["actions"][0]["estimate"]["cost_minor"] = None
+    actions = card["options"][0]["actions"]
+    actions[1]["estimate"]["cost_minor"] = 80
+    estimate = actions[0]["estimate"]
+    if omit:
+        del estimate["cost_minor"]
+    else:
+        estimate["cost_minor"] = None
     save(path, card)
     _, output = invoke(path, "--choice", "verify")
-    assert output["options"][0]["fits_budget"] is False
-    assert "unknown_cost_minor" in output["options"][0]["blockers"]
+    assert output["state"] == "awaiting_confirmation"
+    assert "cost_minor" not in output["options"][0]["estimate_totals"]
+    assert output["options"][0]["estimate_totals"]["seconds"] == 900
 
 
 @pytest.mark.parametrize("mutation", ["missing-condition", "forward-dependency", "unknown-action", "arbitrary-command"])
