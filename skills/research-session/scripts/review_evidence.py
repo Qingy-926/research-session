@@ -6,6 +6,7 @@ CLI: --source PATH [--lines START END], or --verify RECORD --input PATH
 
 import argparse
 import datetime
+import html
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,11 @@ from review_receipt import check_reproduction, check_status, identity, sha256_he
 
 
 RESULT_PATTERN = re.compile(r"\b(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
+MATERIAL_REUSE_MARKER = "<!-- research-material-reuse "
+MATERIAL_ROLES = ("toolchain", "authorization", "consumer")
+MATERIAL_TOOLCHAIN = ("audit_dispatch.py", "review_evidence.py", "review_ledger.py", "review_maintenance.py",
+                      "review_manifest.py", "review_prepare.py", "review_receipt.py", "review_task.py",
+                      "review_transport.py", "review_version.py")
 
 
 def timestamp(value):
@@ -82,6 +88,10 @@ def source_bytes(path, start=None, end=None):
 def render_source(path, start=None, end=None):
     path = Path(path).resolve()
     raw, excerpt = source_bytes(path, start, end)
+    return _render_source(path, raw, excerpt, start, end)
+
+
+def _render_source(path, raw, excerpt, start=None, end=None):
     metadata = {"path": str(path), "sha256": sha(raw), "bytes": len(excerpt),
                 "mode": "full" if start is None else "lines", "start_line": start, "end_line": end}
     runs = re.findall(rb"`+", excerpt)
@@ -152,6 +162,129 @@ def bound_file(path, files, expected=None):
     return raw
 
 
+def material_plan(plan_path, inputs_path, inputs):
+    """Resolve explicitly declared claims and context files against the complete manifest."""
+    plan = json.loads(plan_path.read_bytes())
+    if (not isinstance(plan, dict) or set(plan) != {"point", "target", "claims", *MATERIAL_ROLES}
+            or type(plan["point"]) is not int or plan["point"] not in (1, 2, 3)
+            or not isinstance(plan["target"], str) or not plan["target"].strip()
+            or not isinstance(plan["claims"], list) or not plan["claims"]):
+        raise ValueError("material plan requires a point, target, claims and three context file lists")
+    files = {identity(row["path"]): row for row in inputs["files"]}
+
+    def selected(paths):
+        if not isinstance(paths, list) or not paths or any(not isinstance(p, str) or not p.strip() for p in paths):
+            raise ValueError("material plan requires nonempty lists of bound paths")
+        keys = {identity(inputs_path.parent / path) for path in paths}
+        if not keys <= files.keys():
+            raise ValueError("material plan references a path outside the current input manifest")
+        return [files[key] for key in sorted(keys)]
+
+    claims = {}
+    for row in plan["claims"]:
+        if (not isinstance(row, dict) or set(row) != {"id", "text", "sources"}
+                or any(not isinstance(row[key], str) or not row[key].strip() or len(row[key].splitlines()) != 1
+                       for key in ("id", "text"))):
+            raise ValueError("each material claim requires an ID, single-line text and direct sources")
+        claim_id = row["id"].strip()
+        if claim_id in claims:
+            raise ValueError("material plan contains a duplicate claim ID: " + claim_id)
+        claims[claim_id] = {"text": row["text"], "sources": selected(row["sources"])}
+    return {key: plan[key] for key in ("point", "target")}, claims, {
+        role: selected(plan[role]) for role in MATERIAL_ROLES
+    }
+
+
+def material_runtime():
+    return {"python": sys.version,
+            "scripts": {name: sha(Path(__file__).with_name(name).read_bytes()) for name in MATERIAL_TOOLCHAIN}}
+
+
+def material_origin_bytes(origin, scope):
+    path = Path(origin["path"]).resolve(strict=True)
+    size, digest = origin["bytes"], origin["sha256"]
+    if (identity(path.parent) != scope["canonical"] or type(size) is not int or size <= 0
+            or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None):
+        raise ValueError("invalid material baseline pack reference")
+    with path.open("rb") as stream:
+        prefix = stream.read(size)
+    if len(prefix) != size or sha(prefix) != digest:
+        raise ValueError("material baseline pack bytes have changed: " + str(path))
+    return prefix
+
+
+def render_materials(claims, sources, reused, context, previous_pack):
+    """Render direct evidence and hash-bound references to unchanged sources."""
+    lines = ["\n\n## Material claims and evidence", ""]
+    for claim_id, claim in claims.items():
+        lines.append("- **%s** %s" % (html.escape(claim_id), html.escape(claim["text"])))
+        for row in claim["sources"]:
+            lines.append("  - `%s` SHA-256 `%s`" % (row["path"].replace("`", "&#96;"), row["sha256"]))
+    if reused:
+        proof = {"context": context, "previous_pack": previous_pack, "sources": [
+            {"path": path, "sha256": sources[path], "origin": origin} for path, origin in reused.items()
+        ]}
+        lines.append(MATERIAL_REUSE_MARKER + json.dumps(proof, ensure_ascii=True) + " -->")
+    lines.append("")
+    for path, digest in sources.items():
+        if path not in reused:
+            raw, excerpt = source_bytes(path)
+            if sha(raw) != digest:
+                raise ValueError("direct material changed while preparing the pack: " + path)
+            lines.append(_render_source(Path(path).resolve(), raw, excerpt))
+    return "\n".join(lines).encode("utf-8")
+
+
+def _validate_material_reuse(raw, lines, inputs, files, pack_path, expanded):
+    markers = [line for line in lines if line.startswith(MATERIAL_REUSE_MARKER)]
+    if not markers:
+        return
+    from review_ledger import validate_scope
+
+    if len(markers) != 1 or not pack_path or not markers[0].endswith(" -->"):
+        raise ValueError("invalid material reuse reference")
+    proof = json.loads(markers[0][len(MATERIAL_REUSE_MARKER):-4])
+    if not isinstance(proof, dict):
+        raise ValueError("invalid material reuse reference")
+    context = proof["context"]
+    if not isinstance(context, dict) or not isinstance(proof["sources"], list) or not proof["sources"]:
+        raise ValueError("invalid material reuse reference")
+    scope = validate_scope(str(pack_path), inputs)
+    expected = {**scope, **material_runtime(), "review_id": inputs["review_id"],
+                "review_subject": inputs.get("review_subject")}
+    expected.update({key: inputs[key] for key in ("point", "rules_sha256", "compatibility_manifest_sha256")
+                     if key in inputs})
+    draft_size = context["draft_bytes"]
+    if (type(draft_size) is not int or not 0 < draft_size < len(raw)
+            or sha(raw[:draft_size]) != context.get("draft_sha256")
+            or any(context.get(key) != value for key, value in expected.items())):
+        raise ValueError("material reuse context changed; prepare this round with current materials")
+    for role in MATERIAL_ROLES:
+        for row in context[role]:
+            bound_file(row["path"], files, row["sha256"])
+    authorization = (inputs.get("version") or {}).get("authorization") or {}
+    for role, actual in (("authorization", inputs.get("task_approval")),
+                         ("authorization", authorization if "path" in authorization else None),
+                         ("consumer", inputs.get("consumer_check"))):
+        if actual and not any(same_file_proof(actual, row) for row in context[role]):
+            raise ValueError("material reuse context changed: " + role)
+
+    previous_pack = proof["previous_pack"]
+    prefixes = {previous_pack["path"]: material_origin_bytes(previous_pack, scope)}
+    origins = {previous_pack["path"]: previous_pack}
+    for row in proof["sources"]:
+        path, digest, origin = row["path"], row["sha256"], row["origin"]
+        source = bound_file(path, files, digest)
+        if origin["path"] not in origins:
+            prefixes[origin["path"]] = material_origin_bytes(origin, scope)
+            origins[origin["path"]] = origin
+        block = _render_source(Path(path).resolve(), source, source)
+        if origins[origin["path"]] != origin or block.encode("utf-8") not in prefixes[origin["path"]]:
+            raise ValueError("material baseline pack does not contain the referenced source: " + path)
+        if expanded is not None:
+            expanded.append(block)
+
+
 def validate_verification(path, files):
     raw = bound_file(path, files)
     value = json.loads(raw)
@@ -191,7 +324,7 @@ def validate_verification(path, files):
             "pytest_summary": summary, "verification_status": "verified_local"}
 
 
-def lint_pack(raw, inputs):
+def lint_pack(raw, inputs, *, pack_path=None, expanded=None):
     if not raw.strip():
         raise ValueError("复核包为空")
     files = {identity(row["path"]): row for row in inputs["files"]}
@@ -239,7 +372,9 @@ def lint_pack(raw, inputs):
     if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
         raise ValueError("verifications must be an array of bound record paths")
     verified = [validate_verification(path, files) for path in paths]
-    for line in b"".join(narrative).decode("utf-8").splitlines():
+    lines = b"".join(narrative).decode("utf-8").splitlines()
+    _validate_material_reuse(raw, lines, inputs, files, pack_path, expanded)
+    for line in lines:
         counts = result_counts(line)
         if counts and not any(all(v["pytest_summary"].get(k) == n for k, n in counts.items()) for v in verified):
             raise ValueError("unbound or contradictory pytest result claim; attach current verification.json")

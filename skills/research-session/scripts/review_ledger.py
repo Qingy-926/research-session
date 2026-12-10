@@ -2151,7 +2151,7 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
                 or confirmation["record"]["path"] in excluded):
             raise ValueError("ambiguous failure requires independent request-specific terminal confirmation")
         if confirmation["terminal_state"] in {"incomplete", "completed"}:
-            from audit_dispatch import extract_text, has_failed_response, upstream_diagnostic
+            from review_transport import extract_text, has_failed_response, upstream_diagnostic
             with open(_long_path(confirmation["record"]["path"]), "r", encoding="utf-8") as stream:
                 terminal_raw = stream.read()
             terminal = upstream_diagnostic(terminal_raw)

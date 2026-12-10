@@ -45,6 +45,25 @@ python "$RS_SKILL_ROOT/scripts/review_prepare.py" "jobs.json"
 
 全部机械检查通过后才逐份写入。写入中断后可用原参数重跑，只复用独立且逐字节相同的产物。若非 Windows 系统在发布后未能清理临时链接，命令报告目标路径和待清理路径；重跑只识别并清理与目标同 inode、同字节的别名，其余硬链接阻断复用。运行中保持草稿和证据稳定。该入口仅离线准备，送审时仍重验材料与授权。
 
+### 按差异准备下一轮材料
+
+单包调用可加 `--material-plan "<plan.json>"`，使用完整的现成 `--inputs`，在项目权威 reviews 目录输出包及 `<包名>.materials.json`。计划将本轮主张和直接来源显式列出。来源应是可发送的 UTF-8 文本或已按本轮范围选定的证据片段。各路径以输入清单所在目录为基准，须列在该清单中。
+
+```json
+{
+  "point": 2,
+  "target": "project-verdict-registration",
+  "claims": [{"id": "M1", "text": "The result uses the declared endpoint.", "sources": ["metrics.json"]}],
+  "toolchain": ["analysis-config.json"],
+  "authorization": ["task-approval.json"],
+  "consumer": ["consumer-check.json"]
+}
+```
+
+首次组包保留输出的 `material_snapshot_sha256`。下一轮传入 `--reuse-from "<上轮包名>.materials.json" --expected-reuse-sha256 "<已留存摘要>"`。同一项目、对象、点位和正式规则下，规范路径、SHA-256、主张文本和声明的上下文相符时，本地包引用此前的来源。输出 `submitted_sources` 和 `reused_sources` 对应本地包展开和引用的来源数。草稿、工具链、授权、消费目标或消费证据变化时重新展开来源。文件修改时间不参与材料复用判断。若送审指定了自定义 `--reference`，组包时使用同一文件。
+
+把本轮新增或改写的主张写入计划。其直接来源在本轮包内展开，即使来源字节未变。草稿其余陈述仍由主会话核对。送审预检会回读引用的历史包前缀、核对当前原件及本轮复核绑定。构造独立请求时，将通过核对的引用原文补入提示，使复核方可以直接审阅。正式输入清单继续绑定所有受控文件，准备结果只说明组包完成。
+
 ## 原文从文件生成
 
 凡称为全文、原文、实际源码或测试的代码块，必须使用 `scripts/review_evidence.py` 生成，禁止手写后冒充。

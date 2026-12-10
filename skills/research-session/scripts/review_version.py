@@ -12,6 +12,26 @@ import review_evidence as evidence
 import review_task
 from review_receipt import V2_SCHEMA, revision
 
+MATERIAL_SNAPSHOT = "research-session/material-snapshot/v1"
+
+
+def reusable_sources(previous, current):
+    """Reuse a source only when every current claim that needs it is unchanged."""
+    if previous is None or previous.get("context") != current["context"]:
+        return set()
+    old_claims = previous["claims"]
+    reusable, required = set(), set()
+    for claim_id, claim in current["claims"].items():
+        old = old_claims.get(claim_id)
+        if old is None or old["text"] != claim["text"]:
+            required.update(row["path"] for row in claim["sources"])
+            continue
+        prior = {(evidence.identity(row["path"]), row["sha256"]) for row in old["sources"]}
+        for row in claim["sources"]:
+            key = (evidence.identity(row["path"]), row["sha256"])
+            (reusable if key in prior else required).add(row["path"])
+    return reusable - required
+
 
 def file_map(binding):
     return {evidence.identity(row["path"]): row for row in binding["files"]}

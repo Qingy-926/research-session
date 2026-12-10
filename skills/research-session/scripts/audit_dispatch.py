@@ -26,22 +26,15 @@ stdout 只输出一行 ASCII 转义 JSON；过程信息走 stderr。
 import argparse
 import datetime
 import hashlib
-import http.client
 import importlib
-import inspect
 import json
 import os
-import queue
 import re
 import sys
 import socket
-import threading
-import time
 import tempfile
 from pathlib import Path
 from typing import Any, NoReturn, cast
-import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 
@@ -53,13 +46,13 @@ run_manifest = importlib.import_module("run_manifest")
 review_version = importlib.import_module("review_version")
 review_receipt = importlib.import_module("review_receipt")
 review_continuity = importlib.import_module("review_continuity")
+review_transport = importlib.import_module("review_transport")
+review_maintenance = importlib.import_module("review_maintenance")
 
 DEFAULT_PORT = None
 DEFAULT_TIMEOUT = 1200
 DEFAULT_MAX_OUTPUT_TOKENS = 32768
 REVIEW_REASONING_EFFORT = "xhigh"
-# 显式声明工具身份，不依赖 Python-urllib 的默认 UA。
-DISPATCH_USER_AGENT = "research-session-dispatch/1.0"
 # 已核实的旧合同版本；仅允许对该版本的特定格式失败进行显式迁移。
 LEGACY_FORMAT_RULES_SHA256 = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
 
@@ -92,12 +85,6 @@ validate_first_review = review_receipt.validate_first_review
 validate_first_review_scope = review_receipt.validate_first_review_scope
 load_receipt = review_receipt.load_receipt
 inspect_receipt = review_receipt.inspect_receipt
-
-
-def log(msg):
-    # 控制台一律 ASCII：Windows PowerShell 5.1 按系统代码页读 UTF-8 会乱码。
-    sys.stderr.write("[audit_dispatch] %s\n" % msg.encode("ascii", "backslashreplace").decode("ascii"))
-    sys.stderr.flush()
 
 
 def sha256_hex(data):
@@ -258,328 +245,35 @@ def build_prompt(point, title, items, pack_text, previous=None, metadata=None):
              incremental=incremental, contract=contract, metadata=json.dumps(metadata, ensure_ascii=False))
 
 
-class ProviderNotConfigured(ValueError):
-    """Online transport is disabled until an explicit Responses provider exists."""
-
-
-def _provider_config(args):
-    source = getattr(args, "provider_config", None) or os.environ.get("RESEARCH_SESSION_PROVIDER_CONFIG")
-    if not source:
-        return {}
-    try:
-        if source.lstrip().startswith("{"):
-            config = json.loads(source)
-        else:
-            with open(source, "r", encoding="utf-8") as fh:
-                config = json.load(fh)
-    except (OSError, ValueError) as exc:
-        raise ProviderNotConfigured("provider config is unreadable or invalid JSON") from exc
-    if not isinstance(config, dict) or set(config) - {"url", "model", "provider", "api_key_env"}:
-        raise ProviderNotConfigured("provider config supports only url, model, provider and api_key_env")
-    return config
-
-
-def responses_route(args, model):
-    """Build a secret-free route; both endpoint and model are mandatory for sending."""
-    route = _configured_route(args, model)
-    parsed = urllib.parse.urlsplit(route["url"])
-    if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
-        raise ProviderNotConfigured("remote Responses endpoints require HTTPS")
-    return route
-
-
-def _configured_route(args, model):
-    config = _provider_config(args)
-    cli_url = getattr(args, "responses_url", None)
-    port = getattr(args, "port", None)
-    if cli_url and port is not None:
-        raise ProviderNotConfigured("use either --responses-url or --port, not both")
-    url = cli_url or os.environ.get("RESEARCH_SESSION_RESPONSES_URL") or config.get("url")
-    if port is not None:
-        url = "http://127.0.0.1:%d/v1/responses" % port
-    wire_model = model or config.get("model") or os.environ.get("RESEARCH_SESSION_MODEL")
-    if not url or not wire_model:
-        raise ProviderNotConfigured("provider_not_configured: set Responses URL and model explicitly")
-    if not isinstance(url, str) or not isinstance(wire_model, str) or not wire_model.strip():
-        raise ProviderNotConfigured("provider URL and model must be nonempty strings")
-    parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or
-            parsed.password or parsed.query or parsed.fragment or not parsed.path.endswith("/responses")):
-        raise ProviderNotConfigured("Responses URL must be an http(s) .../responses endpoint without credentials/query")
-    key_env = getattr(args, "api_key_env", None)
-    if key_env is None:
-        key_env = config["api_key_env"] if "api_key_env" in config else os.environ.get(
-            "RESEARCH_SESSION_API_KEY_ENV", "RESEARCH_SESSION_API_KEY")
-    if key_env is not None and (not isinstance(key_env, str) or not key_env):
-        raise ProviderNotConfigured("api_key_env must be null or a nonempty environment variable name")
-    provider = config.get("provider", "responses")
-    if not isinstance(provider, str) or not provider:
-        raise ProviderNotConfigured("provider name must be a nonempty string")
-    return {"transport": "responses", "url": url, "wire_model": wire_model,
-            "provider": provider, "api_key_env": key_env}
-
-
-def provider_api_key(route):
-    name = route.get("api_key_env")
-    return os.environ.get(name) if name else None
+ProviderNotConfigured = review_transport.ProviderNotConfigured
+_provider_config = review_transport._provider_config
+_configured_route = review_transport._configured_route
+responses_route = review_transport.responses_route
+provider_api_key = review_transport.provider_api_key
+NoRedirect = review_transport.NoRedirect
+ResponseReadError = review_transport.ResponseReadError
+ResponseDeadlineError = review_transport.ResponseDeadlineError
+_request_with_deadline = review_transport._request_with_deadline
+http_get_models = review_transport.http_get_models
+has_failed_response = review_transport.has_failed_response
+extract_text = review_transport.extract_text
+redact_response_body = review_transport.redact_response_body
+upstream_diagnostic = review_transport.upstream_diagnostic
+log = review_transport.log
 
 
 def optional_responses_route(args, model):
-    try:
-        return responses_route(args, model)
-    except ProviderNotConfigured:
-        # 只认端点/provider 配置；单给模型名不构成在线通道，dry-run 仍可离线组装绑定。
-        configured = any((getattr(args, "provider_config", None), getattr(args, "responses_url", None),
-                          getattr(args, "port", None), os.environ.get("RESEARCH_SESSION_PROVIDER_CONFIG"),
-                          os.environ.get("RESEARCH_SESSION_RESPONSES_URL")))
-        if configured:
-            raise
-        return None
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-class ResponseReadError(OSError):
-    """Keep already received response bytes available to the redacting caller."""
-
-    def __init__(self, error_type, partial_response, received_bytes):
-        super().__init__("review response interrupted: %s; upstream status unknown" % error_type)
-        self.error_type = error_type
-        self.partial_response = partial_response
-        self.received_bytes = received_bytes
-
-
-class ResponseDeadlineError(ResponseReadError, TimeoutError):
-    pass
-
-
-_DNS_SLOTS = threading.BoundedSemaphore(8)
-
-
-def _request_with_deadline(req, timeout, stream, no_redirect=False):
-    """One local request with a wall-clock limit; timeout never authorizes a resend."""
-    if timeout <= 0:
-        raise ValueError("timeout must be positive")
-    deadline = time.monotonic() + timeout
-    timers = []
-    sockets = []
-    chunks = []
-
-    def arm_deadline(sock):
-        sockets.append(sock)
-        remaining = max(0, deadline - time.monotonic())
-        def interrupt():
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-        timer = threading.Timer(remaining, interrupt)
-        timer.daemon = True
-        timers.append(timer)
-        timer.start()
-
-    def remaining_time():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("review request deadline exceeded; upstream status unknown")
-        return remaining
-
-    def limit_read_timeout():
-        remaining = remaining_time()
-        for sock in sockets:
-            if sock.fileno() >= 0:
-                sock.settimeout(remaining)
-
-    def connect_before_deadline(address, timeout=None, source_address=None):
-        result = queue.Queue(maxsize=1)
-        if not _DNS_SLOTS.acquire(timeout=remaining_time()):
-            raise TimeoutError("review DNS resolution exceeded deadline")
-
-        def resolve():
-            try:
-                result.put((socket.getaddrinfo(*address, type=socket.SOCK_STREAM), None))
-            except Exception as exc:
-                result.put((None, exc))
-            finally:
-                _DNS_SLOTS.release()
-
-        try:
-            threading.Thread(target=resolve, daemon=True).start()
-        except RuntimeError:
-            _DNS_SLOTS.release()
-            raise
-        try:
-            addresses, error = result.get(timeout=remaining_time())
-        except queue.Empty as exc:
-            raise TimeoutError("review DNS resolution exceeded deadline") from exc
-        if error is not None:
-            raise error
-        last_error = OSError("review host resolved to no TCP addresses")
-        for family, kind, protocol, _, target in addresses:
-            sock = socket.socket(family, kind, protocol)
-            try:
-                sock.settimeout(remaining_time())
-                if source_address:
-                    sock.bind(source_address)
-                sock.connect(target)
-                sock.settimeout(remaining_time())
-                return sock
-            except OSError as exc:
-                sock.close()
-                last_error = exc
-        raise last_error
-
-    class DeadlineConnection(http.client.HTTPConnection):
-        def connect(self):
-            self._create_connection = connect_before_deadline
-            super().connect()
-            arm_deadline(self.sock)
-
-    class DeadlineHTTPSConnection(http.client.HTTPSConnection):
-        def connect(self):
-            self._create_connection = connect_before_deadline
-            super().connect()
-            self.sock.settimeout(remaining_time())
-            arm_deadline(self.sock)
-
-    class DeadlineHandler(urllib.request.HTTPHandler):
-        def http_open(self, request):
-            return self.do_open(DeadlineConnection, request)
-
-    class DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
-        def https_open(self, request):
-            return self.do_open(DeadlineHTTPSConnection, request, context=self._context)
-
-    handlers = [urllib.request.ProxyHandler({}), DeadlineHandler(), DeadlineHTTPSHandler()]
-    if no_redirect:
-        handlers.append(NoRedirect())
-    opener = urllib.request.build_opener(*handlers)
-    try:
-        try:
-            resp = opener.open(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            resp = exc
-        with resp:
-            status = resp.status if hasattr(resp, "status") else resp.code
-            content_type = (resp.headers.get("Content-Type", "") if hasattr(resp, "headers") else "")
-            sse = stream and "text/event-stream" in content_type.lower()
-
-            def read_body(*, single=False):
-                reader = resp.read1 if single else resp.read
-                try:
-                    return reader(65536) if single else reader()
-                except http.client.IncompleteRead as exc:
-                    # HTTPError delegates read1; classify its native owner, not the wrapper.
-                    owner = getattr(inspect.unwrap(reader), "__self__", None)
-                    framing = single and isinstance(owner, http.client.HTTPResponse) and owner.chunked
-                    if not framing and isinstance(exc.partial, bytes):
-                        chunks.append(exc.partial)
-                    raise
-
-            if not hasattr(resp, "read1"):
-                limit_read_timeout()
-                return status, read_body().decode("utf-8", "replace")
-            pending = b""
-            while True:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("review request deadline exceeded; upstream status unknown")
-                limit_read_timeout()
-                chunk = read_body(single=True)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if sse:
-                    pending = (pending + chunk).replace(b"\r\n", b"\n")
-                    while b"\n\n" in pending:
-                        frame, pending = pending.split(b"\n\n", 1)
-                        event_type = None
-                        for line in frame.split(b"\n"):
-                            if line.startswith(b"event:"):
-                                event_type = line[6:].strip().decode("utf-8", "replace")
-                            elif line.startswith(b"data:"):
-                                try:
-                                    event = json.loads(line[5:].strip())
-                                except (ValueError, TypeError):
-                                    continue
-                                if isinstance(event, dict) and event.get("type"):
-                                    event_type = event["type"]
-                        if event_type in {"response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"}:
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError("review request deadline exceeded; upstream status unknown")
-                            log("received terminal event: %s" % event_type)
-                            return status, b"".join(chunks).decode("utf-8", "replace")
-            if time.monotonic() >= deadline:
-                raise TimeoutError("review request deadline exceeded; upstream status unknown")
-            return status, b"".join(chunks).decode("utf-8", "replace")
-    except Exception as exc:
-        expired = time.monotonic() >= deadline or isinstance(exc, TimeoutError)
-        error_class = ResponseDeadlineError if expired else ResponseReadError
-        error_type = "TimeoutError" if expired else type(exc).__name__
-        received = b"".join(chunks)
-        raise error_class(error_type, received.decode("utf-8", "replace"), len(received)) from exc
-    finally:
-        for timer in timers:
-            timer.cancel()
+    return review_transport.optional_responses_route(args, model, resolve_route=responses_route)
 
 
 def responses_post(route, token, timeout, prompt, max_output_tokens, stream, reasoning_effort=None):
-    payload = {"model": route["wire_model"], "input": prompt, "stream": bool(stream),
-               "max_output_tokens": max_output_tokens}
-    if reasoning_effort is not None:
-        payload["reasoning"] = {"effort": reasoning_effort}
-    req = urllib.request.Request(route["url"], data=json.dumps(payload).encode("utf-8"), method="POST")
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    req.add_header("Content-Type", "application/json")
-    req.add_header("Accept", "text/event-stream" if stream else "application/json")
-    req.add_header("User-Agent", DISPATCH_USER_AGENT)
-    try:
-        status, raw = _request_with_deadline(req, timeout, stream, no_redirect=True)
-    except ResponseReadError as exc:
-        if token:
-            exc.partial_response = exc.partial_response.replace(token, "[redacted]")
-        raise
-    return status, raw.replace(token, "[redacted]") if token else raw
-
-
-def http_get_models(url, timeout, token=None):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    req = urllib.request.Request(url, method="GET")
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    req.add_header("User-Agent", DISPATCH_USER_AGENT)
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", "replace")
-        return resp.status, raw.replace(token, "[redacted]") if token else raw
+    return review_transport.responses_post(route, token, timeout, prompt, max_output_tokens, stream,
+                                           reasoning_effort, request=_request_with_deadline)
 
 
 def retrieve_interrupted_response(route, token, timeout, raw):
-    """Try the original response once, without resending any review material."""
-    diagnostic = upstream_diagnostic(raw)
-    response_id = diagnostic.get("response_id")
-    if not isinstance(response_id, str) or not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,200}", response_id):
-        return None, "response_id_unavailable"
-    if not has_failed_response(raw) and diagnostic.get("response_status") == "completed" and extract_text(raw):
-        return raw, "complete_response_already_received"
-    if diagnostic.get("response_status") in {"failed", "incomplete", "cancelled"}:
-        return None, "terminal_failure_observed"
-    req = urllib.request.Request(route["url"].rstrip("/") + "/" + response_id, method="GET",
-                                 headers={"Accept": "application/json", "User-Agent": DISPATCH_USER_AGENT})
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    try:
-        status, recovered = _request_with_deadline(req, min(timeout, 10), False, no_redirect=True)
-        payload = json.loads(recovered)
-        if (status == 200 and isinstance(payload, dict) and payload.get("id") == response_id
-                and payload.get("status") == "completed" and not has_failed_response(recovered)
-                and extract_text(recovered)):
-            return recovered.replace(token, "[redacted]") if token else recovered, "retrieved"
-    except (OSError, ValueError, ResponseReadError, http.client.HTTPException):
-        pass
-    return None, "lookup_unresolved"
+    return review_transport.retrieve_interrupted_response(route, token, timeout, raw,
+                                                          request=_request_with_deadline)
 
 
 def http_post_responses(port, timeout, model, prompt, max_output_tokens, stream=True, reasoning_effort=None):
@@ -597,136 +291,6 @@ GUARD_INSTANCE = None
 
 
 post_with_retry = http_post_responses
-
-
-def _successful_response_payload(response):
-    if (not isinstance(response, dict) or response.get("error")
-            or response.get("type") in {"error", "response.failed", "response.incomplete", "response.cancelled"}):
-        return False
-    if "choices" in response:
-        choices = response["choices"]
-        return (response.get("status") in (None, "completed")
-                and isinstance(choices, list) and len(choices) == 1
-                and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "stop")
-    return response.get("status") == "completed"
-
-
-def has_failed_response(raw):
-    """拒绝失败、未完成或缺终态的 SSE，即便已经收到完整裁决文字。"""
-    failed_types = {"error", "response.failed", "response.incomplete", "response.cancelled"}
-    saw_sse, completed, event_name = False, False, None
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            event_name = None
-        elif line.startswith("event:"):
-            event_name = line[6:].strip()
-            if event_name in failed_types:
-                return True
-        elif line.startswith("data:"):
-            saw_sse = True
-            try:
-                event = json.loads(line[5:].strip())
-            except (ValueError, TypeError):
-                continue
-            if isinstance(event, dict):
-                payload_type = event.get("type")
-                if event_name and payload_type and event_name != payload_type:
-                    return True
-                kind = payload_type or event_name
-                if kind in failed_types:
-                    return True
-                if kind == "response.completed":
-                    response = event.get("response")
-                    if (not _successful_response_payload(response)
-                            or response.get("status") != "completed"):
-                        return True
-                    completed = True
-    try:
-        response = json.loads(raw)
-    except (ValueError, TypeError):
-        return saw_sse and not completed
-    return not _successful_response_payload(response)
-
-
-def _text_from_sse(raw):
-    """只提取最终正文或正文增量，不取 reasoning / 工具参数。"""
-    chunks = []
-    final_text = ""
-    event_name = None
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            event_name = None
-            continue
-        if line.startswith("event:"):
-            event_name = line[6:].strip()
-            continue
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if not payload or payload == "[DONE]":
-            continue
-        try:
-            evt = json.loads(payload)
-        except Exception:
-            continue
-        if not isinstance(evt, dict):
-            continue
-        kind = evt.get("type") or event_name
-        if kind == "response.completed" and isinstance(evt.get("response"), dict):
-            final_text = _text_from_json_payload(evt["response"])
-        if "output_text" not in str(kind or ""):
-            continue
-        delta = evt.get("delta")
-        if isinstance(delta, str):
-            chunks.append(delta)
-    return final_text or "".join(chunks).strip()
-
-
-def _text_from_json_payload(payload):
-    out = payload.get("output")
-    if isinstance(out, list):
-        chunks = []
-        for item in out:
-            if not isinstance(item, dict):
-                continue
-            for part in item.get("content") or []:
-                if (
-                    isinstance(part, dict)
-                    and part.get("type") in ("output_text", "text")
-                    and isinstance(part.get("text"), str)
-                ):
-                    chunks.append(part["text"])
-        if chunks:
-            return "\n".join(chunks).strip()
-
-    if isinstance(payload.get("output_text"), str) and payload["output_text"].strip():
-        return payload["output_text"].strip()
-
-    choices = payload.get("choices")
-    if isinstance(choices, list) and choices:
-        msg = (choices[0] or {}).get("message") or {}
-        if isinstance(msg.get("content"), str) and msg["content"].strip():
-            return msg["content"].strip()
-    return ""
-
-
-def extract_text(raw):
-    """兼容 Responses / chat-completions / SSE 三种返回形状。
-
-    注意顺序：SSE 流以 `event: response.created` 开头（**不是** `data:`），
-    所以先试 JSON，失败再按 SSE 解析——不能只看开头是不是 `data:`。
-    """
-    try:
-        payload = json.loads(raw.lstrip())
-    except Exception:
-        payload = None
-    if isinstance(payload, dict):
-        return _text_from_json_payload(payload)
-    if "data:" in raw:
-        return _text_from_sse(raw)
-    return ""
 
 
 def parse_verdict(text):
@@ -1153,87 +717,6 @@ def review_result(receipt, path, reused=False):
             "error": receipt.get("error")}, (0 if passed else 2 if decision == "未完成" else 3)
 
 
-def redact_response_body(raw, credential=None):
-    """Keep the full response envelope, removing credentials from decoded strings."""
-    token_patterns = r"(?i:\bBearer[ \t]+[A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]+)"
-    secrets = re.compile(re.escape(credential) + "|" + token_patterns if credential else token_patterns)
-    replacement = "[REDACTED]"
-
-    def text(value):
-        return secrets.sub(replacement, value)
-
-    def clean(value):
-        if isinstance(value, str):
-            return text(value)
-        if isinstance(value, list):
-            return [clean(item) for item in value]
-        if isinstance(value, dict):
-            return {text(key): clean(item) for key, item in value.items()}
-        return value
-
-    def payload(value):
-        try:
-            original = json.loads(value)
-        except (ValueError, TypeError):
-            return text(value)
-        redacted = clean(original)
-        return value if redacted == original else json.dumps(redacted, ensure_ascii=True)
-
-    def redact_deltas(values):
-        # Match across event boundaries and keep each unaffected character in its original event.
-        joined = "".join(values)
-        matches = iter(secrets.finditer(joined))
-        match = next(matches, None)
-        offset = 0
-        for value in values:
-            end = offset + len(value)
-            pieces = []
-            start = offset
-            while match is not None and match.start() < end:
-                if match.start() >= offset:
-                    pieces.extend((joined[start:match.start()], replacement))
-                start = match.end()
-                if start > end:
-                    break
-                match = next(matches, None)
-            pieces.append(joined[start:end])
-            yield "".join(pieces)
-            offset = end
-
-    if any(line.startswith("data:") for line in raw.splitlines()):
-        lines = raw.splitlines(keepends=True)
-        deltas = []
-        event_name = None
-        for index, line in enumerate(lines):
-            if not line.strip():
-                event_name = None
-            elif line.startswith("event:"):
-                event_name = line[6:].strip()
-            if not line.startswith("data:"):
-                lines[index] = text(line)
-                continue
-            data = line[5:].rstrip("\r\n")
-            try:
-                frame = json.loads(data)
-            except ValueError:
-                frame = None
-            if (isinstance(frame, dict) and "output_text" in str(frame.get("type") or event_name or "")
-                    and isinstance(frame.get("delta"), str)):
-                deltas.append((index, data, frame))
-                continue
-            redacted = clean(frame) if frame is not None else text(data)
-            if frame is not None:
-                redacted = data if redacted == frame else json.dumps(redacted, ensure_ascii=True)
-            lines[index] = "data:" + redacted + line[5 + len(data):]
-        values = [frame["delta"] for _, _, frame in deltas]
-        for (index, data, frame), value in zip(deltas, redact_deltas(values)):
-            redacted = {text(key): value if key == "delta" else clean(item) for key, item in frame.items()}
-            if redacted != frame:
-                lines[index] = "data:" + json.dumps(redacted, ensure_ascii=True) + lines[index][5 + len(data):]
-        return "".join(lines)
-    return payload(raw)
-
-
 def save_terminal_response(pack, binding, raw, saved, receipt):
     """Persist receipt of a full response before checking mutable current inputs."""
     intent_id, guard_id = receipt["intent_id"], receipt["guard_id"]
@@ -1296,49 +779,6 @@ def save_failed_attempt(pack, binding, details, cap):
     finally:
         os.unlink(pending)
     return path
-
-
-def upstream_diagnostic(raw):
-    """只提取错误字段，不回显请求正文、凭据或整个响应。"""
-    payloads = []
-    try:
-        payloads.append(json.loads(raw))
-    except (ValueError, TypeError):
-        for line in raw.splitlines():
-            if line.strip().startswith("data:"):
-                try:
-                    payloads.append(json.loads(line.strip()[5:].strip()))
-                except (ValueError, TypeError):
-                    pass
-    result = {}
-    for payload in payloads:
-        if not isinstance(payload, dict):
-            continue
-        response = payload.get("response") or payload
-        if not isinstance(response, dict):
-            continue
-        if response.get("id"):
-            result["response_id"] = response["id"]
-        if response.get("status"):
-            result["response_status"] = response["status"]
-        details = response.get("incomplete_details")
-        if isinstance(details, dict) and details.get("reason"):
-            result["reason"] = details["reason"]
-        error = response.get("error") or payload.get("error")
-        if not error and payload.get("type") == "error":
-            error = payload
-        if isinstance(error, dict):
-            for key in ("code", "type", "message"):
-                if error.get(key):
-                    value = str(error[key])[:1000]
-                    value = re.sub(r"(?i)Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+", "[REDACTED]", value)
-                    result[key] = value
-        elif isinstance(error, str):
-            result["message"] = re.sub(r"(?i)Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+", "[REDACTED]", error[:1000])
-    if ("data:" in raw and has_failed_response(raw)
-            and not result.get("reason") and not result.get("message")):
-        result["reason"] = "stream_failed_or_ended_without_completion"
-    return result
 
 
 def finish_review(args, scope, binding, pack_bytes, checklist_count):
@@ -1531,7 +971,7 @@ def parse_command():
     ap.add_argument("--ledger-note", help="解除发送意图的依据")
     ap.add_argument("--ledger-receipt", help="人工核对历史已发送意图对应的回执")
     ap.add_argument("--review-recovery", metavar="ENTRY_ID", help="统一复核恢复入口，默认仅诊断")
-    ap.add_argument("--recovery-type", choices=tuple(_RECOVERY_COMMANDS))
+    ap.add_argument("--recovery-type", choices=tuple(review_maintenance._RECOVERY_COMMANDS))
     ap.add_argument("--recovery-action", choices=("diagnose", "template", "apply", "revoke"))
     ap.add_argument("--recovery-template", metavar="LOCK_ENTRY_ID", help="输出孤锁恢复核查草稿；不改状态")
     ap.add_argument("--replace-unknown", metavar="OLD_INTENT_ENTRY", help="使用原任务授权和新包路径补做一次已核查的未知发送")
@@ -1554,141 +994,6 @@ def parse_command():
     return ap.parse_args()
 
 
-_RECOVERY_EVIDENCE_FLAGS = ("--recovery-evidence", "--recovery-sha256", "--confirm-recovery-review")
-
-# 动作登记项包含旧旗标（可为 None）、输出 stage 和处理函数。保留 stage 字面量供契约检查。
-# 新操作在此登记，诊断对应关系只改 _recovery_options，不在 _dispatch_main 按族加分支。
-_RECOVERY_COMMANDS = {
-    "send-lock": (_RECOVERY_EVIDENCE_FLAGS, {
-        "template": ("--recovery-template", {"stage": "recovery_template"},
-                     review_ledger.send_lock_recovery_template),
-        "apply": ("--recover-send-lock", {"stage": "send_lock_recovery"}, review_ledger.recover_send_lock),
-        "revoke": ("--revoke-send-recovery", {"stage": "recovery_revocation"}, review_ledger.revoke_send_recovery),
-    }),
-    "fixture": (("--fixture-attestation", "--fixture-sha256", "--confirm-independent-review"), {
-        "template": ("--fixture-template", {"stage": "fixture_template"}, review_ledger.fixture_attestation_template),
-        "apply": ("--resolve-fixture", {"stage": "fixture_resolution"}, review_ledger.resolve_reviewed_fixture),
-        "revoke": ("--revoke-fixture", {"stage": "fixture_revocation"}, review_ledger.revoke_false_receipt_resolution),
-    }),
-    "deadlock": (("--deadlock-attestation", "--deadlock-sha256", "--confirm-independent-review"), {
-        "template": ("--deadlock-template", {"stage": "deadlock_template"}, review_ledger.deadlock_attestation_template),
-        "apply": ("--resolve-deadlock", {"stage": "deadlock_resolution"}, review_ledger.resolve_deadlock),
-        "revoke": ("--revoke-deadlock", {"stage": "deadlock_revocation"}, review_ledger.revoke_deadlock_resolution),
-    }),
-    "intent": ((), {
-        "apply": ("--resolve-ledger", {"stage": "ledger_resolution"}, review_ledger.resolve_intent),
-    }),
-}
-
-
-def _recovery_options(target):
-    options = {
-        "send_intent": {"intent": "核对原请求和已登记回执，缺少终态证据时保留未知"},
-        "lock": {"send-lock": "核对锁实例、原进程、完整发送历史和独立核查记录",
-                 "deadlock": "仅用于来源不明的历史残留，先独立核实并留存原件"},
-        "receipt": {"fixture": "核对非权威夹具的原件、生成来源和独立审核记录",
-                    "deadlock": "核查原回执的位置、来源及其与台账的绑定"},
-        "unreadable": {"deadlock": "核对不可解析的条目及其独立审核证据"},
-        "coverage": {"deadlock": "先恢复扫描可读性。历史残留须独立审核并绑定扫描根"},
-    }
-    return options.get(target["kind"], {})
-
-
-def _run_recovery(args, family, action, entry_id, evidence_flags, evidence_values):
-    home = args.ledger_dir
-    _, actions = _RECOVERY_COMMANDS[family]
-    _, stage, handle = actions[action]
-    if family == "intent":
-        if not args.ledger_note or not args.ledger_note.strip():
-            emit({"ok": False, "stage": "args", "error": "--resolve-ledger 须同时给 --ledger-note 说明核查依据"}, 2)
-        try:
-            result = handle(home, entry_id, args.ledger_note.strip(), receipt_path=args.ledger_receipt)
-            emit({"ok": True, **stage, "local_only": True, **result}, 0)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, **stage, "error": str(exc)}, 2)
-
-    base = {"ok": True, "local_only": True, "gate_passed": False}
-    try:
-        if action == "template":
-            emit({**base, **stage, "template": handle(home, entry_id)}, 0)
-        if action == "revoke":
-            result = handle(home, entry_id, args.ledger_note)
-            fields = result if family == "send-lock" else {"resolution": result}
-            emit({**base, **stage, **fields}, 0)
-        evidence, digest, confirmed = evidence_values
-        if not evidence or not digest:
-            raise ValueError(f"须提供 {evidence_flags[0]} 和 {evidence_flags[1]}")
-        if not args.dry_run and not confirmed:
-            raise ValueError(f"应用前须核对独立核查原件并给出 {evidence_flags[2]}")
-        result = handle(home, entry_id, evidence, digest, dry_run=args.dry_run)
-        fields = result if family == "send-lock" else {"resolution": result, "applied": not args.dry_run}
-        emit({**base, **stage, **fields}, 0)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        # 旧命令的错误输出沿用该族的 apply stage。
-        _, error_stage, _ = actions.get("apply", actions[action])
-        emit({**base, **error_stage, "ok": False, "error": str(exc)}, 2)
-
-
-def _dispatch_recovery(args):
-    used = {arg.partition("=")[0] for arg in sys.argv[1:] if arg.startswith("--")}
-    parsed = {"--" + name.replace("_", "-"): value for name, value in vars(args).items()}
-    # Detect parsed aliases too: argparse abbreviations must not fall through to sending.
-    unified = any(value is not None for value in (args.review_recovery, args.recovery_type, args.recovery_action))
-    legacy = next(((family, action, flag, evidence_flags)
-                   for family, (evidence_flags, actions) in _RECOVERY_COMMANDS.items()
-                   for action, (flag, _, _) in actions.items() if flag and parsed[flag] is not None), None)
-    allowed = {"--ledger-dir"}
-    evidence_flags = ()
-    if unified:
-        action = args.recovery_action or "diagnose"
-        family, entry_id = args.recovery_type, args.review_recovery
-        allowed.update(("--review-recovery", "--recovery-action"))
-        if action != "diagnose":
-            allowed.add("--recovery-type")
-        evidence_flags = _RECOVERY_EVIDENCE_FLAGS
-    elif legacy:
-        family, action, flag, evidence_flags = legacy
-        entry_id = parsed[flag]
-        allowed.add(flag)
-    else:
-        auxiliary = {flag for flags, _ in _RECOVERY_COMMANDS.values() for flag in flags}
-        if any(parsed[flag] not in (None, False) for flag in auxiliary | {"--ledger-note", "--ledger-receipt"}):
-            emit({"ok": False, "stage": "args", "error": "复核恢复参数须配合对应的恢复命令"}, 2)
-        return
-
-    _, actions = _RECOVERY_COMMANDS.get(family, ((), {}))
-    if action == "apply":
-        if family == "intent":
-            allowed.update(("--ledger-note", "--ledger-receipt"))
-        else:
-            allowed.update((*evidence_flags, "--dry-run"))
-    elif action == "revoke":
-        allowed.add("--ledger-note")
-    valid_action = family is None if action == "diagnose" else action in actions
-    extra = " ".join(sorted(used - allowed))
-    if not entry_id:
-        emit({"ok": False, "stage": "args", "error": "复核恢复须给出台账记录编号"}, 2)
-    if extra:
-        emit({"ok": False, "stage": "args", "error": "复核恢复不接受这些参数：" + extra}, 2)
-    if not valid_action:
-        emit({"ok": False, "stage": "args", "error": "该恢复动作不适用于所选类型"}, 2)
-
-    # 旧命令沿用各处理函数的目标校验；孤锁撤销接收的是 recovery_id。
-    if unified and (family, action) != ("send-lock", "revoke"):
-        try:
-            target = review_ledger.recovery_target(args.ledger_dir, entry_id)
-            options = _recovery_options(target)
-            if action == "diagnose":
-                emit({"ok": True, "stage": "recovery_diagnosis", "local_only": True,
-                      "target": target, "recovery_options": options}, 0)
-            if family not in options:
-                raise ValueError("所选恢复类型不适用于该台账记录")
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "recovery_diagnosis", "local_only": True, "error": str(exc)}, 2)
-    _run_recovery(args, family, action, entry_id, evidence_flags,
-                  tuple(parsed[flag] for flag in evidence_flags))
-
-
 def _dispatch_main():
     global REQUEST_STARTED, RECEIPT_PUBLISHED, GUARDED_ID, GUARD_INSTANCE
     REQUEST_STARTED = RECEIPT_PUBLISHED = False
@@ -1699,7 +1004,7 @@ def _dispatch_main():
     if args.new_cycle is not None:
         emit({"ok": False, "stage": "migration", "local_only": True,
               "error": "--new-cycle 已移除；使用 --previous、原 review_id 和经本地核验的整改证据继续"}, 2)
-    _dispatch_recovery(args)
+    review_maintenance.dispatch_recovery(args, sys.argv[1:], emit)
     if args.probe and (args.dry_run or args.finish_review):
         emit({"ok": False, "stage": "args", "error": "provider probe cannot be combined with a local operation"}, 2)
     if args.register_task_stop:
@@ -1767,19 +1072,14 @@ def _dispatch_main():
                                       and args.retry_truncated_tokens <= args.max_output_tokens):
         emit({"ok": False, "stage": "args", "error": "输出cap须为正，截断重试cap须大于首次cap"}, 2)
 
-    if args.ledger_backfill:
-        try:
-            summary = review_ledger.backfill(args.ledger_backfill, args.ledger_dir, read_only=args.dry_run)
-            emit({"ok": True, "stage": "ledger_backfill", "local_only": True, **summary}, 0)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "ledger_backfill", "error": str(exc)}, 2)
+    review_maintenance.dispatch_backfill(args, emit)
 
     if args.lint_pack:
         try:
             if not args.pack:
                 raise ValueError("--lint-pack须提供--pack和--inputs")
             with open(args.pack, "rb") as fh:
-                lint = review_evidence.lint_pack(fh.read(), load_inputs(args.inputs))
+                lint = review_evidence.lint_pack(fh.read(), load_inputs(args.inputs), pack_path=args.pack)
             emit({"ok": False, "stage": "pack_lint", "local_only": True, "pack_lint": lint}, 0)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             emit({"ok": False, "stage": "pack_lint", "local_only": True, "error": str(exc)}, 2)
@@ -1982,7 +1282,7 @@ def _run_review(args):
                 raise ValueError("获取发送保护后 review_id 发生变化")
             if not same_review_binding(current, cached["binding"], action="reuse_receipt"):
                 raise ValueError("审查对象/依赖/规则已变化；须出增量包，不得复用旧裁决")
-            review_evidence.lint_pack(original[:cached["pack"]["before_bytes"]], current)
+            review_evidence.lint_pack(original[:cached["pack"]["before_bytes"]], current, pack_path=args.pack)
             binding = current
             reuse_receipt(cached, receipt_path)
         binding = make_binding(args, model, body_sha)
@@ -2050,7 +1350,7 @@ def _run_review(args):
                                           previous_rules_sha256=previous["binding"]["rules_sha256"],
                                           current_rules_sha256=binding["rules_sha256"])
             if can_reuse(previous):
-                review_evidence.lint_pack(original, binding)
+                review_evidence.lint_pack(original, binding, pack_path=args.pack)
                 reuse_receipt(previous, args.previous)
             consumed_recovery = previous.get("recovered_previous") or {}
             if consumed_recovery:
@@ -2070,7 +1370,7 @@ def _run_review(args):
             if related:
                 for path, record in related:
                     if can_reuse(record):
-                        review_evidence.lint_pack(original, binding)
+                        review_evidence.lint_pack(original, binding, pack_path=args.pack)
                         reuse_receipt(record, path)
                 raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
         if args.task_approval and args.dry_run:
@@ -2091,7 +1391,10 @@ def _run_review(args):
         emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
 
     try:
-        pack_lint = review_evidence.lint_pack(original, binding)
+        expanded_materials = []
+        pack_lint = review_evidence.lint_pack(original, binding, pack_path=args.pack, expanded=expanded_materials)
+        if expanded_materials:
+            pack_text += "\n\n## Verified source material from prior packs\n\n" + "\n".join(expanded_materials)
         if binding.get("disputes") and not baseline:
             raise ValueError("disputes只用于带有效--previous的整改复核")
         active = set(review_contract(len(items), baseline)["active_blocker_ids"])
@@ -2176,7 +1479,7 @@ def _run_review(args):
             with open(args.pack, "rb") as fh:
                 if fh.read() != original:
                     raise ValueError("发送前复核包发生变化")
-            review_evidence.lint_pack(original, binding)
+            review_evidence.lint_pack(original, binding, pack_path=args.pack)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             emit({"ok": False, "stage": "verify_binding", "error": str(exc),
                   "attempt_receipts": attempt_paths}, 2)
@@ -2361,7 +1664,7 @@ def _run_review(args):
     try:
         if open_bytes(args.pack) != original:
             raise ValueError("送审期间复核包发生并行变化")
-        review_evidence.lint_pack(original, binding)
+        review_evidence.lint_pack(original, binding, pack_path=args.pack)
         if make_binding(args, model, body_sha, for_send=False, sent_at=sent_at) != binding:
             raise ValueError("送审期间输入/规则发生变化")
     except (ValueError, OSError, KeyError, TypeError) as exc:

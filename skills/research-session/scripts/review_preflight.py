@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             args.version_review = True
             original = Path(args.pack).read_bytes()
             binding = dispatch.make_binding(args, model, hashlib.sha256(original).hexdigest(), for_send=False)
-            dispatch.review_evidence.lint_pack(original, binding)
+            dispatch.review_evidence.lint_pack(original, binding, pack_path=args.pack)
             result["binding"] = binding
             result["version_candidate"] = {"state": "valid", **binding["version"]}
         elif args.receipt:

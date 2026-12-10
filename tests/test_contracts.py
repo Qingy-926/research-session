@@ -99,7 +99,9 @@ def test_run_manifest_build_validates_and_round_trips(manifest_module, tmp_path)
 
 def test_recovery_enums_match_the_scripts_real_output():
     recovery = contract("recovery.v1.json")
-    dispatch_text = (SCRIPTS / "audit_dispatch.py").read_text(encoding="utf-8")
+    dispatch_text = "\n".join((SCRIPTS / filename).read_text(encoding="utf-8") for filename in (
+        "audit_dispatch.py", "review_maintenance.py", "review_transport.py",
+    ))
     # Receipt context stages describe the review, not CLI/error stages.
     context_stages = set(contract("review-context.v1.json")["review_stages"])
     stages = set(re.findall(r'"stage":\s*"([a-z_]+)"', dispatch_text)) - context_stages
