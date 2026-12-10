@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research-session/task-approval/v2",
+  "title": "Research Session task approval v2",
+  "description": "An explicit user authorization for a review scope, kept until revoked or superseded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "task_id", "approver", "scope", "revoked"],
+  "properties": {
+    "schema": {
+      "const": "research-session/task-approval/v2"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approver": {
+      "$ref": "#/$defs/file"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "review_ids", "points", "materials"],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "review_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [1, 2, 3]
+          }
+        },
+        "materials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "recipient": {
+          "$ref": "#/$defs/recipient"
+        }
+      }
+    },
+    "revoked": {
+      "const": false
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "replacement_of": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/replacement"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "recipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "provider", "api_key_env"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https?://"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "api_key_env": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "replacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intent_id", "review_id", "point"],
+      "properties": {
+        "intent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "review_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "point": {
+          "enum": [1, 2, 3]
+        }
+      }
+    }
+  }
+}

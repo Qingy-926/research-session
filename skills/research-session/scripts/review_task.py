@@ -97,6 +97,9 @@ def request_count(entries, scope, start, *, separate_intents=()):
 def approval_record(path, files, expected=None):
     raw = review_evidence.bound_file(path, files, expected)
     data = json.loads(raw)
+    if isinstance(data, dict) and data.get("schema") == V2_SCHEMA:
+        normalized, digest = approval_record_v2(path, files, expected)
+        return normalized, digest, None, None
     if (not isinstance(data, dict) or data.get("schema") != "research-session/review-task/v1"
             or data.get("mode") not in ("autonomous", "unattended")
             or not isinstance(data.get("task_id"), str) or not data["task_id"].strip()
@@ -144,6 +147,190 @@ def approval_record(path, files, expected=None):
             or data["mode"] != "autonomous"):
         raise ValueError("version_continuation requires a new autonomous task without legacy request limits")
     return data, review_evidence.sha(raw), effective, deadline
+
+
+V2_SCHEMA = "research-session/task-approval/v2"
+REVOCATION_SCHEMA = "research-session/authorization-revocation/v1"
+EVENTS_DIR = "authorization-events"
+V2_KEYS = {"schema", "task_id", "approver", "scope", "revoked", "supersedes", "replacement_of"}
+V2_SCOPE_KEYS = {"project_id", "review_ids", "points", "materials", "recipient"}
+
+
+class InactiveAuthorization(ValueError):
+    def __init__(self, state):
+        self.state = state
+        super().__init__("task authorization is " + state)
+
+
+def approval_version(data):
+    if not isinstance(data, dict):
+        raise ValueError("task approval must be a JSON object")
+    if data.get("schema") == V2_SCHEMA:
+        return 2
+    if data.get("schema") == "research-session/review-task/v1":
+        return 1
+    raise ValueError("unknown task approval schema")
+
+
+def _file_index(files):
+    if isinstance(files, dict):
+        return files
+    return {identity(row["path"]): row for row in files}
+
+
+def _bound_record(value, index, label, *, allow_empty=False, historical=False):
+    if (not isinstance(value, dict) or set(value) != {"path", "sha256"}
+            or not isinstance(value["path"], str) or not value["path"]
+            or not isinstance(value["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", value["sha256"])):
+        raise ValueError(label + " must bind a path and lowercase SHA256")
+    if (not historical and not review_evidence.bound_file(value["path"], index, value["sha256"]).strip()
+            and not allow_empty):
+        raise ValueError(label + " is empty")
+    return value
+
+
+def approval_record_v2(path, files, expected=None, *, historical=False):
+    index = _file_index(files)
+    raw = review_evidence.bound_file(path, index, expected)
+    data = _validate_v2_data(json.loads(raw), path, index, historical=historical)
+    return data, review_evidence.sha(raw)
+
+
+def _validate_v2_data(data, path, index, *, historical=False):
+    if (not isinstance(data, dict) or set(data) - V2_KEYS
+            or not {"schema", "task_id", "approver", "scope", "revoked"} <= set(data)
+            or data.get("schema") != V2_SCHEMA):
+        raise ValueError("task approval v2 has unsupported or missing fields")
+    if not isinstance(data["task_id"], str) or not data["task_id"].strip():
+        raise ValueError("task approval v2 needs a task_id")
+    _bound_record(data["approver"], index, "approver")
+    if identity(data["approver"]["path"]) == identity(path):
+        raise ValueError("approver must be a separate user decision record")
+    scope = data["scope"]
+    if (not isinstance(scope, dict) or set(scope) - V2_SCOPE_KEYS
+            or not {"project_id", "review_ids", "points", "materials"} <= set(scope)):
+        raise ValueError("task approval v2 scope is invalid")
+    if not isinstance(scope["project_id"], str) or not scope["project_id"].strip():
+        raise ValueError("task approval v2 needs a project_id")
+    if (not isinstance(scope["review_ids"], list) or not scope["review_ids"]
+            or any(not isinstance(item, str) or not item for item in scope["review_ids"])):
+        raise ValueError("task approval v2 needs review_ids")
+    if (not isinstance(scope["points"], list) or not scope["points"]
+            or any(type(item) is not int or item not in (1, 2, 3) for item in scope["points"])):
+        raise ValueError("task approval v2 points are invalid")
+    if not isinstance(scope["materials"], list) or not scope["materials"]:
+        raise ValueError("task approval v2 needs materials")
+    for row in scope["materials"]:
+        _bound_record(row, index, "material", allow_empty=True, historical=historical)
+    if "recipient" in scope:
+        route = scope["recipient"]
+        if (not isinstance(route, dict) or set(route) != set(RECIPIENT_FIELDS)
+                or not isinstance(route["url"], str) or not route["url"].startswith(("http://", "https://"))
+                or not isinstance(route["provider"], str) or not route["provider"]
+                or route["api_key_env"] is not None
+                and (not isinstance(route["api_key_env"], str) or not route["api_key_env"])):
+            raise ValueError("task approval v2 recipient is invalid")
+    if data["revoked"] is not False:
+        raise ValueError("task approval v2 is revoked")
+    if data.get("supersedes") is not None:
+        _bound_record(data["supersedes"], index, "supersedes")
+        if identity(data["supersedes"]["path"]) == identity(path):
+            raise ValueError("approval cannot supersede itself")
+    replacement = data.get("replacement_of")
+    if replacement is not None:
+        if (not isinstance(replacement, dict)
+                or set(replacement) != {"intent_id", "review_id", "point"}
+                or not isinstance(replacement["intent_id"], str) or not replacement["intent_id"]
+                or not isinstance(replacement["review_id"], str) or not replacement["review_id"]
+                or type(replacement["point"]) is not int or replacement["point"] not in (1, 2, 3)):
+            raise ValueError("task approval v2 replacement_of is invalid")
+    normalized = dict(data)
+    normalized.update(mode="authorized", project_id=scope["project_id"],
+                      review_ids=list(scope["review_ids"]), points=list(scope["points"]),
+                      approval_source=data["approver"], started_at="1970-01-01T00:00:00+00:00")
+    if "recipient" in scope:
+        normalized["recipient"] = scope["recipient"]
+    return normalized
+
+
+def authorization_state(path, files, *, project_root=None, historical=False):
+    index = _file_index(files)
+    target = identity(path)
+    raw = review_evidence.bound_file(path, index)
+    current = json.loads(raw)
+    version = approval_version(current)
+    if historical:
+        return "historical"
+    if current.get("revoked") is True:
+        return "revoked"
+    digest = review_evidence.sha(raw)
+    records = {}
+    parent = Path(target).parent
+    directories = {parent if parent.name == EVENTS_DIR else parent / EVENTS_DIR}
+    if project_root is not None:
+        directories.add(Path(project_root) / EVENTS_DIR)
+    # Append events outside the input manifest so an old manifest cannot hide them.
+    for directory in sorted(directories):
+        if directory.is_dir():
+            for candidate in sorted(directory.glob("*.json")):
+                records[identity(candidate)] = candidate.read_bytes()
+    for row in index.values():
+        key = identity(row["path"])
+        if key == target or key in records or Path(key).suffix.lower() != ".json":
+            continue
+        try:
+            records[key] = review_evidence.bound_file(row["path"], index)
+        except (ValueError, FileNotFoundError):
+            continue
+    superseded = False
+    for key, raw in records.items():
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema") == REVOCATION_SCHEMA:
+            approval = data.get("approval")
+            if (review_evidence.same_file_proof(approval, {"path": target, "sha256": digest})
+                    and set(approval) == {"path", "sha256"}
+                    and not set(data) - {"schema", "approval", "revoked_at", "reason"}
+                    and isinstance(data.get("reason", ""), str)):
+                timestamp(data["revoked_at"])
+                return "revoked"
+        elif data.get("schema") == V2_SCHEMA and key != target:
+            if not review_evidence.same_file_proof(data.get("supersedes"), {"path": target, "sha256": digest}):
+                continue
+            source = data.get("approver")
+            if not isinstance(source, dict) or not isinstance(source.get("path"), str):
+                raise ValueError("superseding authorization needs an approver record")
+            lookup = {**index, identity(source["path"]): source,
+                      key: {"path": key, "sha256": review_evidence.sha(raw)}}
+            successor, _ = approval_record_v2(key, lookup, historical=True)
+            current_project = current["scope"]["project_id"] if version == 2 else current["project_id"]
+            if successor["project_id"] != current_project:
+                raise ValueError("superseding authorization belongs to another project")
+            superseded = True
+    return "superseded" if superseded else "active"
+
+
+def migrate_v1_approval(path, files):
+    index = _file_index(files)
+    raw = review_evidence.bound_file(path, index)
+    data = json.loads(raw)
+    if approval_version(data) != 1:
+        raise ValueError("migration needs a v1 task approval")
+    excluded = {identity(path), identity(data["approval_source"]["path"])}
+    materials = {identity(row["path"]): row for row in index.values()
+                 if identity(row["path"]) not in excluded}
+    scope = {"project_id": data["project_id"], "review_ids": list(data["review_ids"]),
+             "points": list(data["points"]), "materials": list(materials.values())}
+    if "recipient" in data:
+        scope["recipient"] = data["recipient"]
+    return {"schema": V2_SCHEMA, "task_id": data["task_id"], "approver": data["approval_source"],
+            "scope": scope, "revoked": False,
+            "supersedes": {"path": os.path.abspath(path), "sha256": review_evidence.sha(raw)},
+            "replacement_of": None}
 
 
 def resumption_previous(data, files, effective):
@@ -207,8 +394,35 @@ def task_segment(chain):
             break
 
 
-def approval_chain(path, file_rows):
+def approval_chain(path, file_rows, *, historical=False):
     files = {identity(row["path"]): row for row in file_rows}
+    if historical and approval_version(json.loads(review_evidence.bound_file(path, files))) == 2:
+        data, sha = approval_record_v2(path, files, historical=True)
+        first = data, sha, None, None
+    else:
+        first = approval_record(path, files)
+    if approval_version(first[0]) == 2:
+        chain, current, record = {}, path, first
+        while True:
+            key = identity(current)
+            if key in chain:
+                raise ValueError("cyclic task authorization")
+            chain[key] = record
+            data = record[0]
+            prior = data.get("supersedes")
+            if prior is None:
+                return chain
+            current = prior["path"]
+            raw = review_evidence.bound_file(current, files, prior["sha256"])
+            if approval_version(json.loads(raw)) == 1:
+                legacy = approval_chain(current, file_rows)
+                if legacy[identity(current)][0]["project_id"] != first[0]["project_id"]:
+                    raise ValueError("superseded authorization belongs to another project")
+                return {**chain, **legacy}
+            data, sha = approval_record_v2(current, files, prior["sha256"], historical=True)
+            if data["project_id"] != first[0]["project_id"]:
+                raise ValueError("superseded authorization belongs to another project")
+            record = (data, sha, None, None)
     chain, sources, source_hashes = {}, set(), set()
     expected, successor, segment = None, None, {}
     while True:
@@ -283,6 +497,20 @@ def validate_receipt(receipt, chain):
         raise ValueError("historical receipt differs from its bound task approval")
 
 
+def replacement_authority(path, files, old_approval, intent, review_id, point):
+    chain = approval_chain(path, files)
+    current = chain[identity(path)][0]
+    original = chain.get(identity(old_approval["path"]))
+    replacement = {"intent_id": intent, "review_id": review_id, "point": point}
+    if (current.get("replacement_of") != replacement or original is None
+            or not review_evidence.same_file_proof(current.get("supersedes"), old_approval)
+            or old_approval["sha256"] != original[1]
+            or identity(current["approval_source"]["path"]) == identity(original[0]["approval_source"]["path"])
+            or current["approval_source"]["sha256"] == original[0]["approval_source"]["sha256"]):
+        raise ValueError("replacement needs a new authorization event bound to this unknown request")
+    return current
+
+
 def version_task_link(chain, task_id):
     return next((task["version_continuation"] for task, *_ in task_segment(chain)
                  if task["task_id"] == task_id and "version_continuation" in task), None)
@@ -293,11 +521,15 @@ def validate_version_task_parent(link, parent):
         raise ValueError("first request in a version task must use its authorized passed predecessor")
 
 
-def claim_authority(path, binding, scope, entries, *, version_review=False):
+def claim_authority(path, binding, scope, entries, *, version_review=False, replaces_unknown=None):
     import review_ledger
 
     chain = approval_chain(path, binding["files"])
     data, current, _, _ = chain[identity(path)]
+    v2 = approval_version(data) == 2
+    if v2 and data.get("replacement_of") is not None:
+        if data["replacement_of"]["intent_id"] != replaces_unknown:
+            raise ValueError("replacement authorization requires --replace-unknown for its bound request")
     task_start = timestamp(data["started_at"])
     ancestors = {row[1] for row in chain.values()} - {current}
     cancelled = {row.get("resolves") for row in entries
@@ -314,7 +546,8 @@ def claim_authority(path, binding, scope, entries, *, version_review=False):
         prior = row.get("task_approval_sha256")
         if row["kind"] == "send_intent" and same_task and prior in ancestors | {current} and row["entry_id"] not in cancelled:
             started_version = True
-        if row["kind"] != "send_intent" or not prior or prior == current or row["entry_id"] in cancelled:
+        if (row["kind"] != "send_intent" or not prior or prior == current or row["entry_id"] in cancelled
+                or (v2 and row["entry_id"] == replaces_unknown)):
             continue
         prior_ancestors = set(row.get("task_ancestors", ()))
         same_object = row["review_id"] == binding["review_id"] and row["point"] == binding["point"]
@@ -393,6 +626,29 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
     route = binding.get("route", {})
     if "recipient" in data and route.get("url") and recipient(route) != data["recipient"]:
         raise ValueError("review recipient is outside the current task approval")
+    if for_send:
+        state = authorization_state(path, binding["files"], project_root=scope.get("project_root"))
+        if state != "active":
+            raise InactiveAuthorization(state)
+    if approval_version(data) == 2:
+        approved = {identity(row["path"]): row["sha256"] for row in data["scope"]["materials"]}
+        authority = set(chain)
+        authority.update(identity(event["approval_source"]["path"]) for event, *_ in chain.values())
+        for row in binding["files"]:
+            if identity(row["path"]) not in authority and approved.get(identity(row["path"])) != row["sha256"]:
+                raise ValueError("unapproved input: " + row["path"])
+        if entries is not None:
+            import review_ledger
+
+            for review_id in data["review_ids"]:
+                for point in data["points"]:
+                    summary = review_ledger.summarize(entries, scope["project_id"], review_id,
+                                                      point, scope["canonical"])
+                    if any(row.get("request_type") == "format_correction"
+                           for row in summary["unresolved_intents"]):
+                        raise ValueError("task has an unreconciled format correction")
+        return {"path": os.path.realpath(path), "sha256": sha,
+                "task_id": data["task_id"], "mode": data["mode"]}
     now = sent_at if sent_at is not None else dt.datetime.now(dt.timezone.utc)
     if (not within_window(now, effective, deadline)
             or (for_send and deadline is not None
@@ -561,3 +817,80 @@ def repeated_failure(history, previous, finding):
     recent = sorted((item for item in history if order(item) < order(previous)), key=order, reverse=True)
     outcomes = [state for item in (previous, *recent) if (state := outcome(item)) is not None]
     return outcomes[:2] == [True, True]
+
+
+def main(argv=None):
+    import argparse
+    from audit_dispatch import load_inputs
+    from review_ledger import project_identity, project_root_for_path
+
+    parser = argparse.ArgumentParser(description="Record a user's decision for the supplied review scope.")
+    issue = parser.add_subparsers(dest="command", required=True).add_parser("issue")
+    issue.add_argument("--output", type=Path, required=True)
+    issue.add_argument("--approver", type=Path, required=True)
+    issue.add_argument("--inputs", type=Path, required=True)
+    issue.add_argument("--project-id", required=True)
+    issue.add_argument("--task-id", required=True)
+    issue.add_argument("--point", type=int, choices=(1, 2, 3), action="append", required=True)
+    issue.add_argument("--recipient", type=Path, help="JSON recipient with url, provider and api_key_env")
+    issue.add_argument("--supersedes", type=Path)
+    issue.add_argument("--replace-unknown", metavar="INTENT_ENTRY_ID")
+    args = parser.parse_args(argv)
+
+    def pin(path):
+        return {"path": str(path.resolve()), "sha256": review_evidence.sha(path.read_bytes())}
+
+    try:
+        output = args.output.resolve()
+        if output.parent.name != EVENTS_DIR or output.suffix != ".json":
+            raise ValueError("write the authorization JSON under the project's authorization-events directory")
+        root = project_root_for_path(str(output))
+        if root is None or output.parent.parent != Path(root) or project_identity(root) != args.project_id:
+            raise ValueError("the output directory and project_id must bind the same project")
+        approver = pin(args.approver)
+        if not args.approver.read_bytes().strip() or output == args.approver.resolve():
+            raise ValueError("a separate, nonempty user decision record is required")
+        inputs = load_inputs(str(args.inputs))
+        prior = pin(args.supersedes) if args.supersedes else None
+        excluded = {identity(approver["path"])}
+        if prior:
+            index = _file_index(inputs["files"])
+            index[identity(prior["path"])] = prior
+            chain = approval_chain(prior["path"], list(index.values()), historical=True)
+            predecessor = chain[identity(prior["path"])][0]
+            if predecessor["project_id"] != args.project_id:
+                raise ValueError("superseded authorization belongs to another project")
+            excluded.update(chain)
+            excluded.update(identity(record[0]["approval_source"]["path"]) for record in chain.values())
+        scope = {"project_id": args.project_id, "review_ids": [inputs["review_id"]],
+                 "points": sorted(set(args.point)),
+                 "materials": [row for row in inputs["files"] if identity(row["path"]) not in excluded]}
+        if args.recipient:
+            scope["recipient"] = json.loads(args.recipient.read_bytes())
+        replacement = None
+        if args.replace_unknown:
+            if not prior or len(scope["points"]) != 1:
+                raise ValueError("a replacement needs --supersedes and exactly one point")
+            source = predecessor["approval_source"]
+            if identity(approver["path"]) == identity(source["path"]) or approver["sha256"] == source["sha256"]:
+                raise ValueError("replacement needs a new authorization event with a distinct user decision")
+            replacement = {"intent_id": args.replace_unknown, "review_id": inputs["review_id"],
+                           "point": scope["points"][0]}
+        data = {"schema": V2_SCHEMA, "task_id": args.task_id, "approver": approver,
+                "scope": scope, "revoked": False, "supersedes": prior, "replacement_of": replacement}
+        index = _file_index([*inputs["files"], approver, *([prior] if prior else [])])
+        # Validate the record before making it discoverable by other processes.
+        _validate_v2_data(data, str(output), index)
+        raw = (json.dumps(data, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = review_evidence.publish_pack(output, raw)
+        print(json.dumps({"ok": True, "path": str(output), "sha256": review_evidence.sha(raw),
+                          **({"temporary_alias": temporary} if temporary else {})}))
+        return 0
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

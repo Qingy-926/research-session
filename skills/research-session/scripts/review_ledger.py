@@ -564,7 +564,8 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             if verified != binding.get("task_approval"):
                 raise ValueError("task approval changed before claim")
             task_authority = review_task.claim_authority(task_approval, binding, scope, entries,
-                                                         version_review=version_review)
+                                                         version_review=version_review,
+                                                         replaces_unknown=replaces_unknown)
             if output_cap is not None:
                 # 保留发送诊断落盘前发生进程中断时所需的请求绑定。
                 task_authority["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
@@ -1099,14 +1100,29 @@ def blocking_reason(summary: dict[str, Any], *, replaces_unknown=None) -> tuple[
 
 
 def check_replacement(summary, original_entry, binding, pack, task_approval, output_cap):
+    import review_task
+
+    approval = binding.get("task_approval") or {}
+    v2 = approval.get("mode") == "authorized"
     pending = summary.get("pending_replacements", [])
     if len(pending) != 1 or pending[0]["resolves"] != original_entry or not task_approval:
+        if v2:
+            raise ValueError("replacement needs a new authorization event for an unresolved request with an unused reservation")
         raise ValueError("replacement requires an unused reservation and the original task approval")
     value = _read_recovery_evidence(pending[0]["evidence_source"], pending[0]["evidence_sha256"])
     target = value["target"]
     request = _unknown_request(target, confirmed_resend="supplemental_authorization" in value)
     old = request["binding"]
     from audit_dispatch import same_review_binding
+
+    if v2:
+        old_approval = old["task_approval"]
+        current = review_task.replacement_authority(task_approval, binding["files"], old_approval,
+                                                    original_entry, old["review_id"], old["point"])
+        added_authority = {norm_path(task_approval), norm_path(current["approval_source"]["path"])}
+        binding = {**binding, "task_approval": old_approval,
+                   "files": [row for row in binding["files"] if norm_path(row["path"]) not in added_authority]}
+        task_approval = old_approval["path"]
     if (not _ordinary_unlinked_file(pack) or norm_path(target["pack"]) == norm_path(pack)
             or norm_path(pending[0]["pack_archive"]) == norm_path(pack)
             or norm_path(os.path.dirname(pack)) != canonical_reviews(target["project_root"])
@@ -2040,7 +2056,8 @@ def _read_recovery_evidence(path: str, sha256: str) -> dict[str, Any]:
         if not isinstance(approval, dict):
             raise ValueError("original task approval cannot be verified")
         approved = json.loads(_bound_snapshot(approval["path"], approval["sha256"]).decode("utf-8"))
-        source = approved["approval_source"]
+        import review_task
+        source = approved["approver" if review_task.approval_version(approved) == 2 else "approval_source"]
         authority = value.get("duplicate_risk_authority")
         excerpt = value.get("authorization_excerpt")
         latest_attempt = max(_aware_epoch(item["created_at"]) for item in
@@ -2274,7 +2291,7 @@ def recover_send_lock(home: str | None, entry_id: str, evidence: str, evidence_s
             scope = dict(target, canonical=canonical_reviews(target["project_root"]))
             # Finish a previously prepared local reservation even if its authority
             # has since expired. The dispatcher rechecks live authority before sending.
-            if not prepared:
+            if not prepared and old["task_approval"]["mode"] != "authorized":
                 review_task.validate(approval, old, scope, 1, entries)
                 review_task.claim_authority(approval, old, scope, entries)
             result.update(prior_outcome="unknown", replacement_of=target["intent_entry_id"])

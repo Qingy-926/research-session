@@ -33,6 +33,7 @@ import review_continuity
 import review_evidence
 import review_ledger
 import review_receipt
+import review_task
 
 SCRIPTS = Path(__file__).resolve().parent
 DISPATCH = SCRIPTS / "audit_dispatch.py"
@@ -66,7 +67,7 @@ def base_result() -> dict:
     return {
         "ok": False, "stage": "review_point", "local_only": True, "request_started": False,
         "review_completed": False, "gate_passed": False, "decision": "未完成",
-        "decision_point": None, "work_order": [], "next_action": None,
+        "decision_point": None, "work_order": [], "next_action": None, "requirements": {},
     }
 
 
@@ -530,6 +531,14 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
             raise ValueError(template.get("error", "无法生成恢复核查草稿"))
         assessment = template["template"]
         target = assessment["target"]
+        old = review_ledger._unknown_request(target, confirmed_resend=True)["binding"]
+        old_approval = old.get("task_approval") or {}
+        if old_approval.get("mode") == "authorized":
+            if not args.task_approval:
+                raise ValueError("replacement needs a new authorization event bound to this unknown request")
+            files = declared_files(args.inputs)
+            review_task.replacement_authority(str(args.task_approval), files, old_approval,
+                                              target["intent_entry_id"], args.review_id, args.point)
         authority, identity = write_resend_authority(args.reviews_dir.resolve(), target,
                                                      confirmation["confirmed_at"])
         reviewed_at = review_ledger.utc_now()
@@ -730,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     # 先预检。预检不过就不发送，也不把预检失败当成技术性失败去重发。
     code, preflight = run_script(DISPATCH, [*dispatch_args, "--dry-run"], args.timeout)
     result["preflight"] = {key: preflight.get(key) for key in ("stage", "error", "schema_validated", "pack_sha256")}
+    if "authorization_state" in preflight:
+        result["requirements"]["authorization_state"] = preflight["authorization_state"]
     unknown_send = False
     if preflight.get("stage") != "dry_run" or code != 0:
         kind = classify_dispatch(code, preflight)
@@ -770,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
         code, payload = run_script(DISPATCH, dispatch_args, args.timeout + 120)
     result.update(request_started=not payload.get("reused", False),
                   local_only=bool(payload.get("reused", False)), dispatch=payload)
+    if "authorization_state" in payload:
+        result["requirements"]["authorization_state"] = payload["authorization_state"]
 
     kind = classify_dispatch(code, payload)
     if kind == "passed":
@@ -794,6 +807,9 @@ def main(argv: list[str] | None = None) -> int:
         receipt = receipt_for(payload, None)
         report = (receipt or {}).get("report") or {}
         order = work_order_from(report)
+        if "authorization_state" in result["requirements"]:
+            for row in order:
+                row["authorization_state"] = result["requirements"]["authorization_state"]
         result.update(stage="needs_remediation", decision=payload.get("decision"),
                       review_completed=True, receipt=payload.get("receipt"), work_order=order)
         if receipt and receipt.get("binding"):

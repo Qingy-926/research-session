@@ -1171,6 +1171,8 @@ def _dispatch_main():
 
 
 def _run_review(args):
+    import review_task
+
     global REQUEST_STARTED, RECEIPT_PUBLISHED
     if args.dry_run:
         try:
@@ -1215,6 +1217,9 @@ def _run_review(args):
 
     def reuse_receipt(receipt, path):
         if args.replace_unknown:
+            if binding.get("task_approval", {}).get("mode") == "authorized":
+                emit({"ok": False, "stage": "replacement",
+                      "error": "replacement needs a new authorization event for an unresolved request"}, 2)
             emit({"ok": False, "stage": "replacement", "error": "a review receipt already exists; use the receipt directly"}, 2)
         if args.dry_run:
             emit({"ok": False, "dry_run": True, "stage": "dry_run",
@@ -1374,10 +1379,10 @@ def _run_review(args):
                         reuse_receipt(record, path)
                 raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
         if args.task_approval and args.dry_run:
-            import review_task
             review_task.validate(args.task_approval, binding, scope, args.timeout, task_history)
             review_task.claim_authority(args.task_approval, binding, scope, task_history,
-                                        version_review=args.version_review)
+                                        version_review=args.version_review,
+                                        replaces_unknown=args.replace_unknown)
         if args.dry_run and not previous:
             review_ledger.validate_first_send(task_history, scope, binding)
         if args.dry_run and baseline:
@@ -1387,6 +1392,8 @@ def _run_review(args):
         if args.dry_run and args.version_review:
             review_ledger.validate_version_predecessor(
                 ledger_summary, binding, args.previous, previous, cycle_of(previous))
+    except review_task.InactiveAuthorization as exc:
+        emit({"ok": False, "stage": "binding", "error": str(exc), "authorization_state": exc.state}, 2)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
 
@@ -1442,6 +1449,7 @@ def _run_review(args):
                 "prompt_chars": len(prompt),
                 "prompt_path": path,
                 "binding": binding,
+                **({"authorization_state": "active"} if binding.get("task_approval") else {}),
                 "schema_validated": True,
                 "pack_lint": pack_lint,
                 "output_budget": {"first_cap": args.max_output_tokens,

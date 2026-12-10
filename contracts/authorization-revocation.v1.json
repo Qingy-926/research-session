@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research-session/authorization-revocation/v1",
+  "title": "Research Session authorization revocation v1",
+  "description": "An append-only record that revokes one approval. It never rewrites the approval file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "approval", "revoked_at"],
+  "properties": {
+    "schema": {
+      "const": "research-session/authorization-revocation/v1"
+    },
+    "approval": {
+      "$ref": "#/$defs/file"
+    },
+    "revoked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}
