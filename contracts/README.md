@@ -5,8 +5,8 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `provider-adapter.v1.json`：provider 配置允许的键只有 `url`、`model`、`provider`、`api_key_env`，与 `audit_dispatch.py` 的 `_provider_config` 严格一致。`api_key_env` 只写环境变量名，任何密钥值都不得写入配置、日志或回执。解析后的路由把 `wire_model` 视为 `model` 后仍应符合该 schema。
 - `run-manifest.v1.json`：CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过。设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 后，`audit_dispatch.py` 的适用命令写入新的 `<run_id>.json`。只读预检与 `--dry-run` 不写清单。
 - `recovery.v1.json`：暂停/恢复与错误语义的稳定字符串，逐项对应脚本真实输出；新增状态必须先改脚本再加枚举。
-- `task-approval.v2.json`：用户授权事件，字段为 `approver`、`scope`、`revoked`、`supersedes`、`replacement_of`；未知字段按无效处理。
-- `authorization-revocation.v1.json`：追加式撤销记录，按 SHA 绑定被撤销的批准；不改写原批准字节。
+- `task-approval.v2.json`：用户授权事件。
+- `authorization-revocation.v1.json`：按 SHA 绑定原批准的追加式撤销记录。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
 
 ## 回执读取
@@ -25,7 +25,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 ## 版本策略
 
-2026-12-10，7.13.0：新增 `task-approval.v2.json`、`authorization-revocation.v1.json` 与 `plan.v2.json`。v2 授权按 `approver` 与 `scope` 执行；v1 回执与台账仍按原语义解释。v1 批准可一次性迁移为 v2，保留 `approver` 与 `scope`，用 `supersedes` 指向原 v1 批准。
+2026-12-10，7.13.0：新增授权事件、撤销记录和计划 v2。v1 批准的迁移见上文，历史回执与台账沿原契约读取。
 
 2026-11-29，7.0.0：`recovery.v1.json` 增加本地收尾及格式纠正阶段。升级后沿原权威台账登记。收尾结果仅确认本地登记，复用前仍需核对当前输入。
 
@@ -35,4 +35,4 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 2026-11-22，6.1.0：`recovery.v1.json`新增可选出口`task_revise`，用于已批准任务内连续整改；受控模式已有状态保持原义。新任务绑定和CLI用法见[独立复核](../skills/research-session/references/independent-review.md#任务内连续整改)。
 
-契约版本固定为 `v1`，文件名带主版本号。稳定接口是上述三个文件的字段名、枚举值与必填集；新增可选字段不升主版本，删除或改义字段、改变枚举语义必须新建 `*.v2.json` 并保留 v1 至少一个发布周期。变更与弃用在本文件登记一行：日期、版本、字段、原因、迁移方式；已弃用字段在下一主版本移除，旧清单只读保留，不就地改写。
+文件名与 schema 标识记录契约主版本。删除字段、改变字段或枚举的含义时另建下一主版本，旧契约至少保留一个发布周期。变更与弃用在本节登记版本、原因和迁移方式。历史记录按其原契约读取。
