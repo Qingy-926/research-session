@@ -25,7 +25,7 @@ online calls through a host/provider.
 - Continue reading historical v1 approvals and receipts. Guard v2 autonomous plans by action dependency and active authorization.
 - Add `migrate` and `revoke` commands, bind revocation to a distinct user decision, and reject unreadable or invalid authorization events before new actions.
 - Report resource estimates when available and omit unknown cost totals. Remove the legacy `fits_budget` preview flag. Check Markdown links, reference coverage, duplicate normative lines and Python compilation offline.
-- Package the Codex and Claude manifests. Remove the legacy Trae manifest.
+- Package the Codex and Claude manifests.
 
 ## [7.11.0] - local source date: 2026-12-09
 
@@ -127,7 +127,7 @@ online calls through a host/provider.
 
 - 旧恢复命令和统一入口共用参数校验。以前被静默忽略的无关参数（例如 `--fixture-template ID --model m`）现在会以 `stage=args` 拒绝；调用脚本需移除这些参数。
 - 汇总阶段每条解除记录只校验一次，派生不可读记录只构建一次；16 个汇总字段与阻断结果不变（已用 55 个真实复核组逐字节比对）。
-- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`，其次 `.trae/specs/*/tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
+- 本地补丁：`research-session-modes` 0.4.1 增加任务文件读取与合并。backend 读取当前会话 cwd 下的 `tasks.md`/`checklist.md`（优先 `tasks.md`），解析未完成/已完成 checkbox；前端与原生 plan 合并为一套待办：文件有 plan 无标「文件」，两边都有标「同步」，plan 有文件无标「计划」，完成状态优先。另保留 `planContext` 桥接，复杂任务先同步任务文件到 `update_plan`。
 
 ### 升级提醒
 
@@ -153,8 +153,8 @@ online calls through a host/provider.
 ### Fixed
 
 - `tools/package_release.py` 发布的包与安装载荷不一致：打包白名单补入 `.claude-plugin/` 与 `hooks/`，此前两者都在 git 跟踪内却进不了包，导致从包安装时缺 Claude 清单与钩子。`desktop/` 继续排除：其中的回滚说明、基线清单与测试夹具含本机绝对路径与私有项目名，过不了发布隐私门，该 UI 扩展仍只随本机源码同步。
-- `artifact_version()` 与解包自检改为校验 `.codex-plugin`、`.trae-plugin`、`.claude-plugin` 三份 `plugin.json` 版本一致，此前只比对两份。
-- `README.md`、`docs/install.md`、`docs/versioning-release.md` 的清单数量、包内容与技能数口径同步为三份清单、19 个技能；功能、复核语义与契约不变。
+- `artifact_version()` 与解包自检改为校验 `.codex-plugin`、`.claude-plugin` 两份 `plugin.json` 版本一致。
+- `README.md`、`docs/install.md`、`docs/versioning-release.md` 的清单数量、包内容与技能数口径同步为两份清单、19 个技能；功能、复核语义与契约不变。
 
 ## [7.2.0] - local source date: 2026-11-29
 
@@ -560,7 +560,7 @@ published as a GitHub Release; its functionality is included in 6.8.1.
 
 ### Added
 
-- Dual-host manifests (`.trae-plugin/plugin.json`, `.codex-plugin/plugin.json`) sharing one
+- Dual-host manifests sharing one
   `skills/`, `scripts/`, `contracts/`, and `assets/` tree.
 - Versioned v1 contracts for provider/adapter configuration, redacted run manifests, and
   recovery/error semantics (`contracts/`).
