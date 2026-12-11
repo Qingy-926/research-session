@@ -278,6 +278,10 @@ def repeated_findings(receipt: dict, history: list[dict]) -> list[str]:
     return sorted(current_ids & previous_ids - evidence_ids)
 
 
+def same_path(left: str, right: str) -> bool:
+    return os.path.normcase(str(Path(left).resolve())) == os.path.normcase(str(Path(right).resolve()))
+
+
 def chain_gaps(files: list[dict], preregistration: str | None) -> list[dict]:
     """Report bound originals that cannot be read, and whether the preregistration is among them."""
     gaps = []
@@ -290,8 +294,7 @@ def chain_gaps(files: list[dict], preregistration: str | None) -> list[dict]:
             continue
         if current != row["sha256"]:
             gaps.append({"path": path, "reason": "sha256_drift", "bound": row["sha256"], "current": current})
-    if preregistration and not any(os.path.normcase(row["path"]) == os.path.normcase(preregistration)
-                                   for row in files):
+    if preregistration and not any(same_path(row["path"], preregistration) for row in files):
         gaps.append({"path": preregistration, "reason": "preregistration_not_bound"})
     return gaps
 
@@ -702,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
                              "recover_controlled_originals")
     drifted = [gap for gap in gaps if gap["reason"] == "sha256_drift"]
     if drifted and args.preregistration and any(
-            os.path.normcase(gap["path"]) == os.path.normcase(args.preregistration) for gap in drifted):
+            same_path(gap["path"], args.preregistration) for gap in drifted):
         result["drifted_originals"] = drifted
         if not args.scientific_scope_changed:
             result.update(stage="preregistration_drift",
