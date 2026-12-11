@@ -1,6 +1,9 @@
 """Exercise the v2 plan and its approval through the guard CLI."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +14,7 @@ from test_session_guard import default_actions, invoke, start
 def records(tmp_path, edit=None):
     actions = [{key: value for key, value in action.items() if key != 'seconds'}
                for action in default_actions()]
+    actions[-1]['condition'] = 'The user requests a draft after verification.'
     plan = {'schema': 'research-session/autonomous-plan/v2', 'task_id': 'plan-task',
             'project_id': 'fixture/project-991', 'actions': actions}
     if edit:
@@ -44,23 +48,56 @@ def test_plan_v2_claims_in_dependency_order(tmp_path):
     assert invoke('next', '--state', state)[1]['reason'] == 'all_actions_complete'
 
 
-def test_late_revocation_blocks_new_claim_but_preserves_progress(tmp_path):
+@pytest.mark.parametrize('inactive', ['revoked', 'superseded'])
+def test_inactive_authorization_preserves_only_claimed_progress(tmp_path, inactive):
+    project = tmp_path / 'project-991-fixture'
+    approvals = project / 'approvals'
+    approvals.mkdir(parents=True)
+    write_json(project / '.review-project.json', {'project_id': 'fixture/project-991'})
     record = records(tmp_path)
+    record['approval'] = record['approval'].rename(approvals / 'approval.json')
     assert start(record)[0] == 0
     state = record['state']
     assert invoke('claim', '--state', state, '--action', 'inspect')[0] == 0
-    events = tmp_path / 'authorization-events'
+    events = project / 'authorization-events'
     events.mkdir()
-    write_json(events / 'revocation.json', {
-        'schema': 'research-session/authorization-revocation/v1', 'approval': pin(record['approval']),
-        'revoked_at': '2026-12-10T00:00:00+00:00',
-    })
+    decision = project / 'change.md'
+    decision.write_text(f'The user authorizes this plan to be {inactive}.', encoding='utf-8')
+    if inactive == 'revoked':
+        write_json(events / 'revocation.json', {
+            'schema': 'research-session/authorization-revocation/v1', 'approval': pin(record['approval']),
+            'approver': pin(decision), 'revoked_at': '2026-12-10T00:00:00+00:00',
+        })
+    else:
+        approval = json.loads(Path(record['approval']).read_bytes())
+        approval.update(approver=pin(decision), supersedes=pin(record['approval']))
+        write_json(events / 'successor.json', approval)
+    before = state.read_bytes()
+    code, rejected = invoke('pause', '--state', state, '--reason', 'should be rejected')
+    assert code == 2 and inactive in rejected['error'], rejected
+    assert state.read_bytes() == before
     assert invoke('complete', '--state', state, '--action', 'inspect', '--evidence', 'checked')[0] == 0
     code, rejected = invoke('claim', '--state', state, '--action', 'verify')
-    assert code == 2 and 'revoked' in rejected['error'], rejected
+    assert code == 2 and inactive in rejected['error'], rejected
     code, status = invoke('status', '--state', state)
-    assert code == 0 and status['authorization_state'] == 'revoked', status
+    assert code == 0 and status['authorization_state'] == inactive, status
     assert status['counts']['completed'] == 1
+
+
+def test_concurrent_claim_allows_one_winner(tmp_path):
+    record = records(tmp_path)
+    assert start(record)[0] == 0
+    state = record['state']
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'session_guard.py'
+    command = [sys.executable, '-B', str(script), 'claim', '--state', str(state), '--action', 'inspect']
+    first = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    second = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    results = [first.communicate(), second.communicate()]
+    codes = sorted([first.returncode, second.returncode])
+    assert codes == [0, 2], results
+    saved = json.loads(state.read_bytes())
+    assert saved['actions']['inspect']['status'] == 'in_flight'
+    assert saved['actions']['inspect']['attempts'] == 1
 
 
 def test_plan_byte_drift_cannot_use_the_same_approval(tmp_path):
@@ -76,6 +113,8 @@ def test_plan_byte_drift_cannot_use_the_same_approval(tmp_path):
     (lambda plan: plan.update(deadline='2099-01-01T00:00:00Z'), 'unknown fields'),
     (lambda plan: plan['actions'][0].update(requires=['verify']), 'earlier action'),
     (lambda plan: plan['actions'][0].update(kind='shell'), 'action kind'),
+    (lambda plan: plan['actions'][-1].update(condition='  '), 'trigger condition'),
+    (lambda plan: plan['actions'][-1].update(requires=[]), 'earlier action'),
 ])
 def test_invalid_v2_plan_is_rejected(tmp_path, edit, error):
     code, result = start(records(tmp_path, edit))

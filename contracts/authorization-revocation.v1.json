@@ -2,15 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "research-session/authorization-revocation/v1",
   "title": "Research Session authorization revocation v1",
-  "description": "An append-only record that revokes one approval. It never rewrites the approval file.",
+  "description": "An append-only event that binds the original approval and a distinct user decision to revoke it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "approval", "revoked_at"],
+  "required": ["schema", "approval", "approver", "revoked_at"],
   "properties": {
     "schema": {
       "const": "research-session/authorization-revocation/v1"
     },
     "approval": {
+      "$ref": "#/$defs/file"
+    },
+    "approver": {
       "$ref": "#/$defs/file"
     },
     "revoked_at": {

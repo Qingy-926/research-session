@@ -8,7 +8,7 @@
 
 ## 自主计划 v2
 
-计划填写 `schema`、`task_id`、`project_id` 和 `actions`：
+主会话把已授权动作整理为 `schema`、`task_id`、`project_id` 和 `actions`：
 
 ```json
 {
@@ -20,17 +20,11 @@
 }
 ```
 
-用 v2 批准的 `scope.materials` 绑定计划原文件及 SHA-256，任务和项目身份与计划一致。扩展动作填写触发条件并依赖更早的动作。沿用下方 `session_guard.py` 命令启动、查看下一项、领取和登记结果。启动、查看下一项及领取都会检查当前授权；撤销或取代后仍可查看状态和登记已领取动作的结果。旧守卫记录按 v1 字段解释。
+用 v2 批准的 `scope.materials` 绑定计划原文件及 SHA-256，任务和项目身份与计划一致。扩展动作填写触发条件并依赖更早的动作，领取前由主会话核对条件。启动、查看下一项、领取和暂停时检查当前授权。撤销或取代后仍可查看状态和登记已领取动作的结果。
 
-## 旧批准与启动卡
+## 会话守卫命令
 
-以下命令用于核对已有会话守卫记录或旧 v1 启动卡。常规计划使用宿主待办。旧批准链按[有界自主](autonomy-bounds.md)办理，原范围、撤回和显式期限仍有效。
-
-### 旧会话守卫
-
-轮次与预算按 `SKILL.md` §2。批准记录可选带 `threadId`（非空字符串）与 `verifiedByHost`（出现时必须为 `true`）；后者只是宿主声明，不认证用户身份，也不替代来源 SHA 校验。动作和收尾须在计划截止、批准到期两者较早的时间前完成。独立必做项按各自耗时判断，可选项须给未完成的必做项预留时间。
-
-核对既有记录（`research-session/session-plan/v1`、`session-approval/v1`）时，从实际加载的技能根执行：
+从实际加载的技能根执行：
 
 ```powershell
 python -B "$RS_SKILL_ROOT/scripts/session_guard.py" start --plan "<计划.json>" --approval "<批准.json>" --state "<状态.json>"
@@ -41,9 +35,11 @@ python -B "$RS_SKILL_ROOT/scripts/session_guard.py" fail --state "<状态.json>"
 python -B "$RS_SKILL_ROOT/scripts/session_guard.py" status --state "<状态.json>"
 ```
 
-`plan_sha256` 是去掉该字段后的计划规范化 JSON（键排序、紧凑分隔符、UTF-8）的 SHA256。守卫只在本会话校验绑定、依赖、时限和预算，不执行动作、不联网、不启动后台进程；进程结束或会话关闭即停止。
-
 复核阶段在整改、验证和增量复核期间维持已认领状态。达到阶段验收条件后登记 `complete`。确认该分支无法继续时登记 `fail`，守卫标记失败项及其依赖，`next` 继续返回可执行的独立项。用户要求暂停整个会话时登记 `pause`。
+
+## 旧批准与启动卡
+
+既有 `research-session/session-plan/v1`、`session-approval/v1` 记录沿用相同命令，轮次、时限和预算按原计划与批准读取。动作和收尾以计划截止、批准到期两者中较早的为准。可选项为未完成必做项预留时间。`plan_sha256` 绑定省略该字段后的规范化 JSON（键排序、紧凑分隔符、UTF-8）。`verifiedByHost` 为宿主声明，决定来源仍按 SHA 核验。
 
 ### 本地启动卡检查
 

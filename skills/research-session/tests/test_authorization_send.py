@@ -50,16 +50,21 @@ def test_issue_cli_pins_the_user_decision_and_does_not_overwrite(client):
     events = client.project / 'authorization-events'
     events.mkdir()
     event = events / 'approval.json'
+    url = f'http://127.0.0.1:{client.server.server_port}/v1/responses'
+    config = write_json(client.project / 'provider.json', {
+        'url': url, 'provider': 'responses', 'api_key_env': None, 'model': 'fixture-review-model',
+    })
     command = [sys.executable, '-B', str(task.closure.ROOT / 'scripts' / 'review_task.py'),
                'issue', '--output', str(event), '--approver', str(source),
                '--inputs', str(client.manifest), '--project-id', ledger.project_identity(client.project),
-               '--task-id', 'fixture-task', '--point', '1']
+               '--task-id', 'fixture-task', '--point', '1', '--provider-config', str(config)]
     run = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', timeout=15)
     assert run.returncode == 0, run.stdout + run.stderr
     raw = event.read_bytes()
     assert json.loads(raw)['approver'] == pin(source)
+    assert json.loads(raw)['scope']['recipient'] == {'url': url, 'provider': 'responses', 'api_key_env': None}
     client.update_manifest(extra=[event, source])
-    code, outcome = dispatch(client, client.pack(), event)
+    code, outcome = dispatch(client, client.pack(), event, '--provider-config', str(config))
     assert code == 0 and outcome['gate_passed'], outcome
     again = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', timeout=15)
     assert again.returncode == 2 and event.read_bytes() == raw
@@ -86,14 +91,35 @@ def test_scope_order_and_remediation_with_superseding_material_pin(client):
     assert previous.read_bytes() == original and len(task.closure.Proxy.requests) == 2
 
 
-@pytest.mark.parametrize('invalid', ['revoked', 'superseded', 'unapproved input', 'recipient'])
+def test_v2_task_stop_requires_an_authorization_event(client):
+    event, _ = approval(client, 'initial')
+    code, result = dispatch(client, client.pack(), event)
+    assert code == 0 and result['gate_passed'], result
+    receipt = Path(result['receipt'])
+    terminal = write_json(client.project / 'terminal.json', {
+        'task_id': 'fixture-task', 'status': 'stopped', 'observed_at': ledger.utc_now(),
+        'terminal_for_current_user_authorization': True, 'review': {'receipt': pin(receipt)},
+    })
+    before = ledger.read_entries()
+    run = subprocess.run([sys.executable, '-B', str(task.closure.SCRIPT), '--register-task-stop',
+                          str(terminal), '--task-approval', str(event)], capture_output=True, text=True,
+                         encoding='utf-8', timeout=15)
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert 'revoke' in json.loads(run.stdout)['error']
+    assert ledger.read_entries() == before
+
+
+@pytest.mark.parametrize('invalid', ['revoked', 'superseded', 'unapproved input', 'recipient', 'invalid authorization event'])
 def test_refuses_send_outside_active_scope(client, invalid):
     event, _ = approval(client, 'initial')
     if invalid == 'revoked':
         events = event.parent / 'authorization-events'
         events.mkdir()
+        decision = event.parent / 'withdraw.md'
+        decision.write_text('The user withdraws this review approval.', encoding='utf-8')
         write_json(events / 'revoke.json', {
             'schema': 'research-session/authorization-revocation/v1', 'approval': pin(event),
+            'approver': pin(decision),
             'revoked_at': '2026-12-10T00:00:00+00:00',
         })
     elif invalid == 'superseded':
@@ -109,6 +135,10 @@ def test_refuses_send_outside_active_scope(client, invalid):
                                              'provider': 'responses', 'api_key_env': None}
         write_json(event, event_record)
         client.update_manifest(extra=[event, Path(event_record['approver']['path'])])
+    elif invalid == 'invalid authorization event':
+        events = event.parent / 'authorization-events'
+        events.mkdir()
+        write_json(events / 'incomplete.json', {'schema': 'research-session/task-approval/v2'})
     else:
         material = client.project / 'unapproved.txt'
         material.write_text('Unapproved extra evidence.', encoding='utf-8')

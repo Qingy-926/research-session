@@ -12,11 +12,11 @@
     },
     "task_id": {
       "type": "string",
-      "minLength": 1
+      "pattern": "\\S"
     },
     "project_id": {
       "type": "string",
-      "minLength": 1
+      "pattern": "\\S"
     },
     "actions": {
       "type": "array",
@@ -25,6 +25,14 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "kind", "description", "requires", "phase"],
+        "if": {"properties": {"phase": {"const": "extension"}}},
+        "then": {
+          "required": ["condition"],
+          "properties": {
+            "requires": {"minItems": 1},
+            "condition": {"pattern": "\\S"}
+          }
+        },
         "properties": {
           "id": {
             "type": "string",
@@ -35,12 +43,14 @@
           },
           "description": {
             "type": "string",
-            "minLength": 1
+            "pattern": "\\S"
           },
           "requires": {
             "type": "array",
+            "uniqueItems": true,
             "items": {
-              "type": "string"
+              "type": "string",
+              "pattern": "\\S"
             }
           },
           "phase": {

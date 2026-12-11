@@ -6,12 +6,7 @@ research-session 是面向科研全流程的 Codex / Claude 插件。当前 **7.
 
 Start with the current research question or last verified result. The [in-session workflow](skills/research-session/references/research-progression.md) turns literature into an experiment, uses each result to choose the next authorized action, and assembles the figures and full manuscript. The three scientific review points govern protocol, formal result registration, and finalization.
 
-What it deliberately does **not** do:
-
-- It does not ghostwrite papers or fabricate evidence. Drafting without sources is capped and must be marked as unverified.
-- It does not invent citations, metrics, reviewer comments, or "novelty" verdicts. Unknown sources stay unknown; unmeasured numbers stay unmeasured.
-- It does not grant experiment, budget, data, or publishing permission. Passing a gate is not new authorization.
-- The in-session guard checks plans and approvals within the current authorized session.
+Ground drafts, citations, metrics, reviewer comments and novelty judgments in verified sources. Mark unsupported drafts as unverified and keep unknown values explicit. Experiment actions, data access and publication follow the user's authorization. The in-session guard checks current plans and approvals.
 
 ## Status
 

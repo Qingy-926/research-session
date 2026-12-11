@@ -79,7 +79,8 @@ def test_no_reply_never_selects_the_recommended_option(start_card):
     assert code == 2
     assert output["state"] == "awaiting_choice"
     assert output["selected_option"] is None
-    assert output["options"][0]["fits_budget"] is True
+    assert "fits_budget" not in output["options"][0]
+    assert "estimate_totals" in output["options"][0]
     assert output["execution_enabled"] is False
     assert output["authorization_verified"] is False
 

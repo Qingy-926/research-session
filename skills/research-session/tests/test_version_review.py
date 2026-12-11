@@ -50,18 +50,19 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         return pathlib.Path(first["receipt"])
 
-    def version_materials(self, previous, *, approval=None, explicit=True, consumer=True, timed=True):
-        self.source.write_bytes(b"threshold = 0.25\n")
-        verification = self.project / "version-check.json"
+    def version_materials(self, previous, *, approval=None, explicit=True, consumer=True, timed=True,
+                          revision=2, new_source=b"threshold = 0.25\n"):
+        self.source.write_bytes(new_source)
+        verification = self.project / f"version-{revision}-check.json"
         run = subprocess.run([
             sys.executable, "-B", str(closure.ROOT / "scripts/review_evidence.py"),
             "--verify", str(verification), "--input", str(self.source), "--cwd", str(self.project),
-            "--", sys.executable, "-c", "from pathlib import Path; assert Path(%r).read_bytes() == b'threshold = 0.25\\n'"
-            % str(self.source),
+            "--", sys.executable, "-c", "from pathlib import Path; assert Path(%r).read_bytes() == %r"
+            % (str(self.source), new_source),
         ], capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         log = pathlib.Path(json.loads(run.stdout)["log"])
-        patch = self.project / "version-diff.json"
+        patch = self.project / f"version-{revision}-diff.json"
         patch.write_text(json.dumps({"lines": list(difflib.ndiff(
             self.old_source.decode().splitlines(keepends=True),
             self.source.read_text().splitlines(keepends=True)))}), encoding="utf-8")
@@ -106,7 +107,7 @@ class VersionReviewTest(unittest.TestCase):
         if approval:
             options += ("--task-approval", str(approval))
         if consumer:
-            options += self.consumer_materials()
+            options += self.consumer_materials(revision=revision)
         return options
 
     def consumer_source(self):
@@ -394,7 +395,7 @@ class VersionReviewTest(unittest.TestCase):
         from test_authorization_v2 import pin, review_task, write_json
         import review_receipt
 
-        legacy = self.approval(mode="unattended")
+        legacy = self.approval(mode="unattended", max_requests=1)
         previous = self.first_pass(legacy)
         original = previous.read_bytes()
         legacy_bytes = legacy.read_bytes()
@@ -419,6 +420,17 @@ class VersionReviewTest(unittest.TestCase):
         self.assertEqual(result["version_candidate"]["state"], "valid", preflight.stdout)
         self.assertEqual(len(closure.Proxy.requests), before)
 
+        version_permission = json.loads(self.version_approval.read_bytes())
+        version_permission["task_approval"] = {**pin(event), "task_id": "fixture-task"}
+        write_json(self.version_approval, version_permission)
+        manifest_bytes = self.manifest.read_bytes()
+        run, refused = self.invoke(candidate, previous, extra=(*options, "--task-approval", str(event),
+            "--version-approval", str(self.version_approval)))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("v2 authorization event covers the version review", refused["error"])
+        self.assertEqual(len(closure.Proxy.requests), before)
+        self.assertEqual(self.manifest.read_bytes(), manifest_bytes)
+
         run, result = self.invoke(candidate, previous, extra=(*options, "--task-approval", str(event)))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(result["revision"], 2)
@@ -428,8 +440,11 @@ class VersionReviewTest(unittest.TestCase):
 
         events = self.project / "authorization-events"
         events.mkdir()
+        decision = events.parent / "withdraw.md"
+        decision.write_text("The user withdraws approval for this review version.", encoding="utf-8")
         write_json(events / "revocation.json", {
             "schema": "research-session/authorization-revocation/v1", "approval": pin(event),
+            "approver": pin(decision),
             "revoked_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         })
         inspected = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=15)
@@ -494,6 +509,37 @@ class VersionReviewTest(unittest.TestCase):
         run, result = self.invoke(candidate, previous, extra=options)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(result["revision"], 2)
+        self.assertEqual(len(closure.Proxy.requests), before + 1)
+
+    def test_migrated_version_task_uses_the_latest_pass(self):
+        from test_authorization_v2 import pin, review_task, write_json
+
+        original = self.approval()
+        first = self.first_pass(original)
+        legacy = self.new_version_task(original, first)
+        options = self.version_materials(first, approval=legacy)
+        run, second = self.invoke(self.pack("legacy-version.md"), first, extra=options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        latest = pathlib.Path(second["receipt"])
+        self.old_source = self.source.read_bytes()
+        self.old_snapshot = self.project / "version-2-source.snapshot"
+        self.old_snapshot.write_bytes(self.old_source)
+        options = self.version_materials(latest, approval=legacy, explicit=False,
+                                         revision=3, new_source=b"threshold = 0.75\n")
+        manifest = json.loads(self.manifest.read_bytes())
+        manifest["files"].append(pin(first))
+        events = self.project / "authorization-events"
+        events.mkdir()
+        migrated = write_json(events / "migrated-version.json",
+                              review_task.migrate_v1_approval(str(legacy), manifest["files"]))
+        manifest["files"].append(pin(migrated))
+        write_json(self.manifest, manifest)
+
+        before = len(closure.Proxy.requests)
+        run, third = self.invoke(self.pack("authorized-version.md"), latest,
+                                 extra=(*options, "--task-approval", str(migrated)))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(third["revision"], 3)
         self.assertEqual(len(closure.Proxy.requests), before + 1)
 
     def test_interrupted_version_initial_can_use_one_bound_replacement(self):

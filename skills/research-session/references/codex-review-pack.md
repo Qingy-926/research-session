@@ -86,7 +86,7 @@ python "$RS_SKILL_ROOT/scripts/audit_dispatch.py" \
 
 ### 受控格式纠正旁证
 
-取得明确的格式维护授权并核对既有请求上限后执行。先固定原回执 SHA，再运行：
+取得覆盖格式纠正请求的用户授权。沿用 v1 批准时，按原批准核对请求上限。固定原回执 SHA 后运行：
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/review_format.py" \

@@ -174,7 +174,7 @@ def inspect_card_v1(card, now):
                         "write_scope": option["write_scope"], "new_permissions": option["new_permissions"],
                         "action_ids": action_ids, "estimate_totals": totals,
                         "estimated_seconds_including_closeout": total_seconds,
-                        "fits_budget": True, "blockers": []})
+                        "blockers": []})
     if card["recommended_option"] not in option_ids:
         raise ValueError("recommendation is not a declared option")
     return checked, expires

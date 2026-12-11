@@ -6,7 +6,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `run-manifest.v1.json`：CLI 运行的脱敏 JSON 清单。只有 `status=gate_passed` 表示复核门通过。设置 `RESEARCH_SESSION_RUN_MANIFEST_DIR` 后，`audit_dispatch.py` 的适用命令写入新的 `<run_id>.json`。只读预检与 `--dry-run` 不写清单。
 - `recovery.v1.json`：暂停/恢复与错误语义的稳定字符串，逐项对应脚本真实输出；新增状态必须先改脚本再加枚举。
 - `task-approval.v2.json`：用户授权事件。
-- `authorization-revocation.v1.json`：按 SHA 绑定原批准的追加式撤销记录。
+- `authorization-revocation.v1.json`：追加式撤销记录，按路径与 SHA 绑定原批准和独立撤销决定（`approver`）。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
 
 ## 回执读取
@@ -19,9 +19,9 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 ## 授权事件
 
-用 [授权签发流程](../skills/research-session/references/independent-review.md#授权和累计整改)绑定用户决定与材料。复核发送和自主计划领取检查当前事件状态。撤销在项目根 `authorization-events` 追加记录。新批准用 `supersedes` 绑定旧批准；补发还用 `replacement_of` 绑定未知请求。版本复核把上一版通过回执纳入当前材料。自主计划把计划原字节纳入授权范围，再按动作依赖推进。
+按[授权签发流程](../skills/research-session/references/independent-review.md#授权和累计整改)使用 `issue`、`revoke` 或 `migrate` 在项目根的 `authorization-events` 追加记录。新批准用 `supersedes` 绑定前序批准。补发同时用 `replacement_of` 绑定待核对的未知请求。版本复核将上一版通过回执纳入当前材料。自主计划将计划原字节纳入授权范围，再按动作依赖推进。
 
-迁移时从已绑定的 v1 批准及清单调用 `review_task.migrate_v1_approval(path, files)`，将结果另存为 v2 事件。保留原批准、决定来源、历史回执与台账用于回放。
+当前操作先校验事件目录，再按 `revoked`、`superseded`、`active` 的顺序判定。发送复核和领取计划动作需要 `active`。`historical` 用于只读解释，沿用原批准、决定、回执与台账。
 
 ## 版本策略
 

@@ -4,23 +4,25 @@
 
 ### 授权和累计整改
 
-核实用户决定覆盖对象、复核点、本轮材料及接收方。在项目根创建 `authorization-events` 目录，按当前清单签发：
+核实用户决定覆盖对象、复核点、本轮材料及接收方。主会话从用户决定原件、[当前材料清单](review-evidence.md#正式送审材料)和获批的派发配置签发：
 
 ```powershell
-python -B "$RS_SKILL_ROOT/scripts/review_task.py" issue --output "<项目根>/authorization-events/<新批准>.json" --approver "<用户决定原件>" --inputs "<inputs.json>" --project-id "<项目身份>" --task-id "<任务ID>" --point 1
+python -B "$RS_SKILL_ROOT/scripts/review_task.py" issue --output "<项目根>/authorization-events/<新批准>.json" --approver "<用户决定原件>" --inputs "<inputs.json>" --project-id "<项目身份>" --task-id "<任务ID>" --point 1 --provider-config "<送审配置.json>"
+python -B "$RS_SKILL_ROOT/scripts/review_task.py" revoke --output "<项目根>/authorization-events/<撤销>.json" --approval "<原批准>" --approver "<独立撤销决定原件>"
+python -B "$RS_SKILL_ROOT/scripts/review_task.py" migrate --output "<项目根>/authorization-events/<迁移后批准>.json" --approval "<v1 批准>" --inputs "<含原批准、决定与材料的清单>"
 ```
 
-以 `--recipient` 绑定获批路由，将事件、决定和前序批准链纳入 `files`。材料或范围变化时，按新的用户决定签发事件并加 `--supersedes <上一批准>`。撤销时在同一目录追加 `research-session/authorization-revocation/v1`，按 `approval.path`、`approval.sha256` 和带时区的 `revoked_at` 记录。执行前查 `authorization_state=active`。旧批准迁移用 `review_task.migrate_v1_approval(path, files)` 另存，历史批准和回执继续用于解释旧判词。
+送审沿用获批路由。主会话把事件、决定和前序批准链纳入最终清单的 `files`。材料或范围变化时，按新的用户决定签发事件并加 `--supersedes <上一批准>`。撤销使用独立决定原件和新输出路径。迁移后保留原批准和历史回执。
 
 ### 一条命令推进一个复核点
 
 ```bash
 python "$RS_SKILL_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews>" \
-  --point <1|2|3> --review-id "<对象 ID>" --pack "<包>" --inputs "<输入清单>" \
-  --task-approval "<批准>" [--previous "<上一回执>"] [--preregistration "<预注册原件>"]
+  --point 1 --review-id "<对象 ID>" --pack "<包>" --inputs "<输入清单>" \
+  --task-approval "<批准>" --provider-config "<送审配置.json>" --dry-run
 ```
 
-首次加 `--dry-run`，检查 `stage` 和 `next_action`。原件或插件有变、更早的回执仍需解释时，用 [只读预检](continuity-version-review.md)。请求方按 `work_order` 修复并验证，已生成的 `draft` 用于下一轮。判词以 `review_completed` 与 `gate_passed` 为准。等待期间推进当前独立且已授权的工作。
+按实际复核点传 `--point`，接续带 `--previous`，有冻结协议时带 `--preregistration`。检查 `stage`、`next_action` 与 `requirements.authorization_state=active` 后移除 `--dry-run`。原件或插件有变、更早的回执仍需解释时，用[只读预检](continuity-version-review.md)。按 `work_order` 修复验证，将 `draft` 用于下一轮。判词看 `review_completed` 与 `gate_passed`。等待期间推进独立且已授权的工作。
 
 `decision_point` 非空时用宿主原生提问卡呈现 `decision_reason` 和 `decision_choices`。代码区分科学口径变化、同一问题两次未过且无新证据、故障解除确认、受控原件缺失。收到 `preregistration_drift` 时先比对科学含义；确认有变化才传 `--scientific-scope-changed`。普通预检错误按 `next_action` 本地修复。
 
@@ -58,7 +60,7 @@ python "$RS_SKILL_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews>"
 
 当前阻断逐项绑定实质改动或新证据。制备增量包时提交实际 diff、原始证据与本轮成功验证；在 `remediation_progress` 填 `finding_id/path/verification`。沿用对象与复核点，以 `--previous` 绑定上一轮；需要复算争议时按[证据格式](review-evidence.md#状态与争议)在同轮提交。
 
-T4 按[版本复核接口](continuity-version-review.md#authorization)绑定上一版通过回执、新材料和消费证据。宿主核实终态后用 `audit_dispatch.py --register-task-stop <终态记录> --task-approval <最终批准>` 登记；恢复使用[跨任务接续](continuity-version-review.md#resuming-an-explicitly-stopped-task)。
+T4 按[版本复核接口](continuity-version-review.md#authorization)绑定上一版通过回执、新材料和消费证据。历史 v1 任务的终态登记和恢复见[跨任务接续](continuity-version-review.md#resuming-an-explicitly-stopped-task)。
 
 ### 复核全面性与不得无据扩张
 

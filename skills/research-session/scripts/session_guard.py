@@ -8,12 +8,15 @@ connection or executes a plan action; closing the session stops all progress.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,6 +35,62 @@ HEX = re.compile(r"[0-9a-f]{64}")
 
 class GuardError(ValueError):
     pass
+
+
+LOCK_TIMEOUT_SECONDS = 10
+
+
+@contextlib.contextmanager
+def state_lock(state_path):
+    path = Path(str(state_path) + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    try:
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    if not handle.read(1):
+                        handle.write(b"\0")
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise GuardError("state file is locked: " + str(state_path))
+                time.sleep(0.05)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+
+def locked(func):
+    @functools.wraps(func)
+    def wrapper(args):
+        with state_lock(args.state):
+            return func(args)
+
+    return wrapper
 
 
 def emit(value, code=0):
@@ -185,6 +244,11 @@ def validate_plan(plan):
         if not isinstance(requires, list) or any(not isinstance(item, str) or not item.strip()
                                                 for item in requires):
             raise GuardError("action requires must be a text list: " + action_id)
+        if v2 and action["phase"] == "extension":
+            if not requires:
+                raise GuardError("extension must depend on an earlier action: " + action_id)
+            if not action.get("condition", "").strip():
+                raise GuardError("extension needs a trigger condition: " + action_id)
         if len(set(requires)) != len(requires):
             raise GuardError("action repeats a dependency: " + action_id)
         for dependency in requires:
@@ -256,9 +320,12 @@ def validate_plan_authorization(plan, plan_pin, approval, approval_pin):
     checked, _ = review_task.approval_record_v2(path, files, approval_pin["sha256"])
     if checked.get("replacement_of") is not None:
         raise GuardError("a replacement authorization covers its bound review request")
-    from review_ledger import project_root_for_path
+    from review_ledger import project_identity, project_root_for_path
 
-    state = review_task.authorization_state(path, files, project_root=project_root_for_path(plan_pin["path"]))
+    root = project_root_for_path(path) or project_root_for_path(plan_pin["path"])
+    if root is not None and project_identity(root) != checked["project_id"]:
+        raise GuardError("authorization does not bind the event project's identity")
+    state = review_task.authorization_state(path, files, project_root=root)
     if state != "active":
         raise review_task.InactiveAuthorization(state)
     return state
@@ -414,6 +481,7 @@ def public_action(action):
                                          "requires", "phase", "status", "condition") if key in action}
 
 
+@locked
 def start(args):
     raw_plan, plan = read_json(args.plan)
     raw_approval, approval = read_json(args.approval)
@@ -489,6 +557,7 @@ def cmd_next(args):
                  **availability, "execution_enabled": False})
 
 
+@locked
 def cmd_claim(args):
     state = load_state(args.state)
     require_active(state)
@@ -507,6 +576,7 @@ def cmd_claim(args):
                  **({"authorization_state": authorization} if authorization else {})})
 
 
+@locked
 def cmd_complete(args):
     state = load_state(args.state)
     if state["status"] == "paused":
@@ -528,6 +598,7 @@ def cmd_complete(args):
                                              for item in state["actions"].values())})
 
 
+@locked
 def cmd_fail(args):
     state = load_state(args.state)
     require_active(state)
@@ -552,10 +623,13 @@ def cmd_fail(args):
                  "action": public_action(action), "execution_enabled": False})
 
 
+@locked
 def cmd_pause(args):
     state = load_state(args.state)
     if state["status"] != "running":
         raise GuardError("only a running session can pause: " + state["status"])
+    if state.get("plan_schema") == PLAN_V2_SCHEMA:
+        verify_bindings(state)
     reason = text(args.reason, "pause reason")
     state["status"] = "paused"
     state["pause_reason"] = reason

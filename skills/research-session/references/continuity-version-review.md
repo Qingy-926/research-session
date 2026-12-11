@@ -130,7 +130,7 @@ A verified per-action decision uses the same record without `task_approval`
 and applies only to the stated action. For a successor approval, bind its
 immediate predecessor by path and SHA-256 and follow the claimed approval chain.
 
-### Starting a new task from a passed revision
+### Starting a legacy v1 task from a passed revision
 
 When the old task cannot cover a new version review, obtain separate approval
 for a new autonomous task scoped to this object and point. Its initial approval
@@ -145,16 +145,16 @@ uses a new `task_id` and `started_at`, binds the new user decision, and includes
 ```
 
 Bind all historical approval records and their decision sources. The first send
-uses the bound pass as its version predecessor. Historical request limits govern
-the old task. The new task omits legacy count fields and follows the existing
-checks for same-object claims, fresh progress and repeated or unresolved attempts.
+uses the bound pass as its version predecessor. Apply the original v1 limits to
+the old task and check same-object claims, fresh progress and unresolved attempts.
 
 ## Report and consumer contracts
 
 ### Resuming an explicitly stopped task
 
-A newly approved autonomous task may include an optional `resumption` in its
-initial `research-session/review-task/v1` record:
+For legacy v1 recovery, record the verified terminal state with
+`audit_dispatch.py --register-task-stop <terminal> --task-approval <final-v1-approval>`.
+The initial `research-session/review-task/v1` successor binds `resumption`:
 
 ```json
 {

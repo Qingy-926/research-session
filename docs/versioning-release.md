@@ -7,7 +7,7 @@
 - **MAJOR**：删除或改义公共契约字段/枚举、改变暂停恢复或错误语义、移除技能、清单元数据不兼容、必须重新配置才能运行。
 - **MINOR**：新增技能、新增可选契约字段、新增默认关闭的能力，现有配置和回执继续可用。
 - **PATCH**：文档、测试、无行为变化的修复；复核合同、科研门和轮次语义保持不变。
-- 包内 `plugin.json`、`skills/research-session/SKILL.md` 的版本行与 `CHANGELOG.md` 必须同步；不一致按预检失败处理。安装和宿主验收只覆盖 Codex 与 Claude；旧清单仅保留包格式兼容。
+- 同步 Codex 与 Claude 清单、`skills/research-session/SKILL.md` 的版本行和 `CHANGELOG.md`。安装和宿主验收覆盖 Codex 与 Claude。
 
 ## 2. 发布流程
 

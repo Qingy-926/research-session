@@ -17,7 +17,8 @@ online calls through a host/provider.
 - Route end-to-end progression from the entry skill; review stays an event at the three fixed points and risk triggers.
 - Bind v2 approvals to the user's decision, material hashes and review scope. Discover append-only revocation and supersession before sending. Bind each replacement to a new decision and its unknown request.
 - Continue reading historical v1 approvals and receipts. Guard v2 autonomous plans by action dependency and active authorization.
-- Report resource estimates when available and omit unknown cost totals. Check Markdown links, reference coverage, duplicate normative lines and Python compilation offline.
+- Add `migrate` and `revoke` commands, bind revocation to a distinct user decision, and reject unreadable or invalid authorization events before new actions.
+- Report resource estimates when available and omit unknown cost totals. Remove the legacy `fits_budget` preview flag. Check Markdown links, reference coverage, duplicate normative lines and Python compilation offline.
 - Package the Codex and Claude manifests. Remove the legacy Trae manifest.
 
 ## [7.11.0] - local source date: 2026-12-09
