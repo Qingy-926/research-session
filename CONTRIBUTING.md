@@ -16,7 +16,7 @@ standard-library scripts, no runtime dependencies, no telemetry.
 From the repository root, offline:
 
 ```bash
-python -m pytest tests skills/research-session/tests -p no:cacheprovider -q -ra
+python -m pytest tests -p no:cacheprovider -q -ra
 ```
 
 Documentation-only checks:
@@ -66,9 +66,9 @@ Any contribution must preserve:
 
 1. Create `skills/<skill-name>/SKILL.md` with `name` and `description` front matter; the
    directory name must equal the front-matter `name`.
-2. Add a routing row to `skills/research-session/SKILL.md` only if the skill is user-facing.
+2. Add a routing row to [the canonical entry](references/entry/research-session.md) only if the skill is user-facing.
    This changes the rules digest: recompute it and update
-   `skills/research-session/references/review-rules-compatibility.json`, documenting why the
+   `references/review/review-rules-compatibility.json`, documenting why the
    digest changed and whether continuation is allowed.
 3. Update the README capability matrix and the version in both manifests when releasing.
 4. Add or update an offline test so the structural checks stay green.

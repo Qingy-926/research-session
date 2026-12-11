@@ -1,26 +1,26 @@
 # 版本、发布与回滚
 
-本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **7.13.0**。本机部署与公开发布分别记录，真实宿主在线调用仍未验证。
+本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **8.0.0**，是本地候选。本机部署、公开发布及真实宿主调用分别验收。
 
 ## 1. 语义化版本
 
 - **MAJOR**：删除或改义公共契约字段/枚举、改变暂停恢复或错误语义、移除技能、清单元数据不兼容、必须重新配置才能运行。
 - **MINOR**：新增技能、新增可选契约字段、新增默认关闭的能力，现有配置和回执继续可用。
 - **PATCH**：文档、测试、无行为变化的修复；复核合同、科研门和轮次语义保持不变。
-- 同步 Codex 与 Claude 清单、`skills/research-session/SKILL.md` 的版本行和 `CHANGELOG.md`。安装和宿主验收覆盖 Codex 与 Claude。
+- 同步 Codex 与 Claude 清单、`references/entry/research-session.md` 的版本行和 `CHANGELOG.md`。安装和宿主验收覆盖 Codex 与 Claude。
 
 ## 2. 发布流程
 
 1. **候选冻结**：功能与文档冻结，只接受发布阻断修复；`CHANGELOG.md` 写好对应版本段落。
 2. **全量离线测试**：在插件根执行
-   `python -m pytest tests skills/research-session/tests -p no:cacheprovider -q -ra`，
+   `python -m pytest tests -p no:cacheprovider -q -ra`，
    要求 failed=0；每个 skip 必须有明确理由（宿主加载、平台专有内核路径、真实 provider 等）。
 3. **隐私与许可扫描**：确认无本机绝对路径、私有项目名、真实令牌、真实台账、缓存或 `.bak`；核对 [LICENSE](../LICENSE) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 未被改动或遗漏。
 4. **打包**：运行 `python tools/package_release.py`，生成 `dist/research-session-<version>.zip`。纳入目录和排除规则见 `INCLUDE_DIRS`、`INCLUDE_FILES` 与 `exclusion_reason()`。公开包使用 Codex 与 Claude 清单。
 5. **计算 SHA-256**：脚本同时写入 `<zip>.sha256` 与 `<version>.manifest.json`；记录两者，并确认同一版本的两次打包哈希一致。
 6. **打标签**：使用附注标签 `vX.Y.Z`，标签说明即发布说明的权威摘要。
 7. **发布说明**：对应 `CHANGELOG.md`，逐项列出迁移影响、破坏性变更与未验证项；不得把未验证能力写成已通过。
-8. **发布后核对**：从发布包（而非源目录）做一次离线冒烟：版本识别、21 个技能可见、契约文件齐全、`audit_dispatch.py --probe` 在未配置 provider 时拒绝且不发起请求。
+8. **发布后核对**：从发布包（而非源目录）做一次离线冒烟：版本识别、24 个技能入口及其正文可读、契约文件齐全、`audit_dispatch.py --probe` 在未配置 provider 时拒绝且不发起请求。
 
 未执行的步骤（例如 GitHub Actions 在线运行、公开下载、市场上架）只能在发布说明里标注为未验证，不能写成已完成。
 
@@ -54,7 +54,7 @@ Windows PowerShell：
 Get-FileHash .\dist\research-session-6.3.0.zip -Algorithm SHA256
 ```
 
-运行 `python tools/package_release.py --check-only` 检查两个宿主的版本、21 个技能、必需路径和解包内容。`verify_archive()` 执行解包验收。
+运行 `python tools/package_release.py --check-only` 检查两份清单的版本、24 个技能、三份角色适配器、入口所指正文与解包内容。`verify_archive()` 执行解包验收。
 
 CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。GitHub Actions 状态以对应提交的运行记录为准；本机离线通过不代表在线 CI 已运行。
 
@@ -72,7 +72,7 @@ CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × 
 ```bash
 cd dist && sha256sum -c research-session-<old>.zip.sha256
 # 解压旧包，整体替换插件目录；保留项目内的台账、回执与证据目录
-python -m pytest tests skills/research-session/tests -p no:cacheprovider -q -ra
+python -m pytest tests -p no:cacheprovider -q -ra
 ```
 
 ## 4. 公共契约弃用

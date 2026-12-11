@@ -8,7 +8,7 @@ import pytest
 
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-DISPATCH = PLUGIN_ROOT / "skills" / "research-session" / "scripts" / "audit_dispatch.py"
+DISPATCH = PLUGIN_ROOT / "scripts" / "audit_dispatch.py"
 
 
 def load_dispatch():
@@ -54,7 +54,7 @@ def test_provider_config_binds_public_route_and_reads_secret_only_from_env(tmp_p
 def test_public_runtime_has_no_private_machine_defaults():
     paths = [
         DISPATCH,
-        PLUGIN_ROOT / "skills" / "research-session" / "references" / "plugin-invocation.md",
+        PLUGIN_ROOT / "references" / "plugin-invocation.md",
         PLUGIN_ROOT / "references" / "local-method-library.md",
     ]
     forbidden = ("huawei" "-curated", "HUA" "WEI", "project-" "028", "Project-" "028",

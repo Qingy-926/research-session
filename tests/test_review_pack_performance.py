@@ -3,7 +3,7 @@ import tracemalloc
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/research-session/scripts/review_evidence.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/review_evidence.py"
 
 
 def test_pack_lint_reads_each_marker_without_copying_the_entire_prefix():

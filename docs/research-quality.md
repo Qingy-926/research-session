@@ -1,8 +1,8 @@
 # 检索、证据与科研判断
 
 5.1.0 在原精读、查新、审稿入口中加入两份按需参考：
-[检索与正文证据](../skills/research-session/references/retrieval-evidence.md)与
-[主张与证据](../skills/research-session/references/claim-evidence.md)。
+[检索与正文证据](../references/retrieval-evidence.md)与
+[主张与证据](../references/claim-evidence.md)。
 它们使用已有项目记录和工具，不新增模型服务、全文库或科研批准门。
 只有少量素材的局部问答无需展开完整综述。
 
@@ -39,7 +39,7 @@
 从实际加载的技能目录调用：
 
 ```bash
-python -B "$RS_SKILL_ROOT/scripts/evidence_context.py" \
+python -B "$PLUGIN_ROOT/scripts/evidence_context.py" \
   --sources sources.json --id source-a --max-chars 16000
 ```
 

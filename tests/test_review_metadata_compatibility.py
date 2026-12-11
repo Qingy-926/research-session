@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 
-SKILL = Path(__file__).resolve().parents[1] / "skills" / "research-session"
-MANIFEST = SKILL / "references" / "review-rules-compatibility.json"
+SKILL = Path(__file__).resolve().parents[1]
+MANIFEST = SKILL / "references/review" / "review-rules-compatibility.json"
 sys.path.insert(0, str(SKILL / "scripts"))
 import rule_sources
 

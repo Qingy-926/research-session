@@ -66,7 +66,7 @@ def skill_names():
 
 def test_skill_inventory_matches_readme_capability_matrix():
     names = skill_names()
-    assert len(names) == 21, sorted(names)
+    assert len(names) == 24, sorted(names)
     assert "research-session" in names
 
     readme = read(ROOT / "README.md")
@@ -85,7 +85,7 @@ def test_manifests_and_skill_version_agree():
         assert manifest["license"] == "Apache-2.0", host
         assert manifest["repository"] == REPO_URL, host
 
-    skill_text = read(SKILLS / "research-session" / "SKILL.md")
+    skill_text = read(ROOT / "references/entry/research-session.md")
     assert "版本 v%s" % version in skill_text
 
     changelog = read(ROOT / "CHANGELOG.md")
@@ -96,9 +96,9 @@ def test_only_current_version_declarations_are_bound():
     version = json.loads(read(MANIFESTS["codex"]))["version"]
     declarations = {
         "README.md": ("当前 **%s**" % version, "Version **%s**" % version),
-        "docs/install.md": ("当前 `%s`" % version, "技能文件声明的 `%s`" % version),
+        "docs/install.md": ("当前 `%s`" % version, "入口正文声明的 `%s`" % version),
         "docs/versioning-release.md": ("当前源树版本为 **%s**" % version,),
-        "skills/research-session/SKILL.md": ("版本 v%s" % version,),
+        "references/entry/research-session.md": ("版本 v%s" % version,),
     }
     for relative, expected in declarations.items():
         text = read(ROOT / relative)
@@ -172,14 +172,14 @@ def test_local_links_and_repo_paths_exist():
             assert (ROOT / token).exists(), (doc.name, token)
 
 
-def test_continuity_guide_resolves_in_skill_only_installation(tmp_path):
+def test_continuity_guide_resolves_in_plugin_installation(tmp_path):
     import shutil
 
     installed = tmp_path / "research-session"
-    shutil.copytree(SKILLS / "research-session" / "references", installed / "references")
-    guide = installed / "references" / "continuity-version-review.md"
-    for name in ("independent-review.md", "plugin-invocation.md"):
-        source = guide.with_name(name)
+    shutil.copytree(ROOT / "references", installed / "references")
+    guide = installed / "references/review/continuity-version-review.md"
+    for name in ("review/independent-review.md", "plugin-invocation.md"):
+        source = installed / "references" / name
         links = [target for target in LINK.findall(read(source)) if "continuity-version-review.md" in target]
         assert links, name
         for target in links:

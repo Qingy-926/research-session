@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skills" / "research-session"
+SKILL = ROOT
 sys.path.insert(0, str(SKILL / "scripts"))
 import rule_sources
 import audit_dispatch
@@ -56,7 +56,7 @@ def test_removing_a_required_file_is_detected():
 def test_criteria_references_exist_in_the_tree():
     for name in REQUIRED_CRITERIA:
         assert (SKILL / name).is_file(), name
-    independent = (SKILL / "references/independent-review.md").read_text(encoding="utf-8")
+    independent = (SKILL / "references/review/independent-review.md").read_text(encoding="utf-8")
     manuscript = (SKILL / "references/manuscript-writing.md").read_text(encoding="utf-8")
     assert "paper-audit.md" in independent
     assert "independent-review.md" in manuscript and "point 3" in manuscript
@@ -68,7 +68,7 @@ def test_every_bound_file_exists():
 
 
 def test_reference_argument_does_not_duplicate_a_bound_file():
-    reference = SKILL / "references" / "codex-review-pack.md"
+    reference = SKILL / "references/review" / "codex-review-pack.md"
     resolved = rule_sources.paths(str(SKILL), str(reference))
     assert len(resolved) == len({os.path.normcase(path) for path in resolved})
     assert rule_sources.digest(str(SKILL), str(reference)) == rule_sources.digest(str(SKILL))
@@ -77,7 +77,7 @@ def test_reference_argument_does_not_duplicate_a_bound_file():
 def test_digest_is_line_ending_independent(tmp_path):
     copied = tmp_path / "skill"
     shutil.copytree(SKILL, copied, ignore=shutil.ignore_patterns("__pycache__"))
-    reference = copied / "references" / "codex-review-pack.md"
+    reference = copied / "references/review" / "codex-review-pack.md"
     before = rule_sources.digest(str(copied), str(reference))
     for name in rule_sources.RULE_FILES:
         path = copied / name
@@ -89,8 +89,8 @@ def test_contract_ignores_release_prose_but_binds_criteria(tmp_path):
     source = SKILL / "references"
     reference = tmp_path / "codex-review-pack.md"
     paper = tmp_path / "paper-audit.md"
-    for path in (reference, paper):
-        shutil.copyfile(source / path.name, path)
+    shutil.copyfile(source / "review" / reference.name, reference)
+    shutil.copyfile(source / paper.name, paper)
 
     def digest():
         return rule_sources.contract_digest(reference, paper, audit_dispatch.load_checklist,

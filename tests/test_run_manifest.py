@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "skills" / "research-session" / "scripts"
+SCRIPTS = ROOT / "scripts"
 SENSITIVE_ENV = ("RESEARCH_SESSION_PROVIDER_CONFIG", "RESEARCH_SESSION_RESPONSES_URL",
                  "RESEARCH_SESSION_MODEL", "RESEARCH_SESSION_API_KEY", "RESEARCH_SESSION_API_KEY_ENV")
 

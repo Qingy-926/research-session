@@ -35,13 +35,14 @@ def test_review_guides_stay_within_measured_limits(report):
 
 def test_text_audit_flags_broken_anchors_and_length_growth(tmp_path):
     entry = tmp_path / "skills/research-session/SKILL.md"
-    guide = entry.parent / "references/independent-review.md"
+    guide = tmp_path / "references/review/independent-review.md"
     guide.parent.mkdir(parents=True)
-    entry.write_text("[good](references/independent-review.md#send)\n"
-                     "[bad](references/independent-review.md#obsolete)\n", encoding="utf-8")
+    entry.parent.mkdir(parents=True)
+    entry.write_text("[good](../../references/review/independent-review.md#send)\n"
+                     "[bad](../../references/review/independent-review.md#obsolete)\n", encoding="utf-8")
     guide.write_text("# Send\n" + "word " * 5000, encoding="utf-8")
     result = audit(tmp_path)
     assert result["broken_anchors"] == [{"source": "skills/research-session/SKILL.md",
-                                         "target": "references/independent-review.md#obsolete"}]
+                                         "target": "../../references/review/independent-review.md#obsolete"}]
     assert [item["path"] for item in result["length_violations"]] == [
-        "skills/research-session/references/independent-review.md"]
+        "references/review/independent-review.md"]

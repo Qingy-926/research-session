@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/research-session/scripts/research_figure.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/research_figure.py"
 
 
 def invoke(tmp_path, rows, *options):

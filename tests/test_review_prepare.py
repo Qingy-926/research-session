@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/research-session/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 PACK = b"# Candidate\r\n<!-- research-example -->\r\n```text\r\nexample\r\n```\r\n"
 
 

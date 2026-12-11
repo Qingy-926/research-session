@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/research-session/scripts/evidence_context.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/evidence_context.py"
 
 
 def module():

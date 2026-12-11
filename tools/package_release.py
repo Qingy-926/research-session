@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import sys
 import tempfile
 import zipfile
@@ -22,9 +23,11 @@ DEFAULT_OUT = ROOT / "dist"
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 FILE_MODE = 0o100644
 COMPRESS_LEVEL = 9
-EXPECTED_SKILLS = 21
+WORKFLOW_IDS = ("idea-to-prereg", "run-to-ledger", "repro-audit")
+ROLE_IDS = ("lead", "executor", "reviewer")
+EXPECTED_SKILLS = 24
 
-INCLUDE_DIRS = (".codex-plugin", ".claude-plugin", "skills", "scripts",
+INCLUDE_DIRS = (".codex-plugin", ".claude-plugin", "skills", "workflows", "roles", "scripts",
                 "references", "contracts", "assets", "hooks", "docs", ".github",
                 "tests", "tools")
 INCLUDE_FILES = ("LICENSE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",
@@ -121,6 +124,40 @@ def build_archive(root, files):
     return buffer.getvalue()
 
 
+def verify_layered_payload(root: Path) -> None:
+    """Check that each discovered entry points at its canonical shipped body."""
+    root = root.resolve()
+    workflows = {name: f"workflows/{name}/WORKFLOW.md" for name in WORKFLOW_IDS}
+    adapters = {f"roles/adapters/claude/{name}.md": f"roles/{name}/ROLE.md" for name in ROLE_IDS}
+    targets = {**workflows, "research-scout": workflows["idea-to-prereg"],
+               "research-run": workflows["run-to-ledger"], "research-copilot": "roles/lead/ROLE.md",
+               "research-reviewer": "roles/reviewer/ROLE.md",
+               "research-session": "references/entry/research-session.md"}
+    if read_json(root / ".claude-plugin/plugin.json").get("agents") != [f"./{name}" for name in adapters]:
+        raise PackageError("Claude manifest does not declare the three role adapters")
+    skills = {entry.parent.name: entry for entry in root.glob("skills/*/SKILL.md")}
+    if len(skills) != EXPECTED_SKILLS or not targets.keys() <= skills.keys():
+        raise PackageError(f"expected {EXPECTED_SKILLS} skills including all named entries")
+    entries = {path: targets.get(name, f"references/methods/{name}.md") for name, path in skills.items()}
+    entries.update({root / path: target for path, target in adapters.items()})
+    for path, expected in entries.items():
+        relative = path.relative_to(root)
+        if not path.is_file():
+            raise PackageError(f"missing entry: {relative.as_posix()}")
+        header, delimiter, body = path.read_text(encoding="utf-8").partition("\n---\n")
+        name = path.parent.name if path.name == "SKILL.md" else path.stem
+        if not delimiter or not header.startswith("---\n") or f"name: {name}" not in header.splitlines():
+            raise PackageError(f"invalid entry metadata: {relative.as_posix()}")
+        links = re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", body)
+        if len(links) != 1 or Path(links[0]).anchor:
+            raise PackageError(f"entry must reference one relative body: {relative.as_posix()}")
+        target = (path.parent / links[0]).resolve()
+        if not target.is_relative_to(root) or target.relative_to(root).as_posix() != expected:
+            raise PackageError(f"invalid entry target: {relative.as_posix()} -> {links[0]}")
+        if not target.is_file():
+            raise PackageError(f"missing entry target: {expected}")
+
+
 def verify_archive(payload, version, expected_names):
     with tempfile.TemporaryDirectory(prefix="research-session-verify-") as tmp:
         target = Path(tmp)
@@ -143,9 +180,7 @@ def verify_archive(payload, version, expected_names):
         if extracted_version != version:
             raise PackageError("extracted manifest version %s differs from %s"
                                % (extracted_version, version))
-        skills = sorted((target / "skills").glob("*/SKILL.md"))
-        if len(skills) != EXPECTED_SKILLS:
-            raise PackageError("expected %d skills, found %d" % (EXPECTED_SKILLS, len(skills)))
+        verify_layered_payload(target)
         for relative in expected_names:
             extracted = target / relative
             if digest_bytes(extracted.read_bytes()) != digest_bytes(

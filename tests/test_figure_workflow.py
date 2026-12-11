@@ -7,8 +7,8 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "skills/research-session/scripts/figure.py"
-EXAMPLES = SCRIPT.parent.parent / "templates/examples"
+SCRIPT = ROOT / "scripts/figure.py"
+EXAMPLES = SCRIPT.parent.parent / "references/templates/examples"
 
 
 def run(*arguments):

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/research-session/scripts/research_diagram.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/research_diagram.py"
 SVG = {"s": "http://www.w3.org/2000/svg"}
 
 

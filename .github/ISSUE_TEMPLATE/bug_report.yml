@@ -23,7 +23,7 @@ body:
       label: Steps to reproduce
       description: Exact commands or skill invocations. Use synthetic data only.
       placeholder: |
-        1. Run `python skills/research-session/scripts/audit_dispatch.py --probe`
+        1. Run `python scripts/audit_dispatch.py --probe`
         2. Observe ...
     validations:
       required: true

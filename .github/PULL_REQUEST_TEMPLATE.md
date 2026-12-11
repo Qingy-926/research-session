@@ -12,7 +12,7 @@
 
 ## Checklist
 
-- [ ] `python -m pytest tests skills/research-session/tests -p no:cacheprovider -q -ra` passes.
+- [ ] `python -m pytest tests -p no:cacheprovider -q -ra` passes.
 - [ ] Both plugin manifests still agree on version, license, repository, and metadata.
 - [ ] README capability matrix and skill links still match the `skills/` tree.
 - [ ] `CHANGELOG.md` updated for the affected version.

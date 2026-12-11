@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "skills" / "research-session" / "scripts"
+SCRIPTS = ROOT / "scripts"
 GUARD = SCRIPTS / "claim_citation_guard.py"
 
 

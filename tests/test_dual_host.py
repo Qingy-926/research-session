@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 CONTRACTS = ROOT / "contracts"
-SCRIPTS = SKILLS / "research-session" / "scripts"
+SCRIPTS = ROOT / "scripts"
 MANIFESTS = {
     "claude": ROOT / ".claude-plugin" / "plugin.json",
     "codex": ROOT / ".codex-plugin" / "plugin.json",
@@ -26,7 +26,6 @@ PROVIDER_ENV = ("RESEARCH_SESSION_PROVIDER_CONFIG", "RESEARCH_SESSION_RESPONSES_
                 "RESEARCH_SESSION_RUN_MANIFEST_DIR", "RESEARCH_SESSION_LEDGER_DIR")
 BACKTICK = re.compile(r"`([^`\n]+)`")
 LINK = re.compile(r"\]\(([^)\s#]+)\)")
-ROUTE_PATH = re.compile(r"^(?:skills|references)/[A-Za-z0-9._/-]+$")
 
 
 def load_script(module_name, filename):
@@ -66,7 +65,7 @@ def test_both_manifests_exist_and_declare_the_same_public_metadata(manifests):
     for path in MANIFESTS.values():
         assert path.is_file(), path
     for key in ("name", "version", "description", "author", "repository", "license",
-                "keywords", "skills", "interface"):
+                "keywords", "homepage"):
         assert manifests["claude"][key] == manifests["codex"][key], key
     manifest = manifests["codex"]
     assert manifest["name"] == "research-session"
@@ -76,11 +75,15 @@ def test_both_manifests_exist_and_declare_the_same_public_metadata(manifests):
     for value in (manifest["author"]["name"], manifest["interface"]["developerName"]):
         assert value.strip() and value.strip().casefold() not in PLACEHOLDERS
     assert (ROOT / manifest["skills"]).resolve() == SKILLS.resolve()
+    assert "interface" not in manifests["claude"]
+    assert "skills" not in manifests["claude"]  # Claude uses the default discovery directory.
+    assert manifests["claude"]["agents"] == [f"./roles/adapters/claude/{name}.md"
+                                            for name in ("lead", "executor", "reviewer")]
 
 
 def test_skill_discovery_matches_the_manifest_path(manifests):
     skill_files = sorted(SKILLS.glob("*/SKILL.md"))
-    assert len(skill_files) == 21
+    assert len(skill_files) == 24
     names = set()
     for path in skill_files:
         fields = read_skill_header(path)
@@ -88,24 +91,27 @@ def test_skill_discovery_matches_the_manifest_path(manifests):
         assert fields.get("description"), path
         names.add(fields["name"])
     assert "research-session" in names
-    assert len(names) == 21
+    assert len(names) == 24
     declared = (ROOT / manifests["codex"]["skills"]).resolve()
     assert {path.parent.name for path in declared.glob("*/SKILL.md")} == names
 
 
 def test_entry_skill_routes_point_to_existing_files():
-    entry = SKILLS / "research-session" / "SKILL.md"
+    entry = ROOT / "references/entry/research-session.md"
     text = entry.read_text(encoding="utf-8")
-    candidates = [match.group(1).strip() for match in BACKTICK.finditer(text)]
-    candidates += [match.group(1).strip() for match in LINK.finditer(text)]
+    candidates = [match.group(1) for match in LINK.finditer(text)]
     checked = []
     for value in candidates:
-        if not ROUTE_PATH.match(value):
+        if not value.startswith("../"):
             continue
-        assert (entry.parent / value).resolve().exists(), value
-        checked.append(value)
+        target = (entry.parent / value).resolve()
+        assert target.is_relative_to(ROOT) and target.is_file(), value
+        checked.append(target.relative_to(ROOT).as_posix())
     assert len(checked) >= 5
     assert any(value.startswith("references/") for value in checked)
+    assert {f"workflows/{name}/WORKFLOW.md" for name in (
+        "idea-to-prereg", "run-to-ledger", "repro-audit",
+    )} <= set(checked)
     routed_skills = {match.group(1).strip() for match in BACKTICK.finditer(text)}
     skill_names = {path.parent.name for path in SKILLS.glob("*/SKILL.md")}
     assert routed_skills & (skill_names - {"research-session"})

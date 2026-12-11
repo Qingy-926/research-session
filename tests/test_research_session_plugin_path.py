@@ -9,7 +9,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 def test_linked_shared_entry_finds_the_complete_plugin(tmp_path):
     shared = tmp_path / "shared-entry"
-    target = PLUGIN_ROOT / "skills" / "research-session"
+    target = PLUGIN_ROOT
     if os.name == "nt":
         subprocess.run(["cmd", "/c", "mklink", "/J", str(shared), str(target)],
                        capture_output=True, check=True)

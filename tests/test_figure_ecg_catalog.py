@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 
-SKILL = Path(__file__).resolve().parents[1] / "skills/research-session"
+SKILL = Path(__file__).resolve().parents[1]
 SCRIPT = SKILL / "scripts/figure.py"
-TEMPLATES = SKILL / "templates"
+TEMPLATES = SKILL / "references/templates"
 SVG = {"s": "http://www.w3.org/2000/svg"}
 CATALOG = [
     ("ecg-stacked", "Repro record B", ("record-a.csv", "record-b.csv", "peaks.csv")),

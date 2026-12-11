@@ -10,6 +10,12 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+## [8.0.0] - local source date: 2026-12-11
+
+- Split workflow and role instructions from discovery entries. Add `idea-to-prereg`, `run-to-ledger`, and `repro-audit`; retain all 21 existing skill names as entry aliases or method links.
+- Discover three Claude plugin agents and include the workflow and role bodies in the release and installation payloads. Subagent advice does not replace formal review.
+- Breaking change: the body of every `SKILL.md` moved. See the [migration and rollback guide](docs/migration-8.md) before changing direct file links. Review contracts, ledgers and authorization events keep their existing semantics.
+
 ## [7.13.0] - local source date: 2026-12-10
 
 - Add `research-copilot`, a natural-language stage workflow that advances the next authorized action from question to manuscript.

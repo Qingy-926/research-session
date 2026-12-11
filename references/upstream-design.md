@@ -9,3 +9,5 @@
 | wanshuiyin/Auto-claude-code-research-in-sleep | `341f914024d270dc5c8fa51337d1ad38829273aa`，MIT，Copyright 2026 wanshuiyin | 参考 `research-refine` 的研究问题锚定、方法精炼与主张驱动实验；不引入睡眠期间无人值守链、指定模型、多智能体循环或评分门槛。 |
 
 官方 Skill 设计说明：`https://developers.openai.com/plugins/build/skills` 与 `https://developers.openai.com/plugins/concepts/skills`。按目标、输入和成功标准拆分；发现由元数据引导，是否在当前会话加载需实际核验。
+
+8.0.0 把本项目原有的推进、登记和复现规则整理为命名工作流，把主控、执行和审稿写成跨宿主角色卡。上表材料仍只作设计对照，未移植正文、代码、自动委派链或评分。

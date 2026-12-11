@@ -1,0 +1,14 @@
+{
+  "$id": "https://github.com/Qingy-926/research-session/contracts/workflow-stages.v1.json",
+  "contract_version": "v1",
+  "workflows": {
+    "idea-to-prereg": {"title": "选题定案", "stages": ["scope", "options", "design", "prereg"]},
+    "run-to-ledger": {"title": "执行登记", "stages": ["preflight", "run", "verify", "record"]},
+    "repro-audit": {"title": "复现审计", "stages": ["L0", "L1", "L2", "L3", "L3.5", "L4", "L5", "L6"]}
+  },
+  "resume": {
+    "entry": "README.md",
+    "linked_task_file": "tasks.md",
+    "fields": ["workflow_stage", "status_artifacts", "next_action", "evidence_authorization", "task_link", "blocker_resume_condition"]
+  }
+}

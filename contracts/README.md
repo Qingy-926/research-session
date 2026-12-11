@@ -8,10 +8,11 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `task-approval.v2.json`：用户授权事件。
 - `authorization-revocation.v1.json`：追加式撤销记录，按路径与 SHA 绑定原批准和独立撤销决定（`approver`）。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
+- [workflow-stages.v1.json](workflow-stages.v1.json) 记录命名流程阶段及接续卡字段。阶段的必备输入和产物以各 `WORKFLOW.md` 为准。
 
 ## 回执读取
 
-正式读取入口是 [review_receipt.py](../skills/research-session/scripts/review_receipt.py) 的 `inspect_receipt(path, checklist_count=None, *, raw=None)`，只依赖 Python 标准库。新项目配置将读取器的原字节归档在项目内，记录归档路径和 SHA-256，并在加载前核对摘要。固定后的读取器随项目交付，可跨宿主插件更新或缓存清理继续使用。只有项目需要读取新格式时才另存经过原件回放验证的快照，并由新配置绑定。
+正式读取入口是 [review_receipt.py](../scripts/review_receipt.py) 的 `inspect_receipt(path, checklist_count=None, *, raw=None)`，只依赖 Python 标准库。新项目配置将读取器的原字节归档在项目内，记录归档路径和 SHA-256，并在加载前核对摘要。固定后的读取器随项目交付，可跨宿主插件更新或缓存清理继续使用。只有项目需要读取新格式时才另存经过原件回放验证的快照，并由新配置绑定。
 
 传入回执路径，或传入用于诊断的 `path` 和回执原字节 `raw`。结果含 `receipt`、`context` 和 `diagnostics`。新回执按原绑定的检查项数量解释。旧回执使用对应复核点的历史值，调用方也可传入该轮实际数量。当前授权、材料、发送与登记由预检和派发入口核对。
 
@@ -19,7 +20,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 ## 授权事件
 
-按[授权签发流程](../skills/research-session/references/independent-review.md#授权和累计整改)使用 `issue`、`revoke` 或 `migrate` 在项目根的 `authorization-events` 追加记录。新批准用 `supersedes` 绑定前序批准。补发同时用 `replacement_of` 绑定待核对的未知请求。版本复核将上一版通过回执纳入当前材料。自主计划将计划原字节纳入授权范围，再按动作依赖推进。
+按[授权签发流程](../references/review/independent-review.md#授权和累计整改)使用 `issue`、`revoke` 或 `migrate` 在项目根的 `authorization-events` 追加记录。新批准用 `supersedes` 绑定前序批准。补发同时用 `replacement_of` 绑定待核对的未知请求。版本复核将上一版通过回执纳入当前材料。自主计划将计划原字节纳入授权范围，再按动作依赖推进。
 
 当前操作先校验事件目录，再按 `revoked`、`superseded`、`active` 的顺序判定。发送复核和领取计划动作需要 `active`。`historical` 用于只读解释，沿用原批准、决定、回执与台账。
 
@@ -33,6 +34,6 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 2026-11-24，6.7.0：新增 `review-context.v1.json`，区分复核范围/阶段、报告合同及材料 revision。普通流程保留 `research-session/review/v1`；显式版本链使用 `research-session/review/v2`，包含 `revision >= 2`、`context`、`version_parent{path,sha256,revision,cycle}`，并绑定 `binding.version`。新客户端仍读 v1，历史缺省 revision=1，不修改原件；旧客户端不得把 v2 当 v1。输入差异、追加授权与消费记录见[接口说明](../docs/continuity-version-review.md)。
 
-2026-11-22，6.1.0：`recovery.v1.json`新增可选出口`task_revise`，用于已批准任务内连续整改；受控模式已有状态保持原义。新任务绑定和CLI用法见[独立复核](../skills/research-session/references/independent-review.md#任务内连续整改)。
+2026-11-22，6.1.0：`recovery.v1.json`新增可选出口`task_revise`，用于已批准任务内连续整改；受控模式已有状态保持原义。新任务绑定和CLI用法见[独立复核](../references/review/independent-review.md#任务内连续整改)。
 
 文件名与 schema 标识记录契约主版本。删除字段、改变字段或枚举的含义时另建下一主版本，旧契约至少保留一个发布周期。变更与弃用在本节登记版本、原因和迁移方式。历史记录按其原契约读取。

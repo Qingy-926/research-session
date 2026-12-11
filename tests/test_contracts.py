@@ -12,7 +12,7 @@ import contract_support
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"
-SCRIPTS = ROOT / "skills" / "research-session" / "scripts"
+SCRIPTS = ROOT / "scripts"
 CONTRACT_FILES = ("provider-adapter.v1.json", "run-manifest.v1.json", "recovery.v1.json")
 
 

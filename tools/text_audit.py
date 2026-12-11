@@ -23,9 +23,9 @@ HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 HEADING_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 GUIDE_TOKEN_LIMITS = {
-    "skills/research-session/references/independent-review.md": 2100,
-    "skills/research-session/references/codex-review-pack.md": 3900,
-    "skills/research-session/references/review-evidence.md": 1900,
+    "references/review/independent-review.md": 2100,
+    "references/review/codex-review-pack.md": 3900,
+    "references/review/review-evidence.md": 1900,
 }
 
 
@@ -112,7 +112,9 @@ def audit(root: Path = ROOT) -> dict:
               if not target.startswith(("http://", "https://", "mailto:", "#"))}
     routed |= {item["path"] for item in files if item["path"].endswith("/SKILL.md")}
     orphans = [item["path"] for item in files
-               if "/references/" in item["path"] and (root / item["path"]).resolve() not in linked]
+               if ("/references/" in item["path"] or item["path"].startswith((
+                   "references/methods/", "references/entry/", "references/review/")))
+               and (root / item["path"]).resolve() not in linked]
     repeated = {line: sorted(paths) for line, paths in duplicates.items() if len(paths) > 1}
     broken_anchors = [{"source": source, "target": target}
                       for path, fragment, source, target in fragment_links

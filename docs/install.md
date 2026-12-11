@@ -10,7 +10,9 @@ Codex 和 Claude 使用同一份 research-session 源码，共享 `skills/`、`s
 research-session/
 ├── .codex-plugin/plugin.json    # Codex 清单
 ├── .claude-plugin/plugin.json   # Claude 清单
-├── skills/                      # 1 个入口技能 + 20 个子技能
+├── skills/                      # 24 个发现入口
+├── workflows/                   # 3 个工作流正文
+├── roles/                       # 3 个角色正文及 Claude 代理入口
 ├── scripts/                     # 通用治理 CLI
 ├── references/                  # 通用参考
 ├── contracts/                   # provider、运行清单、复核、授权及计划契约
@@ -23,7 +25,7 @@ research-session/
 ## Codex 安装
 
 1. 将同一插件目录放入 Codex 的 marketplace 插件目录（保持目录名与清单 `name` 一致：`research-session`）。
-2. Codex 以 `plugin.json` 的 `version`（当前 `7.13.0`）识别与升级插件。
+2. Codex 以 `plugin.json` 的 `version`（当前 `8.0.0`）识别与升级插件。
 3. 在会话中确认入口技能与子技能可见。
 
 ## Claude 安装
@@ -61,13 +63,13 @@ research-session/
 
 - **`provider_not_configured`**：缺少端点或模型，或路由不符合上述要求。命令以退出码 2 停止，`request_started` 为 `false`。正式送审显示 `stage=provider`，探活显示 `stage=probe`。
 - **CLI 自检**：在插件根执行
-  `python -m pytest tests skills/research-session/tests -q`。
+  `python -m pytest tests -q`。
   测试不访问网络；真实 provider 调用不在默认测试范围内。
-- **绘图自检**：在插件根执行 `python skills/research-session/scripts/figure.py list templates`，再用图库样例分别运行 `preview`、`render` 和 `check`。帮助和列表只需 Python；绘图需要 `matplotlib`，原生 PowerPoint 与可编辑框图需要 `python-pptx`，模板的 PPTX 工作簿核验还需要 `openpyxl`。安装到执行绘图的同一 Python 环境，例如 `python -m pip install matplotlib python-pptx openpyxl`。
+- **绘图自检**：在插件根执行 `python scripts/figure.py list templates`，再用图库样例分别运行 `preview`、`render` 和 `check`。帮助和列表只需 Python；绘图需要 `matplotlib`，原生 PowerPoint 与可编辑框图需要 `python-pptx`，模板的 PPTX 工作簿核验还需要 `openpyxl`。安装到执行绘图的同一 Python 环境，例如 `python -m pip install matplotlib python-pptx openpyxl`。
 - **Codex 或 Claude 未识别插件**：
   1. 确认对应宿主的清单存在且可解析；按技能目录安装时，确认安装了所需技能；
-  2. 确认包内清单的 `version` 一致且等于技能文件声明的 `7.13.0`；
-  3. 确认清单 `skills` 指向的 `./skills/` 存在，且其中含 `research-session/SKILL.md`；
+  2. 确认两个清单 `version` 一致且等于入口正文声明的 `8.0.0`；
+  3. 确认 Codex 清单的 `./skills/` 和 Claude 默认 `skills/` 存在，薄入口能解析到同一个安装包的正文；
   4. 重新加载宿主。
 - **清单版本不一致**：预检直接报错（fail-closed），不会选用其中一份继续。
 
