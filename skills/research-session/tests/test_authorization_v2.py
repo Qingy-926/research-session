@@ -14,7 +14,7 @@ import review_task  # noqa: E402
 
 
 def pin(path):
-    return {"path": str(path), "sha256": review_evidence.sha(Path(path).read_bytes())}
+    return {"path": str(Path(path).resolve()), "sha256": review_evidence.sha(Path(path).read_bytes())}
 
 
 def v2_record(approver, material, *, task_id="task-v2", supersedes=None, revoked=False):

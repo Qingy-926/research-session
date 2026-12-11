@@ -22,6 +22,7 @@ def identity(path):
 
 
 def timestamp(value):
+    value = value.replace("Z", "+00:00")
     result = dt.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value))
     if result.tzinfo is None:
         raise ValueError("task timestamps require a timezone")

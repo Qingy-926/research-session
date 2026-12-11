@@ -1819,7 +1819,7 @@ def _normal_release_valid(lock: dict[str, Any], group: list[dict[str, Any]]) -> 
 def _aware_epoch(value: str) -> float:
     if not isinstance(value, str):
         raise ValueError("recovery timestamps require a timezone")
-    moment = datetime.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value))
+    moment = datetime.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value.replace("Z", "+00:00")))
     if moment.tzinfo is None:
         raise ValueError("recovery timestamps require a timezone")
     return moment.timestamp()
@@ -2470,7 +2470,7 @@ def _fixture_correction_valid(target: dict[str, Any], correction: dict[str, Any]
             return False
         if review["reviewer"].strip().casefold() == review["operator"].strip().casefold():
             return False
-        moment = datetime.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", review["reviewed_at"]))
+        moment = datetime.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", review["reviewed_at"].replace("Z", "+00:00")))
         if moment.tzinfo is None:
             return False
         evidence = review.get("evidence")
@@ -2645,7 +2645,7 @@ def _deadlock_document_valid(review: Any, target: dict[str, Any], category: Any,
         return False
     try:
         moment = datetime.datetime.fromisoformat(
-            re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", review["reviewed_at"]))
+            re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", review["reviewed_at"].replace("Z", "+00:00")))
     except ValueError:
         return False
     if moment.tzinfo is None:

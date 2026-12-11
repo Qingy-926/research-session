@@ -31,7 +31,7 @@ def timestamp(value):
     if not isinstance(value, str):
         raise ValueError("timestamp must be an ISO timestamp with timezone")
     value = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value)
-    parsed = datetime.datetime.fromisoformat(value)
+    parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         raise ValueError("timestamp timezone is required")
     return parsed

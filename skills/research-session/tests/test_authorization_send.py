@@ -61,7 +61,8 @@ def test_issue_cli_pins_the_user_decision_and_does_not_overwrite(client):
     run = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', timeout=15)
     assert run.returncode == 0, run.stdout + run.stderr
     raw = event.read_bytes()
-    assert json.loads(raw)['approver'] == pin(source)
+    assert json.loads(raw)['approver']['sha256'] == pin(source)['sha256']
+    assert Path(json.loads(raw)['approver']['path']).resolve() == source.resolve()
     assert json.loads(raw)['scope']['recipient'] == {'url': url, 'provider': 'responses', 'api_key_env': None}
     client.update_manifest(extra=[event, source])
     code, outcome = dispatch(client, client.pack(), event, '--provider-config', str(config))
