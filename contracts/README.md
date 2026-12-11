@@ -8,6 +8,9 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `task-approval.v2.json`：用户授权事件。
 - `authorization-revocation.v1.json`：追加式撤销记录，按路径与 SHA 绑定原批准和独立撤销决定（`approver`）。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
+- `review-plan.v1.json`：可选的风险分级与复核深度计划；必须作为受控材料绑定到本轮 `--inputs`，不签发授权。
+- `adjudication.v1.json`：人类领域裁决事件；不覆盖回执、不签发授权、不直接写总账。
+- `review-lineage.v1.json`：后继复核对象的谱系记录；只在研究对象、确认性主张或设计实质变化时使用，并继承旧阻断。
 - [workflow-stages.v1.json](workflow-stages.v1.json) 记录命名流程阶段及接续卡字段。阶段的必备输入和产物以各 `WORKFLOW.md` 为准。
 
 ## 回执读取
@@ -25,6 +28,8 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 当前操作先校验事件目录，再按 `revoked`、`superseded`、`active` 的顺序判定。发送复核和领取计划动作需要 `active`。`historical` 用于只读解释，沿用原批准、决定、回执与台账。
 
 ## 版本策略
+
+2026-12-11，Unreleased：新增 `review-plan.v1.json`、`adjudication.v1.json` 和 `review-lineage.v1.json`。三者都是可选侧件，必须按 SHA-256 绑定到 `--inputs`；旧回执、旧授权和旧台账按原契约读取，不要求补写新字段。
 
 2026-12-10，7.13.0：新增授权事件、撤销记录和计划 v2。v1 批准的迁移见上文，历史回执与台账沿原契约读取。
 

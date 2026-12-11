@@ -13,6 +13,8 @@
 
 原入口的复核触发表移到 [T1–T6](../references/review/triggers.md)。按本次安装路径更新活动引用；历史回执保留原路径和哈希。
 
+本轮新增的可选侧件 `review-plan.v1`、`adjudication.v1` 和 `review-lineage.v1`。它们必须作为受控材料绑定到 `--inputs`，不改变旧回执、旧授权或旧台账的读取。旧记录没有这些字段时按“历史未记录”处理，不要求补写；只有新任务需要风险分级、人类裁决或后继对象谱系时才提供。
+
 | 7.x 路径 | 8.0.0 路径 |
 |---|---|
 | `skills/research-session/scripts/` | `scripts/`，文件名和 CLI 参数沿用。 |

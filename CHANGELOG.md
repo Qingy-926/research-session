@@ -10,6 +10,12 @@ online calls through a host/provider.
 
 ## [Unreleased]
 
+- Fix the `claim-evidence` wording that still implied a hard third-round ban. The current rule is: the same `review_id` continues with substantive progress; two consecutive reviews without new evidence and without closure stop at T5. Renaming or renumbering does not reset a review object.
+- Fix `review_point.py` remediation progress generation: auto-fill a progress row only when there is exactly one open blocker and one changed controlled source. Multiple findings or multiple changes stay unassigned for the host to map, so an unrelated verification is not counted as progress on every finding.
+- Add optional `review-plan.v1.json`, `adjudication.v1.json`, and `review-lineage.v1.json` sidecars. When supplied, they must be bound in `--inputs` by SHA-256; `review-plan` selects review depth, `adjudication` records a human decision without replacing a receipt, and `lineage` carries prior findings into a substantive successor object.
+- Add `review_point.py --review-plan`, `--adjudication`, and `--lineage`; mismatched `review_id`/`point` or unbound sidecars stop at `sidecar_invalid` before sending.
+- Add sidecar schema and binding tests, plus a regression test for the remediation-progress auto-assignment.
+
 ## [8.0.0] - local source date: 2026-12-11
 
 - Split workflow and role instructions from discovery entries. Add `idea-to-prereg`, `run-to-ledger`, and `repro-audit`; retain all 21 existing skill names as entry aliases or method links.

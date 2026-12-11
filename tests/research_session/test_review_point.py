@@ -381,6 +381,23 @@ def test_corrected_previous_is_accepted_by_review_point_cli(client):
     assert len(closure.Proxy.requests) == 1
 
 
+def test_remediation_progress_rows_only_assigns_unambiguous_single_finding():
+    one = {"report": closure.report("待整改", blocker=True)}
+    two = {"report": closure.report("待整改", blocker=True)}
+    two["report"]["findings"].append({
+        "id": "B2", "kind": "blocking", "location": "protocol.md:3",
+        "evidence": "代码仿真: fixture.json::subject_count = null",
+        "impact": "The subject count is undefined.",
+        "change": "Set the subject count before results exist.",
+        "acceptance": "The subject count is explicit and its fixture passes.",
+    })
+    assert review_point.remediation_progress_rows(one, [{"path": "changed.md"}], "verify") == [
+        {"finding_id": "B1", "path": "changed.md", "verification": "verify", "kind": "verified_fix"}
+    ]
+    assert review_point.remediation_progress_rows(two, [{"path": "changed.md"}], "verify") == []
+    assert review_point.remediation_progress_rows(one, [{"path": "a.md"}, {"path": "b.md"}], "verify") == []
+
+
 def test_first_failure_counts_toward_two_consecutive_unresolved_reviews():
     first = {"cycle": 1, "round": 1, "binding": {}, "report": closure.report("待整改", blocker=True)}
     second = {"cycle": 1, "round": 2, "binding": {"remediation_progress": [

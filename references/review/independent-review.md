@@ -30,6 +30,16 @@ python "$PLUGIN_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews>" \
 
 核实回执与预期 SHA，用同一入口加 `--previous <回执> --expected-receipt-sha256 <摘要> --write-tasks <现有待办文件>`。以 `appended` 查看新增条数。按[任务计划](../autonomous-start.md)登记验收与销项。
 
+### 风险计划、裁决与谱系侧件
+
+风险层只决定同一触发点下的复核深度，不替代 T1–T6。需要时把版本化侧件绑定到 `--inputs`，再用 `--review-plan`、`--adjudication`、`--lineage` 传入。
+
+- `review-plan`：`risk_tier`、`review_depth`、`risk_basis`、`claim_refs`、`recompute_scope`、`independence`、`authorization_ref`；须与 `--review-id` 一致并按 SHA-256 绑定。
+- `adjudication`：人类领域裁决；R3/R4、意见冲突、缺关键专长、T5 或用户指定时使用；不覆盖回执、不签发授权、不写总账。
+- `lineage`：后继对象谱系；只在研究对象、确认性主张或设计实质变化时使用，继承旧阻断并绑定旧回执、diff 和用户决定；普通修复、改名继续原 `review_id`。
+
+侧件缺失按原流程；存在但未绑定、摘要不符或 `review_id`/`point` 不匹配时，入口在 `sidecar_invalid` 停下。
+
 ### 正式送审流程
 
 主会话固定当前主张、适用输入域、反例及验收条件。协议自洽、实现符合性与执行就绪分别判断。对已绑定的实现补丁，检查实际 diff、授权和目标范围后落盘，再跑反例与受影响回归；科学口径和冻结证据交各自流程。新请求需核对已获批的 Responses 路由。模型名与请求参数仅记录本次调用。

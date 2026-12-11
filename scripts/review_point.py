@@ -30,9 +30,12 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
+import review_adjudication
 import review_continuity
 import review_evidence
 import review_ledger
+import review_lineage
+import review_plan
 import review_receipt
 import review_task
 
@@ -57,7 +60,13 @@ TECHNICAL_FAILURES = {
     "transport", "response_truncated", "response_incomplete", "empty_text", "http_5xx", "http_429",
     "send_unknown", "http_uncertain",
 }
+SIDECAR_MODULES = (
+    ("review_plan", review_plan),
+    ("adjudication", review_adjudication),
+    ("lineage", review_lineage),
+)
 WORK_ORDER_FIELDS = ("id", "kind", "location", "evidence", "impact", "change", "acceptance", "domain")
+
 TASK_KEY = re.compile(rb"<!-- research-work-order ([0-9a-f]{64}) -->\r?$", re.MULTILINE)
 # 确认记录必须逐字包含的授权段。措辞要同时满足台账对补发授权的五项词类检查。
 CONFIRMATION_GRANT = (
@@ -336,10 +345,10 @@ def build_incremental_draft(previous_path: Path, previous: dict, order: list[dic
 def remediation_progress_rows(previous: dict, changed: list[dict], verification: str) -> list[dict]:
     """One progress row per open blocker, bound to a changed controlled source and a fresh verification."""
     ids = unresolved_ids(previous.get("report") or {})
-    if not ids or not changed:
+    if len(ids) != 1 or len(changed) != 1:
         return []
-    return [{"finding_id": finding, "path": changed[0]["path"], "verification": verification,
-             "kind": "verified_fix"} for finding in ids]
+    return [{"finding_id": ids[0], "path": changed[0]["path"], "verification": verification,
+             "kind": "verified_fix"}]
 
 
 def prepare_next_round(reviews: Path, previous_path: Path, previous: dict, order: list[dict],
@@ -376,6 +385,58 @@ def declared_files(inputs: Path) -> list[dict]:
             for row in declared.get("files", [])
             if isinstance(row, dict) and isinstance(row.get("path"), str)
             and isinstance(row.get("sha256"), str)]
+
+
+def load_sidecars(args, bound_files: list[dict], result: dict) -> bool:
+    """Validate optional sidecars and require each one to be bound by digest."""
+    loaded = {}
+    for name, module in SIDECAR_MODULES:
+        path = getattr(args, name)
+        if not path:
+            continue
+        try:
+            data, digest = module.load(path)
+            if name in ("review_plan", "adjudication") and data.get("review_id") != args.review_id:
+                raise ValueError("review_id does not match --review-id")
+            if name == "adjudication" and data.get("point") != args.point:
+                raise ValueError("point does not match --point")
+            if name == "lineage" and data.get("previous_review_id") == args.review_id:
+                raise ValueError("lineage previous_review_id must differ from --review-id")
+            if name == "lineage":
+                ref = data["previous_receipt"]
+                ref_path = Path(ref["path"])
+                if not ref_path.is_absolute():
+                    ref_path = path.parent / ref_path
+                try:
+                    actual = review_evidence.sha(ref_path.read_bytes())
+                except OSError as exc:
+                    raise ValueError("lineage previous_receipt is unreadable: %s" % exc) from exc
+                if actual != ref["sha256"]:
+                    raise ValueError("lineage previous_receipt SHA-256 mismatch")
+                try:
+                    previous_receipt = json.loads(ref_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise ValueError("lineage previous_receipt is not valid JSON: %s" % exc) from exc
+                if previous_receipt.get("binding", {}).get("review_id") != data["previous_review_id"]:
+                    raise ValueError("lineage previous_receipt review_id mismatch")
+            bound = next((row for row in bound_files if same_path(row["path"], str(path))), None)
+            if not bound or bound.get("sha256") != digest:
+                raise ValueError("sidecar must be bound in --inputs with the same SHA-256")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            result.update(stage="sidecar_invalid", error="%s: %s" % (name, exc),
+                          next_action="fix_or_bind_sidecar")
+            return False
+        summary = {}
+        if name == "review_plan":
+            summary = {"risk_tier": data["risk_tier"], "review_depth": data["review_depth"]}
+        elif name == "adjudication":
+            summary = {"decision": data["decision"], "requires_rereview": data["requires_rereview"]}
+        elif name == "lineage":
+            summary = {"previous_review_id": data["previous_review_id"]}
+        loaded[name] = {"path": str(path.resolve()), "sha256": digest, "schema": data["schema"], **summary}
+    if loaded:
+        result["sidecars"] = loaded
+    return True
 
 
 def receipt_for(payload: dict, fallback: dict | None) -> dict | None:
@@ -645,6 +706,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--review-id", required=True)
     parser.add_argument("--pack", type=Path, help="本轮复核包；整改轮由本命令生成骨架")
     parser.add_argument("--inputs", type=Path, help="本轮输入清单")
+    parser.add_argument("--review-plan", type=Path, help="绑定的风险分级与复核深度计划")
+    parser.add_argument("--adjudication", type=Path, help="绑定的领域专家裁决记录")
+    parser.add_argument("--lineage", type=Path, help="绑定的后继对象谱系记录")
     parser.add_argument("--previous", type=Path, help="上一轮 .review.json")
     parser.add_argument("--corrected-previous", type=Path, help="原失败回执对应的受控格式纠正侧件")
     parser.add_argument("--task-approval", type=Path, help="覆盖本次对象、复核点与材料的任务批准")
@@ -696,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
             bound_files = declared_files(args.inputs)
         except (OSError, ValueError):
             bound_files = []
+    if not load_sidecars(args, bound_files, result):
+        return emit(result, 2)
     gaps = chain_gaps(bound_files, args.preregistration)
     missing = [gap for gap in gaps if gap["reason"] != "sha256_drift"]
     if missing:
