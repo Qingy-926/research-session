@@ -8,7 +8,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `task-approval.v2.json`：用户授权事件。
 - `authorization-revocation.v1.json`：追加式撤销记录，按路径与 SHA 绑定原批准和独立撤销决定（`approver`）。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
-- `review-plan.v1.json`：可选的风险分级与复核深度计划；必须作为受控材料绑定到本轮 `--inputs`，不签发授权。
+- `review-plan.v1.json`：可选的风险分级与复核深度计划；必须作为受控材料绑定到本轮 `--inputs`，不签发授权。风险层与深度必须匹配：R0 `light`；R1 `light/standard`；R2 `standard/full`；R3 `full/ivv`；R4 `ivv`。
 - `adjudication.v1.json`：人类领域裁决事件；不覆盖回执、不签发授权、不直接写总账。
 - `review-lineage.v1.json`：后继复核对象的谱系记录；只在研究对象、确认性主张或设计实质变化时使用，并继承旧阻断。
 - [workflow-stages.v1.json](workflow-stages.v1.json) 记录命名流程阶段及接续卡字段。阶段的必备输入和产物以各 `WORKFLOW.md` 为准。

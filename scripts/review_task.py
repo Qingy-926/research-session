@@ -829,6 +829,9 @@ def validate_progress(binding, previous, history=()):
         if not isinstance(row, dict) or row.get("finding_id") not in active:
             raise ValueError("task progress must address an active blocking ID")
         findings.add(row["finding_id"])
+        for key in ("assertion", "result"):
+            if key in row and (not isinstance(row[key], str) or not row[key].strip()):
+                raise ValueError("task progress %s must be a non-empty string" % key)
         path, verification = identity(row["path"]), identity(row["verification"])
         if verification not in {identity(p) for p in binding.get("verifications", [])}:
             raise ValueError("task progress verification must be declared in verifications")

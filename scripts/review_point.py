@@ -407,6 +407,9 @@ def load_sidecars(args, bound_files: list[dict], result: dict) -> bool:
                 ref_path = Path(ref["path"])
                 if not ref_path.is_absolute():
                     ref_path = path.parent / ref_path
+                if (getattr(args, "reviews_dir", None)
+                        and not ref_path.resolve().is_relative_to(Path(args.reviews_dir).resolve())):
+                    raise ValueError("lineage previous_receipt must be under --reviews-dir")
                 try:
                     actual = review_evidence.sha(ref_path.read_bytes())
                 except OSError as exc:

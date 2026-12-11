@@ -101,6 +101,7 @@ def test_valid_sidecars_load(tmp_path):
     "module,payload,error",
     [
         (review_plan, plan_payload(risk_tier="R9"), "risk_tier"),
+        (review_plan, plan_payload(risk_tier="R3", review_depth="light"), "too light"),
         (review_plan, plan_payload(independence={"reviewer_roles": [], "executor_separated": True}), "reviewer_roles"),
         (review_adjudication, adjudication_payload(decision="pass"), "decision"),
         (review_adjudication, adjudication_payload(signed_at="not-a-date"), "signed_at"),
@@ -132,15 +133,17 @@ def test_sidecar_must_be_bound_by_digest(tmp_path):
 
 
 def test_lineage_previous_receipt_sha_must_match(tmp_path):
-    receipt = tmp_path / "prev.review.json"
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    receipt = reviews / "prev.review.json"
     receipt.write_text(json.dumps({"binding": {"review_id": "old"}}), encoding="utf-8")
     digest = review_sidecar.sha256(receipt.read_bytes())
     lineage = tmp_path / "lineage.json"
     lineage.write_text(json.dumps(lineage_payload(
-        previous_review_id="old", previous_receipt={"path": "prev.review.json", "sha256": digest}
+        previous_review_id="old", previous_receipt={"path": "reviews/prev.review.json", "sha256": digest}
     )), encoding="utf-8")
     args = SimpleNamespace(review_plan=None, adjudication=None, lineage=lineage,
-                           review_id="demo", point=2)
+                           review_id="demo", point=2, reviews_dir=reviews)
     result = {}
     assert review_point.load_sidecars(
         args, [{"path": str(lineage), "sha256": review_sidecar.sha256(lineage.read_bytes())}], result
@@ -148,7 +151,7 @@ def test_lineage_previous_receipt_sha_must_match(tmp_path):
     assert result["sidecars"]["lineage"]["previous_review_id"] == "old"
 
     lineage.write_text(json.dumps(lineage_payload(
-        previous_review_id="old", previous_receipt={"path": "prev.review.json", "sha256": "b" * 64}
+        previous_review_id="old", previous_receipt={"path": "reviews/prev.review.json", "sha256": "b" * 64}
     )), encoding="utf-8")
     result = {}
     assert review_point.load_sidecars(
@@ -156,12 +159,19 @@ def test_lineage_previous_receipt_sha_must_match(tmp_path):
     ) is False
     assert "SHA-256 mismatch" in result["error"]
 
+    args.reviews_dir = tmp_path / "other"
+    result = {}
+    assert review_point.load_sidecars(
+        args, [{"path": str(lineage), "sha256": review_sidecar.sha256(lineage.read_bytes())}], result
+    ) is False
+    assert "under --reviews-dir" in result["error"]
+
 
 def test_lineage_cannot_reference_the_current_review_id(tmp_path):
     lineage = tmp_path / "lineage.json"
     lineage.write_text(json.dumps(lineage_payload(previous_review_id="demo")), encoding="utf-8")
     args = SimpleNamespace(review_plan=None, adjudication=None, lineage=lineage,
-                           review_id="demo", point=2)
+                           review_id="demo", point=2, reviews_dir=tmp_path)
     result = {}
     assert review_point.load_sidecars(
         args, [{"path": str(lineage), "sha256": review_sidecar.sha256(lineage.read_bytes())}], result
