@@ -26,7 +26,7 @@ from review_task import validate_recipient
 from review_history import blocking_reason, history_for, summarize, verified_cycle_aliases
 from review_paths import (
     HistoryReconciliationError, LEDGER_ENV, LEDGER_NAME, PRUNE_DIRS, TEST_PRUNE_DIRS, _aware_epoch, _bound_file,
-    _bound_snapshot, _file_sha256, _long_path, _ordinary_unlinked_file, _pid_started_at, _read_json,
+    _bound_snapshot, _file_sha256, _long_path, _ordinary_unlinked_file, _pid_started_at, _publish_json_link, _read_json,
     _read_json_snapshot, _same_project_file, _strip_long_prefix, canonical_reviews, default_ledger_home, guard_path,
     is_offline_fixture_path, is_project_dir, ledger_path, norm_path, project_identity, project_root_for_path,
     pruned_dir, test_artifact_dir, utc_now, validate_scope, verify_ledger_scope,
@@ -342,15 +342,7 @@ def create_send_guard(home: str | None, scope: dict[str, str], lock_path: str,
                          role: _file_sha256(os.path.join(os.path.dirname(__file__), name))
                          for role, name in (("dispatcher", "audit_dispatch.py"), ("ledger", "review_ledger.py"))})
         pending = os.path.join(os.path.dirname(lock_path), ".review-guard-" + value["guard_id"] + ".pending")
-        try:
-            with open(_long_path(pending), "x", encoding="utf-8") as fh:
-                json.dump(value, fh, ensure_ascii=False)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.link(_long_path(pending), _long_path(lock_path))
-        finally:
-            if os.path.exists(_long_path(pending)):
-                os.unlink(_long_path(pending))
+        _publish_json_link(_long_path(lock_path), _long_path(pending), value, ensure_ascii=False)
         OWN_SEND_GUARDS[norm_path(lock_path)] = value["guard_id"]
         OWN_SEND_FILES[norm_path(lock_path)] = (_file_sha256(lock_path), os.stat(lock_path).st_mtime_ns)
         return value

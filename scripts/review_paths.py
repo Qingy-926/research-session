@@ -86,6 +86,19 @@ def _publish_bytes(path, raw, prefix, suffix, *, long_paths=True):
         os.unlink(pending)
 
 
+def _publish_json_link(path, pending, value, *, ensure_ascii=True):
+    """Publish a ledger control file using its caller-selected pending path."""
+    try:
+        with open(pending, "x", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=ensure_ascii)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(pending, path)
+    finally:
+        if os.path.exists(pending):
+            os.unlink(pending)
+
+
 def default_ledger_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".agents", "state", "research-review")
 

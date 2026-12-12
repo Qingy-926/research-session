@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from typing import Any
 from review_paths import (
     HistoryReconciliationError, LEDGER_NAME, _aware_epoch, _file_sha256, _long_path, _ordinary_unlinked_file,
-    _pid_started_at, _read_json, _read_json_snapshot, _strip_long_prefix, canonical_reviews,
+    _pid_started_at, _publish_json_link, _read_json, _read_json_snapshot, _strip_long_prefix, canonical_reviews,
     default_ledger_home, is_offline_fixture_path, ledger_path, norm_path, utc_now, verify_ledger_scope,
 )
 
@@ -54,15 +54,7 @@ def bind_authoritative_ledger(home, scope):
                                                      for row in read_entries(default_home)):
             raise HistoryReconciliationError("project already has history in the default review ledger")
         pending = identity_path + "." + uuid.uuid4().hex + ".pending"
-        try:
-            with open(pending, "x", encoding="utf-8") as handle:
-                json.dump(expected, handle)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.link(pending, identity_path)
-        finally:
-            if os.path.exists(pending):
-                os.unlink(pending)
+        _publish_json_link(identity_path, pending, expected)
 
 
 def _require(entry: dict[str, Any], key: str, number: int) -> None:
