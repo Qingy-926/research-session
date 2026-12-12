@@ -394,23 +394,24 @@ def remediation_outcome(reviews: Path, result: dict, payload: dict, *, incomplet
     return emit(result, code)
 
 
+def _options(args, *names) -> list[str]:
+    options = []
+    for name in names:
+        value = getattr(args, name)
+        if value:
+            options.extend(("--" + name.replace("_", "-"), str(value)))
+    return options
+
+
 def dispatch_args_for(args) -> list[str]:
     if not getattr(args, "inputs_sha256", None):
         raise ValueError("缺少预检输入清单 SHA-256")
     built = ["--pack", str(args.pack), "--point", str(args.point), "--inputs", str(args.inputs),
              "--review-id", args.review_id, "--expected-inputs-sha256", args.inputs_sha256]
-    for name in ("model", "responses_url", "provider_config", "api_key_env", "ledger_dir",
-                 "port", "reference", "consumer_check", "version_approval"):
-        value = getattr(args, name)
-        if value:
-            built += ["--" + name.replace("_", "-"), str(value)]
+    built += _options(args, "model", "responses_url", "provider_config", "api_key_env", "ledger_dir",
+                      "port", "reference", "consumer_check", "version_approval")
     built += ["--timeout", str(args.timeout)]
-    if args.previous:
-        built += ["--previous", str(args.previous)]
-    if args.corrected_previous:
-        built += ["--corrected-previous", str(args.corrected_previous)]
-    if args.task_approval:
-        built += ["--task-approval", str(args.task_approval)]
+    built += _options(args, "previous", "corrected_previous", "task_approval")
     if args.version_review:
         built += ["--version-review"]
     if args.no_stream:
@@ -623,10 +624,7 @@ def correct_format(args, result: dict, payload: dict) -> int:
                "--timeout", str(args.timeout)]
     if args.port is not None:
         command += ["--responses-url", "http://127.0.0.1:%d/v1/responses" % args.port]
-    for name in ("responses_url", "model", "provider_config", "api_key_env", "ledger_dir"):
-        value = getattr(args, name)
-        if value:
-            command += ["--" + name.replace("_", "-"), str(value)]
+    command += _options(args, "responses_url", "model", "provider_config", "api_key_env", "ledger_dir")
     code, correction = run_script(FORMAT, command[1:], args.timeout + 120)
     result.update(stage="format_correction", format_result=correction, receipt=receipt_path)
     if correction.get("stage") in {"script_timeout", "script"}:

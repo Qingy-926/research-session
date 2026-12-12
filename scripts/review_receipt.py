@@ -420,13 +420,18 @@ def bound_checklist_count(binding, legacy_count):
 
 
 def load_receipt(path, checklist_count, *, raw=None):
+    return _validated_receipt(path, checklist_count, raw)[0]
+
+
+def _validated_receipt(path, checklist_count, raw):
     data = json.loads(open_bytes(path) if raw is None else raw)
     if not isinstance(data, dict) or data.get("schema") not in {
             "research-session/review/v1", V2_SCHEMA} or type(data.get("round")) is not int or data["round"] < 0:
         raise ValueError("复核回执格式/轮次无效")
     if data["schema"] == V2_SCHEMA:
         revision(data)
-        context = receipt_context(data)
+    context = receipt_context(data)
+    if data["schema"] == V2_SCHEMA:
         parent = data.get("version_parent")
         if (context.get("revision") != data["revision"] or not isinstance(parent, dict)
                 or parent != data["binding"].get("version", {}).get("parent")
@@ -436,7 +441,6 @@ def load_receipt(path, checklist_count, *, raw=None):
             raise ValueError("v2 parent receipt bytes changed")
     unattended = data.get("unattended")
     task = data.get("binding", {}).get("task_approval")
-    context = receipt_context(data)
     if context.get("review_policy") not in {None, "unified"}:
         raise ValueError("unsupported review policy")
     if data["round"] > 2 and not unattended and context.get("review_policy") != "unified" and (
@@ -468,6 +472,7 @@ def load_receipt(path, checklist_count, *, raw=None):
                 or response.get("intent_id") != data.get("intent_id")
                 or response.get("guard_id") != data.get("guard_id")):
             raise ValueError("terminal response does not match the review receipt")
+    normalized = None
     if data.get("report") is not None:
         if data["round"] == 0:
             raise ValueError("有效审查回执的 round 不能为0")
@@ -475,9 +480,10 @@ def load_receipt(path, checklist_count, *, raw=None):
         first_review = binding.get("first_review") if data["round"] == 1 else None
         if first_review is not None:
             validate_first_review_scope(first_review, binding["files"])
-        parse_review(json.dumps(data["report"], ensure_ascii=False), bound_checklist_count(binding, checklist_count),
-                     disputes=binding.get("disputes"), first_review=first_review)
-    return data
+        normalized = parse_review(json.dumps(data["report"], ensure_ascii=False),
+                                  bound_checklist_count(binding, checklist_count),
+                                  disputes=binding.get("disputes"), first_review=first_review)
+    return data, context, normalized
 
 
 def inspect_receipt(path, checklist_count=None, *, raw=None):
@@ -486,9 +492,8 @@ def inspect_receipt(path, checklist_count=None, *, raw=None):
     Reads the receipt, package, and any bound version parent or terminal response.
     Controlled inputs are declarations here; project gates verify them separately.
     """
-    data = load_receipt(path, checklist_count, raw=raw)
+    data, context, normalized = _validated_receipt(path, checklist_count, raw)
     checklist_count = bound_checklist_count(data["binding"], checklist_count)
-    context = receipt_context(data)
     diagnostics = []
     saved = data.get("report")
     if saved is None:
@@ -513,8 +518,6 @@ def inspect_receipt(path, checklist_count=None, *, raw=None):
                                              for row in saved["closed_findings"]]}}
     parsed = parse_review(text, checklist_count, previous,
                           data["binding"].get("disputes"), first_review=first)
-    normalized = parse_review(json.dumps(saved, ensure_ascii=False), checklist_count,
-                              disputes=data["binding"].get("disputes"), first_review=first)
     if parsed != normalized and data["binding"].get("rules_sha256") in LEGACY_REPAIR_RULES_SHA256:
         original = decode_report(text)
         for raw_finding, finding, saved_finding in zip(

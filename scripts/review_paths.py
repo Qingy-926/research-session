@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,23 @@ def _long_path(path: str | os.PathLike[str]) -> str:
 
 def norm_path(path: str) -> str:
     return os.path.normcase(os.path.realpath(os.path.abspath(_strip_long_prefix(path))))
+
+
+def _publish_bytes(path, raw, prefix, suffix, *, long_paths=True):
+    """Publish a flushed file without replacing an existing destination."""
+    directory = _long_path(os.path.dirname(path)) if long_paths else Path(path).parent
+    fd, pending = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if long_paths:
+            os.link(_long_path(pending), _long_path(path))
+        else:
+            os.link(pending, path)
+    finally:
+        os.unlink(pending)
 
 
 def default_ledger_home() -> str:

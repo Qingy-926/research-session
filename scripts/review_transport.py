@@ -347,9 +347,12 @@ def retrieve_interrupted_response(route, token, timeout, raw, *, request=None):
     return None, "lookup_unresolved"
 
 
+_FAILED_EVENTS = {"error", "response.failed", "response.incomplete", "response.cancelled"}
+
+
 def _successful_response_payload(response):
     if (not isinstance(response, dict) or response.get("error")
-            or response.get("type") in {"error", "response.failed", "response.incomplete", "response.cancelled"}):
+            or response.get("type") in _FAILED_EVENTS):
         return False
     if "choices" in response:
         choices = response["choices"]
@@ -359,37 +362,43 @@ def _successful_response_payload(response):
     return response.get("status") == "completed"
 
 
-def has_failed_response(raw):
-    """拒绝失败、未完成或缺终态的 SSE，即便已经收到完整裁决文字。"""
-    failed_types = {"error", "response.failed", "response.incomplete", "response.cancelled"}
-    saw_sse, completed, event_name = False, False, None
+def _sse_events(raw, *, errors=(ValueError, TypeError)):
+    """Keep standalone event headers and malformed data frames visible to the terminal-state check."""
+    event_name = None
     for line in raw.splitlines():
         line = line.strip()
         if not line:
             event_name = None
         elif line.startswith("event:"):
             event_name = line[6:].strip()
-            if event_name in failed_types:
-                return True
+            yield event_name, None
         elif line.startswith("data:"):
-            saw_sse = True
             try:
                 event = json.loads(line[5:].strip())
-            except (ValueError, TypeError):
-                continue
-            if isinstance(event, dict):
-                payload_type = event.get("type")
-                if event_name and payload_type and event_name != payload_type:
-                    return True
-                kind = payload_type or event_name
-                if kind in failed_types:
-                    return True
-                if kind == "response.completed":
-                    response = event.get("response")
-                    if (not _successful_response_payload(response)
-                            or response.get("status") != "completed"):
-                        return True
-                    completed = True
+            except errors:
+                event = None
+            yield event_name, event if isinstance(event, dict) else False
+
+
+def has_failed_response(raw):
+    """拒绝失败、未完成或缺终态的 SSE，即便已经收到完整裁决文字。"""
+    saw_sse = completed = False
+    for name, event in _sse_events(raw):
+        if name in _FAILED_EVENTS:
+            return True
+        if event is None:
+            continue
+        saw_sse = True
+        if event is False:
+            continue
+        kind = event.get("type") or name
+        if (name and kind != name) or kind in _FAILED_EVENTS:
+            return True
+        if kind == "response.completed":
+            response = event.get("response")
+            if not _successful_response_payload(response) or response.get("status") != "completed":
+                return True
+            completed = True
     try:
         response = json.loads(raw)
     except (ValueError, TypeError):
@@ -401,25 +410,8 @@ def _text_from_sse(raw):
     """只提取最终正文或正文增量，不取 reasoning / 工具参数。"""
     chunks = []
     final_text = ""
-    event_name = None
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            event_name = None
-            continue
-        if line.startswith("event:"):
-            event_name = line[6:].strip()
-            continue
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if not payload or payload == "[DONE]":
-            continue
-        try:
-            evt = json.loads(payload)
-        except Exception:
-            continue
-        if not isinstance(evt, dict):
+    for event_name, evt in _sse_events(raw, errors=Exception):
+        if not evt:
             continue
         kind = evt.get("type") or event_name
         if kind == "response.completed" and isinstance(evt.get("response"), dict):
@@ -560,16 +552,10 @@ def redact_response_body(raw, credential=None):
 
 def upstream_diagnostic(raw):
     """只提取错误字段，不回显请求正文、凭据或整个响应。"""
-    payloads = []
     try:
-        payloads.append(json.loads(raw))
+        payloads = [json.loads(raw)]
     except (ValueError, TypeError):
-        for line in raw.splitlines():
-            if line.strip().startswith("data:"):
-                try:
-                    payloads.append(json.loads(line.strip()[5:].strip()))
-                except (ValueError, TypeError):
-                    pass
+        payloads = [event for _, event in _sse_events(raw) if event]
     result = {}
     for payload in payloads:
         if not isinstance(payload, dict):

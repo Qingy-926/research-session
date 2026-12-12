@@ -10,6 +10,7 @@ from pathlib import Path
 
 import review_evidence
 from review_evidence import TASK_V2_SCHEMA as V2_SCHEMA, approval_version
+from review_receipt import identity
 
 RECIPIENT_FIELDS = ("url", "provider", "api_key_env")
 
@@ -31,10 +32,6 @@ def validate_recipient(binding, previous_binding):
         if sha == approval["sha256"] and data.get("recipient") == recipient(route):
             return
     raise ValueError("review recipient differs from the previous receipt; bind an explicit task approval for the change")
-
-
-def identity(path):
-    return os.path.normcase(os.path.realpath(path))
 
 
 def timestamp(value):
@@ -86,11 +83,8 @@ def request_count(entries, scope, start, *, separate_intents=()):
         record_path = row.get("receipt") or row.get("attempt")
         # The actual request may predate a scan that registered it during the task.
         try:
-            with open(record_path, "rb") as handle:
-                raw = handle.read()
-            if review_evidence.sha(raw) != (row.get("receipt_sha256") or row.get("attempt_sha256")):
-                raise ValueError("history payload no longer matches the ledger")
-            when = timestamp(json.loads(raw)["created_at"])
+            digest = row.get("receipt_sha256") or row.get("attempt_sha256")
+            when = timestamp(_ledger_record(record_path, digest, "history payload")["created_at"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ValueError("cannot determine request time for ledger entry " + row["entry_id"]) from exc
         if when >= start:
@@ -111,26 +105,25 @@ def request_count(entries, scope, start, *, separate_intents=()):
     return used
 
 
+def _valid_recipient(route):
+    return (isinstance(route, dict) and set(route) == set(RECIPIENT_FIELDS)
+            and all(isinstance(route[key], str) and route[key] for key in ("url", "provider"))
+            and (route["api_key_env"] is None or isinstance(route["api_key_env"], str) and bool(route["api_key_env"])))
+
+
 def approval_record(path, files, expected=None):
     raw = review_evidence.bound_file(path, files, expected)
     data = json.loads(raw)
     if isinstance(data, dict) and data.get("schema") == V2_SCHEMA:
-        normalized, digest = approval_record_v2(path, files, expected)
-        return normalized, digest, None, None
+        return _validate_v2_data(data, path, _file_index(files)), review_evidence.sha(raw), None, None
     if (not isinstance(data, dict) or data.get("schema") != "research-session/review-task/v1"
             or data.get("mode") not in ("autonomous", "unattended")
             or not isinstance(data.get("task_id"), str) or not data["task_id"].strip()
             or data.get("revoked") is not False):
         raise ValueError("task approval is invalid or revoked")
     source = data["approval_source"]
-    if "recipient" in data:
-        recipient_scope = data["recipient"]
-        if (not isinstance(recipient_scope, dict) or set(recipient_scope) != set(RECIPIENT_FIELDS)
-                or any(not isinstance(recipient_scope[key], str) or not recipient_scope[key]
-                       for key in ("url", "provider"))
-                or recipient_scope["api_key_env"] is not None
-                and (not isinstance(recipient_scope["api_key_env"], str) or not recipient_scope["api_key_env"])):
-            raise ValueError("task recipient must bind URL, provider and credential environment variable name")
+    if "recipient" in data and not _valid_recipient(data["recipient"]):
+        raise ValueError("task recipient must bind URL, provider and credential environment variable name")
     if "allow_version_rechecks" in data and type(data["allow_version_rechecks"]) is not bool:
         raise ValueError("allow_version_rechecks must be a boolean in the initial task approval")
     if identity(source["path"]) == identity(path):
@@ -230,11 +223,7 @@ def _validate_v2_data(data, path, index, *, historical=False):
         _bound_record(row, index, "material", allow_empty=True, historical=historical)
     if "recipient" in scope:
         route = scope["recipient"]
-        if (not isinstance(route, dict) or set(route) != set(RECIPIENT_FIELDS)
-                or not isinstance(route["url"], str) or not route["url"].startswith(("http://", "https://"))
-                or not isinstance(route["provider"], str) or not route["provider"]
-                or route["api_key_env"] is not None
-                and (not isinstance(route["api_key_env"], str) or not route["api_key_env"])):
+        if not _valid_recipient(route) or not route["url"].startswith(("http://", "https://")):
             raise ValueError("task approval v2 recipient is invalid")
     if data["revoked"] is not False:
         raise ValueError("task approval v2 is revoked")
@@ -516,7 +505,7 @@ def approval_chain(path, file_rows, *, historical=False):
         key = identity(path)
         if key in chain or key in sources:
             raise ValueError("cyclic task approval or reused approval artifact")
-        data, sha, effective, deadline = approval_record(path, files, expected)
+        data, sha, effective, deadline = first if successor is None else approval_record(path, files, expected)
         source = identity(data["approval_source"]["path"])
         source_sha = data["approval_source"]["sha256"]
         if source in chain or source in sources or source_sha in source_hashes:
@@ -619,8 +608,7 @@ def claim_authority(path, binding, scope, entries, *, version_review=False, repl
             raise ValueError("replacement authorization requires --replace-unknown for its bound request")
     task_start = timestamp(data["started_at"])
     ancestors = {row[1] for row in chain.values()} - {current}
-    cancelled = {row.get("resolves") for row in entries
-                 if row.get("resolution_type") in {"claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+    cancelled = review_history._cancelled_intents(entries)
     version_link = None if v2 else version_task_link(chain, data["task_id"])
     version_branch = any("version_continuation" in row[0] for row in chain.values())
     started_version = False
@@ -660,6 +648,33 @@ def register_stop(terminal_path, approval_path, home, audit):
     return audit.review_ledger.register_stop(terminal_path, approval_path, home)
 
 
+def _ledger_record(path, digest, label):
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if review_evidence.sha(raw) != digest:
+        raise ValueError(label + " no longer matches the ledger")
+    return json.loads(raw)
+
+
+def _check_task_history(entries, scope, data, chain, *, start=None, separate_intents=()):
+    import review_history
+
+    for review_id in data["review_ids"]:
+        for point in data["points"]:
+            summary = review_history.summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+            if any(row.get("request_type") == "format_correction" and row.get("intent_id") not in separate_intents
+                   for row in summary["unresolved_intents"]):
+                raise ValueError("task has an unreconciled format correction")
+            if start is None:
+                continue
+            for row in summary["canonical_receipts"]:
+                if row.get("intent_id") in separate_intents or timestamp(row["created_at"]) < start:
+                    continue
+                receipt = _ledger_record(row["receipt"], row["receipt_sha256"], "task receipt")
+                if timestamp(receipt["created_at"]) >= start:
+                    validate_receipt(receipt, chain)
+
+
 def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent_at=None):
     chain = approval_chain(path, binding["files"])
     data, sha, effective, deadline = chain[identity(path)]
@@ -685,15 +700,7 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
             if identity(row["path"]) not in authority and approved.get(identity(row["path"])) != row["sha256"]:
                 raise ValueError("unapproved input: " + row["path"])
         if entries is not None:
-            import review_history
-
-            for review_id in data["review_ids"]:
-                for point in data["points"]:
-                    summary = review_history.summarize(entries, scope["project_id"], review_id,
-                                                      point, scope["canonical"])
-                    if any(row.get("request_type") == "format_correction"
-                           for row in summary["unresolved_intents"]):
-                        raise ValueError("task has an unreconciled format correction")
+            _check_task_history(entries, scope, data, chain)
         return {"path": os.path.realpath(path), "sha256": sha,
                 "task_id": data["task_id"], "mode": data["mode"]}
     now = sent_at if sent_at is not None else dt.datetime.now(dt.timezone.utc)
@@ -716,25 +723,7 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
             used = request_count(entries, scope, start, separate_intents=separate_intents)
             if used + capped["reserved_requests"] >= capped["max_requests"]:
                 raise ValueError("task request budget exhausted")
-        import review_history
-
-        for review_id in data["review_ids"]:
-            for point in data["points"]:
-                summary = review_history.summarize(entries, scope["project_id"], review_id,
-                                                  point, scope["canonical"])
-                if any(row.get("request_type") == "format_correction" and row.get("intent_id") not in separate_intents
-                       for row in summary["unresolved_intents"]):
-                    raise ValueError("task has an unreconciled format correction")
-                for row in summary["canonical_receipts"]:
-                    if row.get("intent_id") in separate_intents or timestamp(row["created_at"]) < start:
-                        continue
-                    with open(row["receipt"], "rb") as handle:
-                        receipt_raw = handle.read()
-                    if review_evidence.sha(receipt_raw) != row["receipt_sha256"]:
-                        raise ValueError("task receipt no longer matches the ledger")
-                    receipt = json.loads(receipt_raw)
-                    if timestamp(receipt["created_at"]) >= start:
-                        validate_receipt(receipt, chain)
+        _check_task_history(entries, scope, data, chain, start=start, separate_intents=separate_intents)
     return {"path": os.path.realpath(path), "sha256": sha,
             "task_id": data["task_id"], "mode": data["mode"]}
 
@@ -746,11 +735,7 @@ def progress_history(summary, cycle, revision):
                 or row.get("cycle", 1) == cycle and row.get("revision", 1) != revision
                 or row["round"] == 0):
             continue
-        with open(row["receipt"], "rb") as handle:
-            raw = handle.read()
-        if review_evidence.sha(raw) != row["receipt_sha256"]:
-            raise ValueError("remediation history no longer matches the ledger")
-        history.append(json.loads(raw))
+        history.append(_ledger_record(row["receipt"], row["receipt_sha256"], "remediation history"))
     return history
 
 

@@ -162,12 +162,9 @@ def validate_latest_predecessor(summary, prior_id, pin, old):
     if not records or any(type(row.get("round")) is not int for row in records):
         raise ValueError("lineage requires an indexed predecessor review")
 
-    def coordinates(row):
-        return row.get("cycle", 1), row.get("revision", 1), row["round"]
-
-    latest = max(map(coordinates, records))
-    latest_pins = {(review_receipt.identity(row["receipt"]), row["receipt_sha256"]) for row in records
-                   if coordinates(row) == latest and row["review_id"] == prior_id}
-    if (latest != coordinates(old) or latest_pins != {(review_receipt.identity(pin["path"]), pin["sha256"])}
-            or any(coordinates(row) == latest and row["review_id"] != prior_id for row in records)):
+    latest, rows = review_history._latest_receipts(records)
+    latest_pins = {(review_receipt.identity(row["receipt"]), row["receipt_sha256"]) for row in rows
+                   if row["review_id"] == prior_id}
+    if (latest != review_history._coordinates(old) or latest_pins != {(review_receipt.identity(pin["path"]), pin["sha256"])}
+            or any(row["review_id"] != prior_id for row in rows)):
         raise ValueError("lineage requires the unique latest authoritative predecessor receipt")

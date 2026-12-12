@@ -16,6 +16,20 @@ from review_scan import (
 from review_store import OWN_SEND_FILES, _owns_send_guard
 
 
+def _coordinates(row):
+    return row.get("cycle", 1), row.get("revision", 1), row["round"]
+
+
+def _latest_receipts(records):
+    latest = max(map(_coordinates, records))
+    return latest, [row for row in records if _coordinates(row) == latest]
+
+
+def _cancelled_intents(entries):
+    return {row.get("resolves") for row in entries if row.get("resolution_type") in {
+        "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+
+
 def verified_cycle_aliases(entries, project_id, point):
     parents = {}
     receipts = [row for row in entries if row["kind"] == "receipt"

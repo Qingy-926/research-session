@@ -41,7 +41,7 @@ def inspect_consumer(path, *, expected_target=None):
     if not path:
         return {"state": "not_checked", "reason": "No project consumer compatibility evidence supplied."}
     try:
-        return _consumer_snapshot(Path(path).read_bytes(), expected_target)
+        return _consumer_snapshot(Path(path).read_bytes(), expected_target)[0]
     except OSError as exc:
         return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}
 
@@ -87,9 +87,9 @@ def _consumer_snapshot(raw, expected_target):
             raise ValueError("consumer compatibility lacks verification or a static counterexample")
         return {"state": state, "reason": reason, "target": target, "evidence": sources,
                 "record_sha256": evidence.sha(raw),
-                "limitations": "This is bound local evidence, not reviewer identity or execution authorization."}
+                "limitations": "This is bound local evidence, not reviewer identity or execution authorization."}, record
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}
+        return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}, None
 
 
 def validate_consumer(path, binding, target):
@@ -97,14 +97,13 @@ def validate_consumer(path, binding, target):
         raise ValueError("version sends require verified consumer compatibility via --consumer-check")
     files = file_map(binding)
     raw = evidence.bound_file(path, files)
-    checked = _consumer_snapshot(raw, target)
+    checked, record = _consumer_snapshot(raw, target)
     if checked["state"] != "compatible":
         raise ValueError("consumer compatibility is not established: " +
                          checked.get("error", checked.get("reason", "unchecked")))
-    record = json.loads(raw)
     for row in [*record["evidence"], record["verification"]]:
         evidence.bound_file(row["path"], files, row["sha256"])
-    return {"path": os.path.realpath(path), "sha256": evidence.sha(raw), "target": target}
+    return {"path": os.path.realpath(path), "sha256": checked["record_sha256"], "target": target}
 
 
 def validate_authorization(path, previous_path, previous, binding, scope, timeout, *, for_send=True,
@@ -195,55 +194,54 @@ def validate_changes(binding, previous, previous_path, authorization):
     rows = binding.get("version_changes")
     if not isinstance(rows, list) or not rows:
         raise ValueError("version review requires substantive version_changes")
-    support = {evidence.identity(previous_path)}
-    support.add(evidence.identity(previous["pack"]["path"]))
-    for item in list(old.values()) + list(files.values()):
-        if str(item["path"]).endswith(".review.json"):
-            support.add(evidence.identity(item["path"]))
+    support = {evidence.identity(previous_path), evidence.identity(previous["pack"]["path"])}
+    for index in (old, files):
+        support.update(key for key, item in index.items() if str(item["path"]).endswith(".review.json"))
     for value in (authorization, (previous["binding"].get("version") or {}).get("authorization", {})):
         if value.get("path"):
             support.add(evidence.identity(value["path"]))
         if value.get("approval_source"):
             support.add(evidence.identity(value["approval_source"]["path"]))
+    def support_record(path, digest, error):
+        raw = Path(path).read_bytes()
+        if evidence.sha(raw) != digest:
+            raise ValueError(error)
+        support.add(evidence.identity(path))
+        return json.loads(raw)
+
     for owner in (binding, previous["binding"]):
         consumer = owner.get("consumer_check")
         if consumer:
-            raw = Path(consumer["path"]).read_bytes()
-            if evidence.sha(raw) != consumer["sha256"]:
-                raise ValueError("consumer evidence changed; recover the original record")
-            record = json.loads(raw)
-            support.add(evidence.identity(consumer["path"]))
+            record = support_record(consumer["path"], consumer["sha256"],
+                                    "consumer evidence changed; recover the original record")
             verification = record["verification"]
-            raw_verification = Path(verification["path"]).read_bytes()
-            if evidence.sha(raw_verification) != verification["sha256"]:
-                raise ValueError("consumer verification changed; recover the original record")
-            support.add(evidence.identity(verification["path"]))
-            support.update(evidence.identity(row["path"]) for row in
-                           json.loads(raw_verification)["artifacts"])
+            checked = support_record(verification["path"], verification["sha256"],
+                                     "consumer verification changed; recover the original record")
+            support.update(evidence.identity(row["path"]) for row in checked["artifacts"])
     for prior_change in previous["binding"].get("version_changes", []):
         for artifact in ((prior_change.get("old") or {}).get("snapshot"), prior_change.get("diff")):
             if artifact:
                 support.add(evidence.identity(artifact["path"]))
     for record_path in previous["binding"].get("verifications", []):
-        support.add(evidence.identity(record_path))
-        if evidence.identity(record_path) in old:
-            raw = Path(record_path).read_bytes()
-            if evidence.sha(raw) != old[evidence.identity(record_path)]["sha256"]:
-                raise ValueError("historical verification changed; recover the prior evidence bytes")
-            support.update(evidence.identity(row["path"]) for row in json.loads(raw).get("artifacts", []))
+        key = evidence.identity(record_path)
+        if key not in old:
+            support.add(key)
+            continue
+        prior = support_record(record_path, old[key]["sha256"],
+                               "historical verification changed; recover the prior evidence bytes")
+        support.update(evidence.identity(row["path"]) for row in prior.get("artifacts", []))
     if binding.get("task_approval"):
         for key, (task, *_rest) in review_task.approval_chain(
                 binding["task_approval"]["path"], binding["files"]).items():
             support.update((key, evidence.identity(task["approval_source"]["path"])))
     verifications = {}
     for path in binding.get("verifications", []):
-        checked = evidence.validate_verification(path, files)
-        record = json.loads(evidence.bound_file(path, files))
-        if checked["exit_code"] != 0 or evidence.timestamp(checked["started_at"]) <= evidence.timestamp(previous["created_at"]):
+        record, _ = evidence.verification_record(path, files)
+        if record["exit_code"] != 0 or evidence.timestamp(record["started_at"]) <= evidence.timestamp(previous["created_at"]):
             raise ValueError("version verification must be successful and newer than the previous receipt")
-        verifications[evidence.identity(path)] = record
-        support.add(evidence.identity(path))
+        verifications[evidence.identity(path)] = {evidence.identity(item["path"]) for item in record["inputs"]}
         support.update(evidence.identity(row["path"]) for row in record["artifacts"])
+    support.update(verifications)
     affected_old, affected_new = set(), set()
     for row in rows:
         if not isinstance(row, dict):
@@ -253,7 +251,7 @@ def validate_changes(binding, previous, previous_path, authorization):
         if row.get("diff"):
             support.add(evidence.identity(row["diff"]["path"]))
     for row in rows:
-        if not isinstance(row, dict) or row.get("kind") not in {"modified", "added", "deleted", "renamed"}:
+        if row.get("kind") not in {"modified", "added", "deleted", "renamed"}:
             raise ValueError("invalid version change kind")
         before, after = row.get("old"), row.get("new")
         before_key = evidence.identity(before["path"]) if before else None
@@ -274,7 +272,6 @@ def validate_changes(binding, previous, previous_path, authorization):
             old_bytes = evidence.bound_file(snapshot["path"], files, before["sha256"])
             if snapshot.get("sha256") != before["sha256"]:
                 raise ValueError("old snapshot SHA differs from the reviewed bytes")
-            support.add(evidence.identity(snapshot["path"]))
             affected_old.add(before_key)
             if row["kind"] in {"deleted", "renamed"} and before_key in files:
                 raise ValueError("removed or renamed old path remains a controlled current input")
@@ -298,13 +295,11 @@ def validate_changes(binding, previous, previous_path, authorization):
             if ("".join(difflib.restore(lines, 1)).encode("utf-8") != old_bytes
                     or "".join(difflib.restore(lines, 2)).encode("utf-8") != new_bytes):
                 raise ValueError("text difference does not reconstruct both byte-bound versions")
-            support.add(evidence.identity(patch["path"]))
         elif row.get("format") != "binary":
             raise ValueError("text changes require byte-reconstructible difference evidence")
-        verification = verifications.get(evidence.identity(row["verification"]))
-        if verification is None:
+        verified_inputs = verifications.get(evidence.identity(row["verification"]))
+        if verified_inputs is None:
             raise ValueError("version change lacks a declared successful verification")
-        verified_inputs = {evidence.identity(item["path"]) for item in verification["inputs"]}
         if after_key and after_key not in verified_inputs:
             raise ValueError("fresh verification does not cover the submitted new file")
         if not after_key and not (verified_inputs & (files.keys() - support)):

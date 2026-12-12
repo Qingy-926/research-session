@@ -2,7 +2,7 @@
 from __future__ import annotations
 import os
 from review_baseline import recover_corrected_baseline, recover_format_baseline
-from review_history import verified_cycle_aliases
+from review_history import _cancelled_intents, _coordinates, _latest_receipts, verified_cycle_aliases
 from review_paths import (
     _file_sha256, _long_path, _ordinary_unlinked_file, canonical_reviews, norm_path, validate_scope,
 )
@@ -26,8 +26,7 @@ def validate_continuation(summary, binding, previous_path, previous, cycle, *, r
     if not any(row["receipt_sha256"] == previous_sha and row["round"] == expected_round
                and row.get("cycle", 1) == cycle and row.get("revision", 1) == revision for row in rows):
         raise ValueError("previous receipt missing or stale")
-    if any((row.get("cycle", 1), row.get("revision", 1), row["round"]) >
-           (cycle, revision, expected_round) for row in rows):
+    if any(_coordinates(row) > (cycle, revision, expected_round) for row in rows):
         raise ValueError("a newer review exists; previous receipt is stale")
     if previous.get("report") is None or previous["report"]["decision"] == "通过":
         raise ValueError("continuation requires a valid unresolved review")
@@ -35,11 +34,6 @@ def validate_continuation(summary, binding, previous_path, previous, cycle, *, r
     if previous["binding"].get("task_approval") and not binding.get("task_approval"):
         raise ValueError("an approved task must retain its approval and cumulative budget")
     review_task.validate_progress(binding, previous, review_task.progress_history(summary, cycle, revision))
-
-
-def _cancelled_intents(entries):
-    return {row.get("resolves") for row in entries if row.get("resolution_type") in {
-        "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
 
 
 def validate_first_send(entries, scope, binding):
@@ -59,11 +53,7 @@ def validate_version_predecessor(summary, binding, previous_path, previous, cycl
     records = summary["canonical_receipts"]
     if not records:
         raise ValueError("previous passed receipt is not registered for this cycle")
-    def coordinates(row):
-        return row.get("cycle", 1), row.get("revision", 1), row["round"]
-
-    latest_coordinates = max(map(coordinates, records))
-    latest = [row for row in records if coordinates(row) == latest_coordinates]
+    latest_coordinates, latest = _latest_receipts(records)
     if len({row["receipt_sha256"] for row in latest}) != 1:
         raise ValueError("version review has conflicting receipts at the latest coordinates")
     if (_file_sha256(previous_path) != parent["sha256"]

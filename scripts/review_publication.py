@@ -2,7 +2,6 @@
 import datetime
 import json
 import os
-import tempfile
 import uuid
 import review_continuity
 import review_evidence
@@ -11,7 +10,7 @@ import review_receipt
 import review_version
 import run_manifest
 from review_plan import REVIEW_REASONING_EFFORT
-from review_paths import guard_path as _guard_path
+from review_paths import guard_path as _guard_path, _publish_bytes
 from review_baseline import _read_predecessor, cycle_of
 from review_receipt import load_receipt, open_bytes, parse_review, receipt_context, review_contract, sha256_hex
 from review_rules import same_review_binding
@@ -161,19 +160,6 @@ def save_failed_attempt(pack, binding, details, cap):
 def _publish_evidence(path, value, prefix):
     text = json.dumps(value, ensure_ascii=True, indent=2) + "\n"
     _publish_bytes(path, text.replace("\n", os.linesep).encode("utf-8"), prefix, ".pending")
-
-
-def _publish_bytes(path, raw, prefix, suffix):
-    directory = review_ledger._long_path(os.path.dirname(path))
-    fd, pending = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.link(review_ledger._long_path(pending), review_ledger._long_path(path))
-    finally:
-        os.unlink(pending)
 
 
 def _append_verified(pack, before, suffix, error):

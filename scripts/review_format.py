@@ -7,7 +7,7 @@ from review_baseline import complete_response, recover, sha, shared_path, source
 import json
 import os
 from pathlib import Path
-import tempfile
+from review_paths import _publish_bytes
 
 import review_ledger as ledger
 import review_transport
@@ -17,16 +17,9 @@ from review_baseline import normalized_format_report, validate_format_correction
 
 
 def save(path, value):
-    fd, pending = tempfile.mkstemp(prefix=".review-format-", suffix=".pending", dir=Path(path).parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(pending, path)
-    finally:
-        os.unlink(pending)
+    text = json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
+    _publish_bytes(path, text.replace("\n", os.linesep).encode("utf-8"),
+                   ".review-format-", ".pending", long_paths=False)
 
 
 def history(receipt, path, audit=None, *, read_only=False, home=None):
