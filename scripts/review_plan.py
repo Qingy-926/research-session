@@ -77,10 +77,10 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
     previous_path = getattr(args, "previous", None)
     if previous_path:
         previous = load_receipt(previous_path, len(checks))
-        if getattr(args, "version_review", False) or previous.get("schema") == review_version.V2_SCHEMA:
-            target = {"receipt_schema": review_version.V2_SCHEMA,
-                      "revision": review_version.revision(previous) + int(getattr(args, "version_review", False)),
-                      "round": 1 if getattr(args, "version_review", False) else previous["round"] + 1}
+        version_review = getattr(args, "version_review", False)
+        if version_review or previous.get("schema") == review_version.V2_SCHEMA:
+            target = review_version._consumer_target(
+                previous, version_review, review_version.revision(previous) + int(version_review))
             result["consumer_check"] = review_version.validate_consumer(
                 getattr(args, "consumer_check", None), result, target)
         if getattr(args, "version_review", False):

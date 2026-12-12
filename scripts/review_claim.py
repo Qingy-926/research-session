@@ -93,8 +93,7 @@ def _claim_revision(binding, previous, version_review):
     revision = review_version.revision(previous) + int(version_review)
     if "version" in binding:
         consumer = binding.get("consumer_check", {})
-        target = {"receipt_schema": review_version.V2_SCHEMA, "revision": revision,
-                  "round": 1 if version_review else previous["round"] + 1}
+        target = review_version._consumer_target(previous, version_review, revision)
         if review_version.validate_consumer(consumer.get("path"), binding, target) != consumer:
             raise ValueError("consumer evidence changed before atomic claim")
     return revision

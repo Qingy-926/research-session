@@ -37,6 +37,11 @@ def file_map(binding):
     return evidence._file_index(binding["files"])
 
 
+def _consumer_target(previous, version_review, target_revision):
+    return {"receipt_schema": V2_SCHEMA, "revision": target_revision,
+            "round": 1 if version_review else previous["round"] + 1}
+
+
 def inspect_consumer(path, *, expected_target=None):
     if not path:
         return {"state": "not_checked", "reason": "No project consumer compatibility evidence supplied."}
