@@ -7,6 +7,7 @@ import pytest
 
 from test_reviewed_fixture_candidate import case, digest, status
 import review_ledger as ledger
+import review_store
 
 SCRIPT = pathlib.Path(ledger.__file__).with_name("audit_dispatch.py")
 
@@ -259,7 +260,7 @@ def test_lease_inspection_survives_a_sentinel_released_between_open_and_lstat(tm
     lock = path + ".lock"
     pathlib.Path(lock).write_text('{"pid": 999999, "created_at": "2000-01-01T00:00:00+00:00"}',
                                   encoding="utf-8")
-    original = ledger._ordinary_unlinked_file
+    original = review_store._ordinary_unlinked_file
     calls = []
 
     def vanish_once(target):
@@ -269,6 +270,7 @@ def test_lease_inspection_survives_a_sentinel_released_between_open_and_lstat(tm
             raise FileNotFoundError(2, "released between open and inspection", target)
         return original(target)
 
-    monkeypatch.setattr(ledger, "_ordinary_unlinked_file", vanish_once)
+    monkeypatch.setattr(review_store, "_ordinary_unlinked_file", vanish_once)
     assert ledger._acquire(path) == lock
     ledger._release_ledger(lock)
+    assert calls and calls[0] == lock

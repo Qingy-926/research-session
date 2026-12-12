@@ -9,12 +9,28 @@ import re
 from pathlib import Path
 
 import review_evidence
+from review_evidence import TASK_V2_SCHEMA as V2_SCHEMA, approval_version
 
 RECIPIENT_FIELDS = ("url", "provider", "api_key_env")
 
 
 def recipient(route):
     return {key: route.get(key) for key in RECIPIENT_FIELDS}
+
+
+def validate_recipient(binding, previous_binding):
+    route = binding.get("route", {})
+    prior = previous_binding.get("route", {})
+    if not (route.get("url") and prior.get("url")) or recipient(route) == recipient(prior):
+        return
+    approval = binding.get("task_approval") or {}
+    path = approval.get("path")
+    if path:
+        chain = approval_chain(path, binding["files"])
+        data, sha, _, _ = chain[identity(path)]
+        if sha == approval["sha256"] and data.get("recipient") == recipient(route):
+            return
+    raise ValueError("review recipient differs from the previous receipt; bind an explicit task approval for the change")
 
 
 def identity(path):
@@ -34,7 +50,7 @@ def within_window(when, effective, deadline):
 
 
 def request_count(entries, scope, start, *, separate_intents=()):
-    import review_ledger
+    import review_history
 
     project_rows = [row for row in entries if row.get("project_id") == scope["project_id"]]
     # A row already registered before task start cannot represent a new request.
@@ -45,8 +61,8 @@ def request_count(entries, scope, start, *, separate_intents=()):
     def checked_history(row):
         key = (row["review_id"], row["point"])
         if key not in histories:
-            summary = review_ledger.summarize(entries, scope["project_id"], *key, scope["canonical"])
-            blocked = review_ledger.blocking_reason(summary)
+            summary = review_history.summarize(entries, scope["project_id"], *key, scope["canonical"])
+            blocked = review_history.blocking_reason(summary)
             ordinary_pending = (blocked is not None and blocked[2].get("ledger_entries") == summary["unresolved_intents"]
                                 and all(item.get("request_type") != "format_correction"
                                         for item in summary["unresolved_intents"]))
@@ -150,7 +166,6 @@ def approval_record(path, files, expected=None):
     return data, review_evidence.sha(raw), effective, deadline
 
 
-V2_SCHEMA = "research-session/task-approval/v2"
 REVOCATION_SCHEMA = "research-session/authorization-revocation/v1"
 EVENTS_DIR = "authorization-events"
 V2_KEYS = {"schema", "task_id", "approver", "scope", "revoked", "supersedes", "replacement_of"}
@@ -161,16 +176,6 @@ class InactiveAuthorization(ValueError):
     def __init__(self, state):
         self.state = state
         super().__init__("task authorization is " + state)
-
-
-def approval_version(data):
-    if not isinstance(data, dict):
-        raise ValueError("task approval must be a JSON object")
-    if data.get("schema") == V2_SCHEMA:
-        return 2
-    if data.get("schema") == "research-session/review-task/v1":
-        return 1
-    raise ValueError("unknown task approval schema")
 
 
 def _file_index(files):
@@ -604,7 +609,7 @@ def validate_version_task_parent(link, parent):
 
 
 def claim_authority(path, binding, scope, entries, *, version_review=False, replaces_unknown=None):
-    import review_ledger
+    import review_history
 
     chain = approval_chain(path, binding["files"])
     data, current, _, _ = chain[identity(path)]
@@ -638,7 +643,7 @@ def claim_authority(path, binding, scope, entries, *, version_review=False, repl
                  or prior not in ancestors and (same_task or prior_ancestors.intersection(ancestors)))):
             raise ValueError("task approval is stale or conflicts with a claimed continuation")
         if prior in ancestors:
-            summary = review_ledger.summarize(
+            summary = review_history.summarize(
                 entries, scope["project_id"], row["review_id"], row["point"], scope["canonical"])
             if any(pending["entry_id"] == row["entry_id"] for pending in summary["unresolved_intents"]):
                 raise ValueError("previous task approval still has an unreconciled request")
@@ -652,49 +657,7 @@ def claim_authority(path, binding, scope, entries, *, version_review=False, repl
 
 
 def register_stop(terminal_path, approval_path, home, audit):
-    import review_ledger as ledger
-
-    terminal_raw = audit.open_bytes(terminal_path)
-    terminal = json.loads(terminal_raw)
-    link = terminal["review"]["receipt"]
-    receipt_raw = audit.open_bytes(link["path"])
-    bound = json.loads(receipt_raw)
-    binding = bound["binding"]
-    files = {identity(row["path"]): row for row in binding["files"]}
-    approval = binding["task_approval"]
-    if identity(approval["path"]) != identity(approval_path):
-        raise ValueError("task stop requires the approval of the final receipt")
-    task, approval_sha, _, _ = approval_record(approval_path, files, approval["sha256"])
-    if approval_version(task) == 2:
-        raise ValueError("end v2 authorization with review_task.py revoke or a superseding event")
-    _, items = audit.load_checklist(binding["point"], audit.REFERENCE_MD)
-    receipt = audit.load_receipt(link["path"], len(items), raw=receipt_raw)
-    observed = timestamp(terminal["observed_at"])
-    received = timestamp(receipt["created_at"])
-    if (review_evidence.sha(receipt_raw) != link["sha256"] or receipt["review_counted"] is not True
-            or approval["task_id"] != task["task_id"] or approval["mode"] != task["mode"]
-            or terminal["task_id"] != task["task_id"]
-            or terminal.get("terminal_for_current_user_authorization") is not True
-            or not isinstance(terminal["status"], str) or not terminal["status"].strip()
-            or not received <= observed <= dt.datetime.now(dt.timezone.utc)):
-        raise ValueError("task terminal record does not match the final counted receipt and approval")
-    scope = ledger.validate_scope(receipt["pack"]["path"], binding)
-    if scope["project_id"] != task["project_id"]:
-        raise ValueError("task terminal record belongs to another project")
-    ledger.check_authoritative_ledger(home, scope)
-    with ledger.refreshed_history(home, scope) as entries:
-        group = ledger.summarize(entries, scope["project_id"], binding["review_id"], binding["point"],
-                                 scope["canonical"])["canonical_receipts"]
-        latest = max(group, key=lambda row: (row.get("revision", 1), row["round"], row["created_at"]), default=None)
-        if (latest is None or latest["receipt_sha256"] != link["sha256"]
-                or audit.open_bytes(link["path"]) != receipt_raw or audit.open_bytes(terminal_path) != terminal_raw):
-            raise ValueError("task terminal record needs the latest canonical receipt and stable evidence")
-        value = ledger._base("resolution", scope, binding["review_id"], binding["point"],
-            resolution_type="task_authorization_ended", task_id=task["task_id"], task_started_at=task["started_at"],
-            task_approval_sha256=approval_sha, receipt_sha256=link["sha256"],
-            evidence_source=os.path.abspath(terminal_path), evidence_sha256=review_evidence.sha(terminal_raw))
-        ledger._append_locked(home, ledger.ledger_path(home), [value])
-    return task["task_id"]
+    return audit.review_ledger.register_stop(terminal_path, approval_path, home)
 
 
 def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent_at=None):
@@ -722,11 +685,11 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
             if identity(row["path"]) not in authority and approved.get(identity(row["path"])) != row["sha256"]:
                 raise ValueError("unapproved input: " + row["path"])
         if entries is not None:
-            import review_ledger
+            import review_history
 
             for review_id in data["review_ids"]:
                 for point in data["points"]:
-                    summary = review_ledger.summarize(entries, scope["project_id"], review_id,
+                    summary = review_history.summarize(entries, scope["project_id"], review_id,
                                                       point, scope["canonical"])
                     if any(row.get("request_type") == "format_correction"
                            for row in summary["unresolved_intents"]):
@@ -753,11 +716,11 @@ def validate(path, binding, scope, timeout, entries=None, *, for_send=True, sent
             used = request_count(entries, scope, start, separate_intents=separate_intents)
             if used + capped["reserved_requests"] >= capped["max_requests"]:
                 raise ValueError("task request budget exhausted")
-        import review_ledger
+        import review_history
 
         for review_id in data["review_ids"]:
             for point in data["points"]:
-                summary = review_ledger.summarize(entries, scope["project_id"], review_id,
+                summary = review_history.summarize(entries, scope["project_id"], review_id,
                                                   point, scope["canonical"])
                 if any(row.get("request_type") == "format_correction" and row.get("intent_id") not in separate_intents
                        for row in summary["unresolved_intents"]):
@@ -948,8 +911,8 @@ def repeated_failure(history, previous, finding):
 
 def main(argv=None):
     import argparse
-    from audit_dispatch import load_inputs
-    from review_ledger import project_identity, project_root_for_path
+    from review_inputs import load_inputs
+    from review_paths import project_identity, project_root_for_path
 
     parser = argparse.ArgumentParser(description="Issue, migrate or revoke a review authorization.")
     sub = parser.add_subparsers(dest="command", required=True)

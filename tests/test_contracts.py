@@ -1,4 +1,6 @@
 import argparse
+import ast
+import graphlib
 import importlib.util
 import json
 import re
@@ -97,10 +99,38 @@ def test_run_manifest_build_validates_and_round_trips(manifest_module, tmp_path)
     assert completed["config_sha256"] is None
 
 
+def review_dependencies():
+    graph = {}
+    for path in [SCRIPTS / "audit_dispatch.py", *SCRIPTS.glob("review_*.py")]:
+        tree = ast.parse(path.read_bytes())
+        imports = {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names}
+        imports.update(node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
+        assert "audit_dispatch" not in imports, path.name
+        graph[path.stem] = {name for name in imports if name and name.startswith("review_")}
+    return graph
+
+
+def test_review_layers_are_acyclic_and_do_not_import_dispatch():
+    graphlib.TopologicalSorter(review_dependencies()).prepare()
+
+
+def test_review_components_covered_by_both_inventories(dispatch):
+    import rule_sources
+    components = set(rule_sources.REVIEW_COMPONENTS)
+    graph = review_dependencies()
+    reachable = {"audit_dispatch", "review_format", "review_prepare"}
+    for module in reversed(list(graphlib.TopologicalSorter(graph).static_order())):
+        if module in reachable:
+            reachable.update(graph[module])
+    assert {name + ".py" for name in reachable} <= set(dispatch.review_evidence.MATERIAL_TOOLCHAIN)
+    assert {"scripts/" + name for name in components} <= set(rule_sources.RULE_FILES)
+    assert all((SCRIPTS / name).is_file() for name in components)
+
+
 def test_recovery_enums_match_the_scripts_real_output():
     recovery = contract("recovery.v1.json")
     dispatch_text = "\n".join((SCRIPTS / filename).read_text(encoding="utf-8") for filename in (
-        "audit_dispatch.py", "review_maintenance.py", "review_transport.py",
+        "audit_dispatch.py", "review_maintenance.py", "review_transport.py", "review_local.py", "review_publication.py",
     ))
     # Receipt context stages describe the review, not CLI/error stages.
     context_stages = set(contract("review-context.v1.json")["review_stages"])
@@ -108,7 +138,9 @@ def test_recovery_enums_match_the_scripts_real_output():
     stages |= set(re.findall(r'_(?:fail|validation)\(\s*"([a-z_]+)"', dispatch_text))
     stages -= context_stages
     assert stages == set(recovery["dispatch_stages"])
-    ledger_text = (SCRIPTS / "review_ledger.py").read_text(encoding="utf-8")
+    ledger_text = "\n".join((SCRIPTS / name).read_text(encoding="utf-8") for name in (
+        "review_ledger.py", "review_claim.py", "review_history.py",
+    ))
     ledger_stages = set(re.findall(r'return\s+\("([a-z_]+)",', ledger_text))
     assert ledger_stages == set(recovery["ledger_stages"])
     assert set(recovery["error_stages"]) <= stages | ledger_stages

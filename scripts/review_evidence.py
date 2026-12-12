@@ -17,6 +17,7 @@ import tempfile
 
 
 from review_receipt import check_reproduction, check_status, identity, sha256_hex as sha
+from rule_sources import REVIEW_COMPONENTS
 
 
 RESULT_PATTERN = re.compile(r"\b(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
@@ -24,7 +25,21 @@ MATERIAL_REUSE_MARKER = "<!-- research-material-reuse "
 MATERIAL_ROLES = ("toolchain", "authorization", "consumer")
 MATERIAL_TOOLCHAIN = ("audit_dispatch.py", "review_evidence.py", "review_ledger.py", "review_maintenance.py",
                       "review_manifest.py", "review_prepare.py", "review_receipt.py", "review_task.py",
-                      "review_transport.py", "review_version.py")
+                      "review_transport.py", "review_version.py", "review_continuity.py", "review_format.py",
+                      "rule_sources.py", *REVIEW_COMPONENTS)
+
+
+TASK_V2_SCHEMA = "research-session/task-approval/v2"
+
+
+def approval_version(data):
+    if not isinstance(data, dict):
+        raise ValueError("task approval must be a JSON object")
+    if data.get("schema") == TASK_V2_SCHEMA:
+        return 2
+    if data.get("schema") == "research-session/review-task/v1":
+        return 1
+    raise ValueError("unknown task approval schema")
 
 
 def timestamp(value):
@@ -239,7 +254,7 @@ def _validate_material_reuse(raw, lines, inputs, files, pack_path, expanded):
     markers = [line for line in lines if line.startswith(MATERIAL_REUSE_MARKER)]
     if not markers:
         return
-    from review_ledger import validate_scope
+    from review_paths import validate_scope
 
     if len(markers) != 1 or not pack_path or not markers[0].endswith(" -->"):
         raise ValueError("invalid material reuse reference")

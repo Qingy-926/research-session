@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 from pathlib import Path
 
 import review_evidence
+import review_version
+
+
+inspect_consumer = review_version.inspect_consumer
 
 
 def compare_file_bindings(current, previous=(), *, renames=()):
@@ -161,9 +164,8 @@ def response_record_path(pack, guard_id):
 
 def inspect_send_state(pack, review_id, point):
     """Read local send evidence; never reconcile history or release a guard."""
-    import review_ledger
-    key = hashlib.sha256(json.dumps([review_id, point], ensure_ascii=False).encode()).hexdigest()
-    lock = Path(pack).resolve().parent / (".review-send-" + key + ".lock")
+    import review_paths
+    lock = Path(review_paths.guard_path(Path(pack).resolve().parent, review_id, point))
     state = {"state": "not_observed", "gate_passed": False,
              "limitations": "Local evidence only; ledger reconciliation and authorization remain unchecked."}
     try:
@@ -171,17 +173,17 @@ def inspect_send_state(pack, review_id, point):
             return state
         state.update(state="unknown", guard=str(lock),
                      next_action=_SEND_ACTIONS["unknown"])
-        guard_proof = review_ledger._bound_file(str(lock))
-        guard = review_ledger._read_json(str(lock))
+        guard_proof = review_paths._bound_file(str(lock))
+        guard = review_paths._read_json(str(lock))
         original_pack = Path(guard["pack"])
         if (guard["review_id"] != review_id or guard["point"] != point
                 or original_pack.resolve().parent != lock.parent):
             raise ValueError("send guard belongs to a different package or object")
         path = response_record_path(original_pack, guard.get("guard_id"))
-        if not os.path.lexists(review_ledger._long_path(path)):
+        if not os.path.lexists(review_paths._long_path(path)):
             return state
-        proof = review_ledger._bound_file(path)
-        record = review_ledger._read_json(path)
+        proof = review_paths._bound_file(path)
+        record = review_paths._read_json(path)
         binding = record["binding"]
         if (record.get("schema") not in {"research-session/review-response/v1", "research-session/review-response/v2"}
                 or not review_evidence.same_file_proof(record.get("guard"), guard_proof)
@@ -216,7 +218,7 @@ def inspect_send_state(pack, review_id, point):
         published = Path(str(original_pack) + ".review.json")
         closeout_source = published if published.is_file() else pending
         if closeout_source.is_file():
-            _, closeout = review_ledger._read_json_snapshot(closeout_source)
+            _, closeout = review_paths._read_json_snapshot(closeout_source)
             if (review_evidence.same_file_proof(closeout.get("terminal_response"), proof)
                     and closeout.get("intent_id") == record["intent_id"]
                     and closeout.get("guard_id") == guard["guard_id"]
@@ -380,7 +382,6 @@ def inspect_authorization(path, binding, scope, *, changed_pass=False, version_a
         result = {"state": "not_required_for_controlled", "version_rechecks": False,
                   "reason": "Controlled review still requires its explicit version decision."}
         if version_approval and previous is not None:
-            import review_version
             try:
                 result["version_permission"] = review_version.validate_authorization(
                     version_approval, previous_path, previous, binding, scope, 0, for_send=False)
@@ -405,7 +406,6 @@ def inspect_authorization(path, binding, scope, *, changed_pass=False, version_a
                 "version_approval": "not_checked" if version_approval else "absent",
                 "reason": "Checked scope, evidence and any recorded time limits. Ledger and usage not inspected."}
         if (event or version_approval) and previous is not None:
-            import review_version
             try:
                 result["version_permission"] = review_version.validate_authorization(
                     version_approval, previous_path, previous, dict(binding, task_approval=checked),
@@ -418,53 +418,3 @@ def inspect_authorization(path, binding, scope, *, changed_pass=False, version_a
         return {"state": exc.state, "reason": str(exc), "version_rechecks": False}
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"state": "invalid", "reason": str(exc), "version_rechecks": False}
-
-
-def inspect_consumer(path, *, expected_target=None):
-    if not path:
-        return {"state": "not_checked", "reason": "No project consumer compatibility evidence supplied."}
-    try:
-        record = json.loads(Path(path).read_bytes())
-        if record.get("schema") != "research-session/consumer-check/v1":
-            raise ValueError("unknown consumer check schema")
-        target = record.get("target")
-        if (not isinstance(target, dict) or target.get("receipt_schema") not in
-                {"research-session/review/v1", "research-session/review/v2"}
-                or type(target.get("revision")) is not int or target["revision"] < 1
-                or type(target.get("round")) is not int or target["round"] < 1):
-            raise ValueError("consumer check needs a specific target receipt contract/revision/round")
-        if expected_target is not None and any(target.get(k) != v for k, v in expected_target.items()):
-            raise ValueError("consumer compatibility evidence targets a different receipt revision or round")
-        evidence = record.get("evidence")
-        if not isinstance(evidence, list) or not evidence:
-            raise ValueError("consumer check needs bound source evidence")
-        files = {}
-        for row in evidence:
-            raw = review_evidence.bound_file(row["path"],
-                {review_evidence.identity(row["path"]): row}, row["sha256"])
-            files[review_evidence.identity(row["path"])] = row
-        reason = record.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError("consumer check needs an evidence explanation")
-        if record.get("compatible") is True:
-            verification = record["verification"]
-            review_evidence.bound_file(verification["path"],
-                {review_evidence.identity(verification["path"]): verification}, verification["sha256"])
-            files[review_evidence.identity(verification["path"])] = verification
-            checked = review_evidence.validate_verification(verification["path"], files)
-            if checked["exit_code"] != 0:
-                raise ValueError("consumer compatibility verification failed")
-            inputs = json.loads(Path(verification["path"]).read_bytes())["inputs"]
-            bound = {review_evidence.identity(row["path"]) for row in inputs}
-            if review_evidence.identity(evidence[0]["path"]) not in bound:
-                raise ValueError("consumer verification does not bind the declared consumer source")
-            state = "compatible"
-        elif record.get("compatible") is False and record.get("basis") == "static_counterexample":
-            state = "incompatible"
-        else:
-            raise ValueError("consumer compatibility lacks verification or a static counterexample")
-        return {"state": state, "reason": reason, "target": target, "evidence": evidence,
-                "record_sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(),
-                "limitations": "This is bound local evidence, not reviewer identity or execution authorization."}
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}

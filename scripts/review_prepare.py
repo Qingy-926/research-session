@@ -9,10 +9,11 @@ import stat
 import sys
 from pathlib import Path
 
-import audit_dispatch
+import review_rules
+from review_inputs import _verify_inputs
 from review_evidence import (identity, lint_pack, material_plan, material_runtime, publish_pack,
                              render_materials, sha, validate_pack_draft)
-from review_ledger import validate_scope
+from review_paths import validate_scope
 from review_manifest import build_manifest, manifest_bytes
 from review_version import MATERIAL_SNAPSHOT, reusable_sources
 
@@ -79,7 +80,7 @@ def _material_pack(raw, manifest, inputs, output, options):
     selection, claims, context_files = material_plan(options.material_plan, manifest, inputs)
     context = {**scope, **selection, **context_files, "review_id": inputs["review_id"],
                "review_subject": inputs.get("review_subject"),
-               **audit_dispatch.rules_binding(options.reference),
+               **review_rules.rules_binding(options.reference),
                "draft_sha256": sha(raw), "draft_bytes": len(raw), **material_runtime()}
     snapshot = {"schema": MATERIAL_SNAPSHOT, "context": context, "claims": claims}
     previous = None
@@ -120,7 +121,7 @@ def _prepare(jobs: list[tuple[Path, Path, Path]], new_inputs: bytes | None = Non
         raw, pack_sha = drafts[draft]
         if manifest not in manifests:
             data = manifest.read_bytes() if new_inputs is None else new_inputs
-            inputs = audit_dispatch._verify_inputs(manifest, json.loads(data.decode("utf-8")))
+            inputs = _verify_inputs(manifest, json.loads(data.decode("utf-8")))
             manifests[manifest] = inputs, sha(data)
             bound_paths.update(os.path.normcase(row["path"]) for row in inputs["files"])
         inputs, inputs_sha = manifests[manifest]
@@ -160,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", action="append", help="selected input for a new manifest; repeat for each file")
     parser.add_argument("--subject", help="primary input in the new manifest")
     parser.add_argument("--material-plan", type=Path, help="claim sources and context for a single material pack")
-    parser.add_argument("--reference", default=audit_dispatch.REFERENCE_MD, help="checklist used by the material plan")
+    parser.add_argument("--reference", default=review_rules.REFERENCE_MD, help="checklist used by the material plan")
     parser.add_argument("--reuse-from", type=Path, help="previous material snapshot for the same project and review")
     parser.add_argument("--expected-reuse-sha256", help="previously retained SHA-256 of --reuse-from")
     args = parser.parse_args(argv)

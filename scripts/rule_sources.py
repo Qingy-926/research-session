@@ -40,9 +40,18 @@ def contract_digest(reference, paper_audit, load_checklist, build_prompt):
     value = json.dumps([REVIEW_POLICY, prompts, double_gate.strip()], ensure_ascii=False)
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
+# Shared by diagnostics and material reuse, not the historical contract digest.
+REVIEW_COMPONENTS = (
+    "review_baseline.py", "review_claim.py", "review_history.py", "review_inputs.py",
+    "review_local.py", "review_paths.py", "review_plan.py", "review_publication.py",
+    "review_recovery_evidence.py", "review_resolutions.py", "review_rules.py", "review_scan.py",
+    "review_store.py", "review_evidence_context.py",
+)
+
 # Source inventory for diagnostics. Historical digests use their original releases.
 RULE_FILES = (
     "scripts/audit_dispatch.py",
+    *("scripts/" + name for name in REVIEW_COMPONENTS),
     "scripts/review_evidence.py",
     "scripts/review_ledger.py",
     "scripts/review_format.py",

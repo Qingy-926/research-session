@@ -37,13 +37,67 @@ def file_map(binding):
     return {evidence.identity(row["path"]): row for row in binding["files"]}
 
 
+def inspect_consumer(path, *, expected_target=None):
+    if not path:
+        return {"state": "not_checked", "reason": "No project consumer compatibility evidence supplied."}
+    try:
+        return _consumer_snapshot(Path(path).read_bytes(), expected_target)
+    except OSError as exc:
+        return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}
+
+
+def _consumer_snapshot(raw, expected_target):
+    try:
+        record = json.loads(raw)
+        if record.get("schema") != "research-session/consumer-check/v1":
+            raise ValueError("unknown consumer check schema")
+        target = record.get("target")
+        if (not isinstance(target, dict) or target.get("receipt_schema") not in
+                {"research-session/review/v1", V2_SCHEMA}
+                or type(target.get("revision")) is not int or target["revision"] < 1
+                or type(target.get("round")) is not int or target["round"] < 1):
+            raise ValueError("consumer check needs a specific target receipt contract/revision/round")
+        if expected_target is not None and any(target.get(k) != v for k, v in expected_target.items()):
+            raise ValueError("consumer compatibility evidence targets a different receipt revision or round")
+        sources = record.get("evidence")
+        if not isinstance(sources, list) or not sources:
+            raise ValueError("consumer check needs bound source evidence")
+        files = {}
+        for row in sources:
+            key = evidence.identity(row["path"])
+            evidence.bound_file(row["path"], {key: row}, row["sha256"])
+            files[key] = row
+        reason = record.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("consumer check needs an evidence explanation")
+        if record.get("compatible") is True:
+            verification = record["verification"]
+            files[evidence.identity(verification["path"])] = verification
+            checked, _ = evidence.verification_record(verification["path"], files)
+            if checked["exit_code"] != 0:
+                raise ValueError("consumer compatibility verification failed")
+            inputs = checked["inputs"]
+            bound = {evidence.identity(row["path"]) for row in inputs}
+            if evidence.identity(sources[0]["path"]) not in bound:
+                raise ValueError("consumer verification does not bind the declared consumer source")
+            state = "compatible"
+        elif record.get("compatible") is False and record.get("basis") == "static_counterexample":
+            state = "incompatible"
+        else:
+            raise ValueError("consumer compatibility lacks verification or a static counterexample")
+        return {"state": state, "reason": reason, "target": target, "evidence": sources,
+                "record_sha256": evidence.sha(raw),
+                "limitations": "This is bound local evidence, not reviewer identity or execution authorization."}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {"state": "not_checked", "error": str(exc), "reason": "Consumer evidence could not be verified."}
+
+
 def validate_consumer(path, binding, target):
-    from review_continuity import inspect_consumer
     if not path:
         raise ValueError("version sends require verified consumer compatibility via --consumer-check")
     files = file_map(binding)
     raw = evidence.bound_file(path, files)
-    checked = inspect_consumer(path, expected_target=target)
+    checked = _consumer_snapshot(raw, target)
     if checked["state"] != "compatible":
         raise ValueError("consumer compatibility is not established: " +
                          checked.get("error", checked.get("reason", "unchecked")))
@@ -265,13 +319,13 @@ def validate_changes(binding, previous, previous_path, authorization):
 
 
 def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, for_send=True, sent_at=None):
-    import review_ledger
+    import review_paths
     if binding.get("disputes"):
         raise ValueError("disputes只用于带有效--previous的整改复核")
-    prior_scope = review_ledger.validate_scope(previous["pack"]["path"], previous["binding"])
+    prior_scope = review_paths.validate_scope(previous["pack"]["path"], previous["binding"])
     if prior_scope != scope:
         raise ValueError("version predecessor belongs to another project root, identity or authority directory")
-    if review_ledger.norm_path(Path(previous_path).parent) != scope["canonical"]:
+    if review_paths.norm_path(Path(previous_path).parent) != scope["canonical"]:
         raise ValueError("version predecessor receipt must be in the authoritative reviews directory")
     if ((previous.get("report") or {}).get("decision") != "通过"
             or previous.get("review_counted") is not True or previous.get("error") is not None
@@ -282,7 +336,7 @@ def prepare(previous_path, previous, binding, scope, approval_path, timeout, *, 
             raise ValueError("version review changes the object, point or reviewer binding")
     if previous["binding"].get("review_subject") and binding.get("review_subject") != previous["binding"]["review_subject"]:
         raise ValueError("continuation must retain the original review_subject")
-    review_ledger.validate_recipient(binding, previous["binding"])
+    review_task.validate_recipient(binding, previous["binding"])
     files = file_map(binding)
     old_raw = evidence.bound_file(previous_path, files)
     parent = {"path": os.path.realpath(previous_path), "sha256": evidence.sha(old_raw),

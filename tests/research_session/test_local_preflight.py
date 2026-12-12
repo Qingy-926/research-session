@@ -1,10 +1,7 @@
 import argparse
-import contextlib
 import hashlib
 import importlib.util
-import io
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -291,10 +288,12 @@ def test_preflight_never_reads_provider_or_ledger(fixture, monkeypatch, capsys, 
     def denied(*args, **kwargs):
         raise AssertionError("provider or ledger path must not be called")
 
-    monkeypatch.setattr(module.dispatch, "read_current_provider", denied)
-    monkeypatch.setattr(module.dispatch, "_provider_config", denied)
-    monkeypatch.setattr(module.dispatch.review_ledger, "preflight", denied)
-    monkeypatch.setattr(module.dispatch, "post_with_retry", denied)
+    import review_transport
+    monkeypatch.setattr(module.plan, "_configured_route", denied)
+    monkeypatch.setattr(review_transport, "_provider_config", denied)
+    monkeypatch.setattr(module.review_ledger, "preflight", denied)
+    monkeypatch.setattr(module.review_ledger, "read_entries", denied)
+    monkeypatch.setattr(review_transport, "_request_with_deadline", denied)
     command = ["--pack", str(fixture["pack"]), "--point", "2", "--inputs", str(fixture["inputs"])]
     if responses_receipt:
         receipt = json.loads(fixture["receipt"].read_bytes())

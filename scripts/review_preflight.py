@@ -11,7 +11,14 @@ from pathlib import Path
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-import audit_dispatch as dispatch
+import review_evidence
+import review_evidence_context
+import review_ledger
+import review_plan as plan
+import review_continuity
+import review_rules
+import review_receipt
+import review_version
 from review_continuity import (
     compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer,
     inspect_send_state,
@@ -19,7 +26,7 @@ from review_continuity import (
 
 def runtime_context() -> dict:
     root = Path(__file__).resolve().parents[1]
-    for module in (dispatch, dispatch.review_evidence, dispatch.review_ledger):
+    for module in (plan, review_evidence, review_ledger, review_rules, review_receipt):
         if Path(module.__file__).resolve().parent != root / "scripts":
             raise ValueError("review modules are not from the loaded skill directory")
     text = (root / "references/entry/research-session.md").read_text(encoding="utf-8")
@@ -36,7 +43,7 @@ def runtime_context() -> dict:
     package_version = next(iter(manifests.values())) if manifests else None
     if manifests and package_version != version.group(1):
         raise ValueError("loaded plugin package and skill versions do not match")
-    rules = dispatch.rules_binding(dispatch.REFERENCE_MD)
+    rules = review_rules.rules_binding(review_rules.REFERENCE_MD)
     script = root / "scripts/audit_dispatch.py"
     return {"skill_root": str(root / "skills/research-session"), "skill_version": version.group(1),
             "package_version": package_version,
@@ -47,7 +54,7 @@ def runtime_context() -> dict:
 
 def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict) -> bool:
     """Revalidate a saved remediation preview locally. Never dispatch or publish a prompt."""
-    ledger = dispatch.review_ledger
+    ledger = review_ledger
     saved, paths, history = preview["binding"], preview["continuation_inputs"], preview["ledger"]
     if (preview.get("dry_run") is not True or preview.get("stage") != "dry_run"
             or preview.get("schema_validated") is not True or not saved.get("remediation_progress")
@@ -63,15 +70,15 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
             or ledger.is_offline_fixture_path(str(pack))):
         return False
     raw = previous.read_bytes()
-    old = dispatch.inspect_receipt(str(previous), raw=raw)["receipt"]
+    old = review_receipt.inspect_receipt(str(previous), raw=raw)["receipt"]
     if (not old.get("report") or old.get("review_counted") is not True or old.get("error")
             or hashlib.sha256(raw).hexdigest() != receipt["sha256"]
             or previous != Path(old["pack"]["path"] + ".review.json")
-            or not dispatch.same_review_binding(baseline, old["binding"], action="local_preflight")
-            or receipt.get("review_policy") != dispatch.receipt_context(old).get("review_policy")
+            or not review_rules.same_review_binding(baseline, old["binding"], action="local_preflight")
+            or receipt.get("review_policy") != review_receipt.receipt_context(old).get("review_policy")
             or receipt["decision"] != old["report"]["decision"] or "unattended" in old):
         return False
-    action = dispatch.review_continuity.receipt_action(old)["disposition"]
+    action = review_continuity.receipt_action(old)["disposition"]
     if (action != receipt["continuation"]["disposition"] or action not in {"task_revise", "incomplete_stop"}
             or action == "incomplete_stop" and receipt.get("review_policy") != "unified"):
         return False
@@ -79,19 +86,19 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
         pack=str(pack), previous=str(previous), inputs=str(inputs), expected_inputs_sha256=paths["inputs_sha256"],
         point=baseline["point"], review_id=baseline["review_id"], task_approval=saved["task_approval"]["path"],
         consumer_check=saved.get("consumer_check", {}).get("path"), timeout=paths["timeout"],
-        reference=dispatch.REFERENCE_MD, local_only=True, dry_run=True, version_review=False,
+        reference=review_rules.REFERENCE_MD, local_only=True, dry_run=True, version_review=False,
         corrected_previous=None, recover_previous_format=False, replace_unknown=None, ledger_dir=None)
     if not args.expected_inputs_sha256 or inspect_send_state(args.pack, args.review_id, args.point)["state"] != "not_observed":
         return False
     original = pack.read_bytes()
-    title, items = dispatch.load_checklist(args.point, args.reference)
-    material = dispatch._ReviewPack(original, original.decode("utf-8"), dispatch.sha256_hex(original), title, items)
-    current = dispatch.make_binding(args, baseline["model"], material.digest)
+    title, items = review_rules.load_checklist(args.point, args.reference)
+    material = plan.ReviewPack(original, original.decode("utf-8"), review_receipt.sha256_hex(original), title, items)
+    current = plan.make_binding(args, baseline["model"], material.digest)
     # Offline inspection can retain a previously established recipient, never select a new route.
     if "route" in old["binding"]:
         current["route"] = old["binding"]["route"]
     pin = {"path": args.previous, "sha256": receipt["sha256"]}
-    if current != saved or not any(dispatch.review_evidence.same_file_proof(pin, row) for row in current["files"]):
+    if current != saved or not any(review_evidence.same_file_proof(pin, row) for row in current["files"]):
         return False
     scope = ledger.validate_scope(args.pack, current)
     if (Path(scope["project_root"]) != project or history["project_id"] != scope["project_id"]
@@ -101,12 +108,12 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
     summary = ledger.summarize(entries, scope["project_id"], args.review_id, args.point, scope["canonical"])
     if not summary["coverage_complete"] or ledger.pack_reserved(entries, args.pack):
         return False
-    dispatch.review_evidence_context.validate_latest_predecessor(summary, args.review_id, pin, old)
-    prior = dispatch._select_predecessor(args, scope, current, material)
+    review_evidence_context.validate_latest_predecessor(summary, args.review_id, pin, old)
+    prior = plan.select_predecessor(args, scope, current, material)
     if prior.baseline != old:
         return False
-    dispatch._validate_before_prompt(args, scope, current, prior, entries, summary)
-    dispatch._validate_material(args, scope, current, material, old, entries)
+    plan.validate_before_prompt(args, scope, current, prior, entries, summary)
+    plan.validate_material(args, scope, current, material, old, entries)
     return True
 
 
@@ -148,8 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if historical_path:
             receipt_raw = Path(historical_path).read_bytes()
-            receipt = dispatch.inspect_receipt(historical_path, raw=receipt_raw)["receipt"]
-            context = dispatch.receipt_context(receipt)
+            receipt = review_receipt.inspect_receipt(historical_path, raw=receipt_raw)["receipt"]
+            context = review_receipt.receipt_context(receipt)
             dimensions["receipt"] = {
                 "state": "valid", "decision": (receipt.get("report") or {}).get("decision", "未完成"),
                 "round": receipt["round"], "revision": receipt.get("revision", 1),
@@ -159,14 +166,14 @@ def main(argv: list[str] | None = None) -> int:
                 "plugin_version": context["plugin_version"], "stage": context["stage"],
                 "schema": receipt["schema"],
                 **({"review_policy": "unified"} if context.get("review_policy") == "unified" else {}),
-                "actionable_blockers": len(dispatch.review_continuity.actionable_blockers(receipt.get("report") or {})),
+                "actionable_blockers": len(review_continuity.actionable_blockers(receipt.get("report") or {})),
             }
             if "runtime" in result:
                 old_rules = receipt["binding"]["rules_sha256"]
                 if old_rules != result["runtime"]["rules_sha256"]:
                     try:
                         action = "version_review" if args.previous else "local_preflight"
-                        transition = dispatch.compatible_rules_transition(old_rules, result["runtime"], action=action)
+                        transition = review_rules.compatible_rules_transition(old_rules, result["runtime"], action=action)
                         dimensions["rules"] = {"state": "compatible", **transition}
                     except (ValueError, KeyError, TypeError) as exc:
                         dimensions["rules"] = {"state": "unknown", "previous_rules_sha256": old_rules,
@@ -196,12 +203,12 @@ def main(argv: list[str] | None = None) -> int:
                       "revision": receipt.get("revision", 1) + int(next_version),
                        "round": 1 if next_version else receipt["round"] + int(decision != "通过")}
             dimensions["consumer"] = inspect_consumer(args.consumer_check, expected_target=target)
-        root = dispatch.review_ledger.project_root_for_path(args.pack)
-        canonical = dispatch.review_ledger.canonical_reviews(root) if root else None
-        if canonical and dispatch.review_ledger.norm_path(Path(args.pack).parent) != canonical:
+        root = review_ledger.project_root_for_path(args.pack)
+        canonical = review_ledger.canonical_reviews(root) if root else None
+        if canonical and review_ledger.norm_path(Path(args.pack).parent) != canonical:
             dimensions["preparation"] = {"state": "wrong_directory", "canonical": canonical,
                                         "reason": "Prepare the review package in " + canonical}
-        scope = dispatch.review_ledger.validate_scope(args.pack, {"files": rows})
+        scope = review_ledger.validate_scope(args.pack, {"files": rows})
         dimensions["preparation"] = {"state": "ready", "canonical": scope["canonical"]}
         dimensions["authorization"] = inspect_authorization(
             args.task_approval, {"files": rows, "review_id": candidate["review_id"], "point": args.point},
@@ -215,11 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if "runtime" not in result:
             raise ValueError("loaded runtime integrity is unknown")
-        args.reference = dispatch.REFERENCE_MD
+        args.reference = review_rules.REFERENCE_MD
         args.transport = "responses"
         args.local_only = True
-        model = args.model or (receipt or {}).get("binding", {}).get("model") or dispatch.POINT_MODEL[args.point]
-        _, items = dispatch.load_checklist(args.point, args.reference)
+        model = args.model or (receipt or {}).get("binding", {}).get("model") or plan.POINT_MODEL[args.point]
+        _, items = review_rules.load_checklist(args.point, args.reference)
         if args.previous:
             if receipt is None or dimensions["receipt"]["state"] != "valid":
                 raise ValueError(dimensions["receipt"].get("reason", "version predecessor could not be inspected"))
@@ -232,8 +239,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("version review requires a separate candidate pack")
             args.version_review = True
             original = Path(args.pack).read_bytes()
-            binding = dispatch.make_binding(args, model, hashlib.sha256(original).hexdigest(), for_send=False)
-            dispatch.review_evidence.lint_pack(original, binding, pack_path=args.pack)
+            binding = plan.make_binding(args, model, hashlib.sha256(original).hexdigest(), for_send=False)
+            review_evidence.lint_pack(original, binding, pack_path=args.pack)
             result["binding"] = binding
             result["version_candidate"] = {"state": "valid", **binding["version"]}
         elif args.receipt:
@@ -241,15 +248,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(dimensions["receipt"].get("reason", "receipt could not be inspected"))
             if receipt.get("unattended"):
                 raise ValueError("offline fixture receipts are not eligible for ordinary review continuity")
-            if receipt["schema"] == dispatch.review_version.V2_SCHEMA:
+            if receipt["schema"] == review_version.V2_SCHEMA:
                 args.previous = receipt["previous"]
                 args.version_review = receipt["round"] == 1
                 args.version_approval = receipt["binding"]["version"]["authorization"].get("path")
                 args.consumer_check = args.consumer_check or receipt["binding"]["consumer_check"]["path"]
             sent_at = None
             if args.task_approval or args.version_approval:
-                sent_at = dispatch.review_evidence.receipt_send_time(receipt)
-            binding = dispatch.make_binding(args, model, receipt["binding"]["pack_sha256"],
+                sent_at = review_evidence.receipt_send_time(receipt)
+            binding = plan.make_binding(args, model, receipt["binding"]["pack_sha256"],
                                             for_send=False, sent_at=sent_at)
             if "route" in receipt["binding"]:
                 route = receipt["binding"]["route"]
@@ -272,14 +279,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("local receipt check requires its original bound pack")
             result["receipt_decision"] = (receipt.get("report") or {}).get("decision", "未完成")
             result["binding"] = binding
-            result["receipt_current"] = dispatch.same_review_binding(binding, receipt["binding"])
+            result["receipt_current"] = review_rules.same_review_binding(binding, receipt["binding"])
             if result["receipt_current"]:
                 result["ready"] = True
             elif binding["rules_sha256"] != receipt["binding"]["rules_sha256"]:
-                transition = dispatch.compatible_rules_transition(
+                transition = review_rules.compatible_rules_transition(
                     receipt["binding"]["rules_sha256"], binding, action="local_preflight")
                 result["rules_transition"] = transition
-                result["compatible_for_continuation"] = dispatch.same_review_binding(
+                result["compatible_for_continuation"] = review_rules.same_review_binding(
                     binding, receipt["binding"], action="local_preflight")
             if not result["receipt_current"]:
                 result["error"] = "receipt is historical for this binding; no inherited approval or automatic resend"
@@ -287,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
             data = Path(args.pack).read_bytes()
             if not data.strip():
                 raise ValueError("review pack is empty")
-            result["binding"] = dispatch.make_binding(args, model, hashlib.sha256(data).hexdigest(), for_send=False)
+            result["binding"] = plan.make_binding(args, model, hashlib.sha256(data).hexdigest(), for_send=False)
             result["ready"] = True
     except (ValueError, OSError, KeyError, TypeError) as exc:
         result["error"] = str(exc)

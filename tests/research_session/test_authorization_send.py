@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 
 from test_authorization_v2 import pin, write_json
-from test_unknown_replacement import client, ledger, reserve, task
+from test_unknown_replacement import client as client_fixture, ledger, reserve, task
 from test_review_point import confirm, run_point
 import review_preflight
+
+client = client_fixture
 
 
 def approval(client, name, *, supersedes=None, replacement_of=None, include=(), task_id='fixture-task'):
@@ -135,7 +137,8 @@ def test_recheck_current_progress_with_successor_is_read_only(client, checklist_
     preview['ledger']['coverage_review_complete'] = False
     assert not ready()
     preview['ledger']['coverage_review_complete'] = True
-    guard = Path(review_preflight.dispatch._guard_path(client.directory, client.review_id, 1))
+    from review_paths import guard_path
+    guard = Path(guard_path(client.directory, client.review_id, 1))
     guard.write_bytes(b'{}')
     assert not ready()
     guard.unlink()

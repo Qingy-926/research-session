@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 
 import review_evidence
-import review_ledger
+import review_paths
+import review_history
 import review_receipt
 
 SCHEMA = "research-session/review-evidence-context/v1"
@@ -62,7 +63,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
 
     def read(ref):
         path = Path(ref["path"])
-        if not path.is_relative_to(root) or not review_ledger._same_project_file(ref, str(root)):
+        if not path.is_relative_to(root) or not review_paths._same_project_file(ref, str(root)):
             raise ValueError("review evidence references must belong to the authoritative project")
         return review_evidence.bound_file(path, files, ref["sha256"])
 
@@ -79,7 +80,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
         if (old_binding["review_id"] != review_id or type(old_binding["point"]) is not int
                 or old_binding["point"] != binding["point"] or inspected["context"]["scope"] != "formal"
                 or old.get("unattended") or not old.get("report")
-                or review_ledger.validate_scope(old["pack"]["path"], old_binding) != scope):
+                or review_paths.validate_scope(old["pack"]["path"], old_binding) != scope):
             raise ValueError("review evidence requires a formal report for the bound project, object and point")
         return old
 
@@ -106,7 +107,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
         subject = binding.get("review_subject")
         previous_subject = old["binding"].get("review_subject")
         if (not subject or not previous_subject or subject == previous_subject
-                or not review_ledger._same_project_file(files[subject], str(root))
+                or not review_paths._same_project_file(files[subject], str(root))
                 or not any(review_receipt.identity(row["path"]) == previous_subject and
                            row["sha256"] != files[subject]["sha256"] for row in old["binding"]["files"])):
             raise ValueError("lineage requires distinct, changed controlled review subjects")
@@ -121,7 +122,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
                 raise ValueError("invalid inherited finding status")
             text(item["basis"])
         if entries is not None:
-            summary = review_ledger.summarize(entries, scope["project_id"], prior_id, binding["point"], scope["canonical"])
+            summary = review_history.summarize(entries, scope["project_id"], prior_id, binding["point"], scope["canonical"])
             validate_latest_predecessor(summary, prior_id, predecessor, old)
         material["predecessor_findings"] = [row for row in old["report"]["findings"] if row["id"] in active]
 
@@ -155,7 +156,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
 
 
 def validate_latest_predecessor(summary, prior_id, pin, old):
-    if review_ledger.blocking_reason(summary):
+    if review_history.blocking_reason(summary):
         raise ValueError("lineage requires settled predecessor review history")
     records = summary["canonical_receipts"]
     if not records or any(type(row.get("round")) is not int for row in records):

@@ -492,7 +492,7 @@ def fault_stop(args, result: dict, reason: str) -> int:
 
 
 def locked_inputs(args):
-    from audit_dispatch import load_inputs
+    from review_inputs import load_inputs
 
     if not args.inputs_sha256:
         raise ValueError("缺少预检输入清单 SHA-256")
@@ -739,9 +739,10 @@ def main(argv: list[str] | None = None) -> int:
             if (previous["binding"]["review_id"], previous["binding"]["point"]) != (args.review_id, args.point):
                 raise ValueError("上一轮回执与指定的复核对象或复核点不符")
             if args.corrected_previous:
-                import audit_dispatch
-                _, checks = audit_dispatch.load_checklist(args.point, audit_dispatch.REFERENCE_MD)
-                previous, _ = audit_dispatch.recover_corrected_baseline(
+                import review_rules
+                from review_baseline import recover_corrected_baseline
+                _, checks = review_rules.load_checklist(args.point, review_rules.REFERENCE_MD)
+                previous, _ = recover_corrected_baseline(
                     str(args.previous), previous, len(checks), str(args.corrected_previous), args.ledger_dir)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             result.update(stage="preflight_failed", error=str(exc), next_action="inspect_previous_receipt")
