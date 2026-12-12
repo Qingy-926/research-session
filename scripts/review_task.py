@@ -810,7 +810,8 @@ def validate_progress(binding, previous, history=()):
                 link["receipt"]["path"], files, link["receipt"]["sha256"]))
             if any(previous.get(key) != value for key, value in original.items()):
                 raise ValueError("resumption must use the terminal record's exact final receipt")
-    active = {row["id"] for row in report["findings"] if row["kind"] == "blocking"}
+    blockers = {row["id"] for row in report["findings"] if row["kind"] == "blocking"}
+    active = blockers.copy()
     if report["decision"] == "未完成":
         active.update(f"checklist:{row['item']}" for row in report["checklist"]
                       if row["status"] == "存疑" and
@@ -818,43 +819,69 @@ def validate_progress(binding, previous, history=()):
     progress = binding.get("remediation_progress")
     if not isinstance(progress, list) or not progress:
         raise ValueError("task progress evidence is required before another review")
-    old = {identity(row["path"]): row["sha256"] for row in previous["binding"]["files"]}
+    prior_hashes = set()
+    prior_progress = {}
+    for receipt in (*history, previous):
+        prior = receipt["binding"]
+        prior_hashes.update(row["sha256"] for row in prior["files"])
+        for finding, digests in prior.get("progress_source_digests", {}).items():
+            prior_progress.setdefault(finding, set()).update(digests)
     excluded = set(chain)
     excluded.update(identity(data["approval_source"]["path"]) for data, *_ in chain.values())
     for task, *_ in chain.values():
         if "resumption" in task:
             excluded.update(identity(task["resumption"][key]["path"]) for key in ("receipt", "terminal"))
     findings = set()
+    declared_verifications = {identity(p) for p in binding.get("verifications", [])}
+    verification_records = {}
+    evidence_owners = {}
+    legacy_verifications = set()
+    verification_findings = {}
     for row in progress:
         if not isinstance(row, dict) or row.get("finding_id") not in active:
             raise ValueError("task progress must address an active blocking ID")
         findings.add(row["finding_id"])
-        for key in ("assertion", "result"):
-            if key in row and (not isinstance(row[key], str) or not row[key].strip()):
-                raise ValueError("task progress %s must be a non-empty string" % key)
         path, verification = identity(row["path"]), identity(row["verification"])
-        if verification not in {identity(p) for p in binding.get("verifications", [])}:
+        if verification not in declared_verifications:
             raise ValueError("task progress verification must be declared in verifications")
-        checked = review_evidence.validate_verification(verification, files)
-        record = json.loads(review_evidence.bound_file(verification, files))
+        if verification not in verification_records:
+            record, log = review_evidence.verification_record(verification, files)
+            verification_records[verification] = record, log
+        record, log = verification_records[verification]
         excluded.update([verification, *[identity(r["path"]) for r in record["artifacts"]]])
+        owners = verification_findings.setdefault(verification, set())
+        owners.add(row["finding_id"])
+        if "review_evidence_context" in binding or "assertion" in row or "result" in row:
+            assertion, result = (row.get(key) for key in ("assertion", "result"))
+            if not all(isinstance(value, str) and value.strip() for value in (assertion, result)):
+                raise ValueError("task progress requires both assertion and result")
+            if result.strip() not in {line.strip() for line in log.splitlines()}:
+                raise ValueError("task progress result must quote an actual verification log line")
+            output = (verification, result.strip())
+            owner = evidence_owners.setdefault(output, row["finding_id"])
+            if owner != row["finding_id"]:
+                raise ValueError("one verification log line cannot be used as progress for different findings")
+        else:
+            legacy_verifications.add(verification)
+        if len(owners) > 1 and verification in legacy_verifications:
+            raise ValueError("verification shared by findings needs distinct assertion and log results for each")
         if (path in excluded or path.endswith(".review.json") or path not in files
-                or old.get(path) == files[path]["sha256"]
                 or path not in {identity(r["path"]) for r in record["inputs"]}
-                or checked["exit_code"] != 0
-                or timestamp(checked["started_at"]) < timestamp(previous["created_at"])):
+                or record["exit_code"] != 0
+                or timestamp(record["started_at"]) < timestamp(previous["created_at"])):
             raise ValueError("task progress needs a changed controlled source and fresh successful verification")
         repeated = repeated_failure(history, previous, row["finding_id"])
-        normalized = progress_source_digest(path)
-        for prior in (*history, previous):
-            prior_files = prior["binding"]["files"]
-            if any(r["sha256"] == files[path]["sha256"] and (identity(r["path"]) == path or repeated)
-                   for r in prior_files):
-                raise ValueError("task progress repeats previously reviewed source bytes")
-            if normalized in (prior["binding"].get("progress_source_digests") or {}).get(row["finding_id"], []):
-                raise ValueError("task progress repeats previously reviewed material after normalization")
+        digest = files[path]["sha256"]
+        if digest in prior_hashes:
+            raise ValueError("task progress repeats previously reviewed source bytes")
+        if progress_source_digest(path) in prior_progress.get(row["finding_id"], ()):
+            raise ValueError("task progress repeats previously reviewed material after normalization")
         if repeated and row.get("kind") not in {"new_evidence", "verified_fix", "counterevidence"}:
             raise ValueError("repeated remediation is paused; provide new_evidence, verified_fix or counterevidence")
+    missing = blockers - findings
+    if missing:
+        raise ValueError("finish local verification before another review; missing progress for: "
+                         + ", ".join(sorted(missing)))
     return findings
 
 

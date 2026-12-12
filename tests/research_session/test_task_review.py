@@ -188,6 +188,7 @@ class TaskReviewTest(unittest.TestCase):
 
     def test_task_rejects_no_progress_and_expired_or_wrong_project_approval(self):
         approval = self.approval()
+        self.source.write_text("threshold = 0\n", encoding="utf-8")
         self.update_manifest(extra=self.approval_files)
         options = ("--task-approval", str(approval), "--timeout", "5")
         self.adverse()
@@ -197,6 +198,12 @@ class TaskReviewTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("progress", rejected["error"])
         self.assertEqual(len(closure.Proxy.requests), before)
+        copied = self.project / "copied-baseline.txt"
+        self.progress(0, evidence=copied)
+        run, stopped = self.invoke(self.pack("copied-baseline.md"), first["receipt"], extra=options)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("repeats previously reviewed source bytes", stopped["error"])
+        self.assertEqual(len(closure.Proxy.requests), 1)
         self.progress(1)
         for key, value in (("revoked", True), ("project_id", "other/project"),
                            ("deadline", "2020-01-01T00:00:00+00:00"),

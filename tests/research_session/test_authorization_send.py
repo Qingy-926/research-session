@@ -13,7 +13,7 @@ from test_unknown_replacement import client, ledger, reserve, task
 from test_review_point import confirm, run_point
 
 
-def approval(client, name, *, supersedes=None, replacement_of=None, include=()):
+def approval(client, name, *, supersedes=None, replacement_of=None, include=(), task_id='fixture-task'):
     manifest = json.loads(client.manifest.read_bytes())
     source = client.project / (name + '.md')
     source.write_text(f'User decision {name}. A replacement may duplicate delivery and billing.',
@@ -26,7 +26,7 @@ def approval(client, name, *, supersedes=None, replacement_of=None, include=()):
     else:
         history = set()
     event = write_json(client.project / (name + '.json'), {
-        'schema': 'research-session/task-approval/v2', 'task_id': 'fixture-task',
+        'schema': 'research-session/task-approval/v2', 'task_id': task_id,
         'approver': pin(source), 'revoked': False,
         'scope': {'project_id': ledger.project_identity(client.project),
                   'review_ids': [client.review_id], 'points': [1],

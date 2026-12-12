@@ -30,15 +30,9 @@ python "$PLUGIN_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews>" \
 
 核实回执与预期 SHA，用同一入口加 `--previous <回执> --expected-receipt-sha256 <摘要> --write-tasks <现有待办文件>`。以 `appended` 查看新增条数。按[任务计划](../autonomous-start.md)登记验收与销项。
 
-### 风险计划、裁决与谱系侧件
+### 复核风险与证据上下文
 
-风险层只决定同一触发点下的复核深度，不替代 T1–T6。需要时把版本化侧件绑定到 `--inputs`，再用 `--review-plan`、`--adjudication`、`--lineage` 传入。
-
-- `review-plan`：`risk_tier`、`review_depth`、`risk_basis`、`claim_refs`、`recompute_scope`、`independence`、`authorization_ref`；须与 `--review-id` 一致并按 SHA-256 绑定。
-- `adjudication`：人类领域裁决；R3/R4、意见冲突、缺关键专长、T5 或用户指定时使用；不覆盖回执、不签发授权、不写总账。
-- `lineage`：后继对象谱系；只在研究对象、确认性主张或设计实质变化时使用，继承旧阻断并绑定旧回执、diff 和用户决定；普通修复、改名继续原 `review_id`。
-
-侧件缺失按原流程；存在但未绑定、摘要不符或 `review_id`/`point` 不匹配时，入口在 `sidecar_invalid` 停下。
+在复核包列出风险、复算范围和原件位置。专家裁决、实质变化后的新对象及逐项整改证据按[证据上下文说明](../../contracts/README.md#复核证据上下文)绑定。普通修复沿用原 `review_id`。
 
 ### 正式送审流程
 
@@ -68,7 +62,9 @@ python "$PLUGIN_ROOT/scripts/review_point.py" --reviews-dir "<权威 reviews>" \
 
 ### 任务内连续整改
 
-当前阻断逐项绑定实质改动或新证据。制备增量包时提交实际 diff、原始证据与本轮成功验证；在 `remediation_progress` 填 `finding_id/path/verification`。沿用对象与复核点，以 `--previous` 绑定上一轮；需要复算争议时按[证据格式](review-evidence.md#状态与争议)在同轮提交。
+先集中处理当前阻断，逐项按原验收条件验证修复或反证。绑定实际 diff、原始证据和本轮验证，在 `remediation_progress` 填 `finding_id/path/verification`。缺项时预检拦截。沿用对象和复核点，用 `--previous` 绑定上轮；争议证据按[格式](review-evidence.md#状态与争议)同轮提交。
+
+本轮证据须达到销项或裁决条件。无可行补证路径时记未解决，继续其余授权内工作。T5 选择继续整改后，送审仍须满足证据条件。
 
 T4 按[版本复核接口](continuity-version-review.md#authorization)绑定上一版通过回执、新材料和消费证据。历史 v1 任务的终态登记和恢复见[跨任务接续](continuity-version-review.md#resuming-an-explicitly-stopped-task)。
 

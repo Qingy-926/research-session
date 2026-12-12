@@ -133,6 +133,19 @@ def test_write_tasks_appends_distinct_work_and_preserves_manual_items(client, mo
     monkeypatch.undo()
 
     client.progress(1)
+    code, partial, run = run_point(client, client.pack("partial.md"), previous=receipt, approval=approval)
+    assert code == 2 and partial["stage"] == "preflight_failed", run.stdout + run.stderr
+    assert "missing progress for: B2" in partial["error"]
+    assert len(closure.Proxy.requests) == 1
+
+    first_progress = json.loads(client.manifest.read_bytes())
+    client.progress(2, evidence=client.project / "raw-threshold.txt")
+    combined = json.loads(client.manifest.read_bytes())
+    combined["remediation_progress"][0]["finding_id"] = "B2"
+    combined["files"] = list({row["path"]: row for row in first_progress["files"] + combined["files"]}.values())
+    for key in ("verifications", "remediation_progress"):
+        combined[key] = first_progress[key] + combined[key]
+    client.manifest.write_text(json.dumps(combined), encoding="utf-8")
     answer = closure.report()
     answer["closed_findings"] = [
         {"id": finding, "status": "已解决", "evidence": "Verified bound change."} for finding in ("B1", "B2")
@@ -381,37 +394,20 @@ def test_corrected_previous_is_accepted_by_review_point_cli(client):
     assert len(closure.Proxy.requests) == 1
 
 
-def test_remediation_progress_rows_only_assigns_unambiguous_single_finding():
-    one = {"report": closure.report("待整改", blocker=True)}
-    two = {"report": closure.report("待整改", blocker=True)}
-    two["report"]["findings"].append({
-        "id": "B2", "kind": "blocking", "location": "protocol.md:3",
-        "evidence": "代码仿真: fixture.json::subject_count = null",
-        "impact": "The subject count is undefined.",
-        "change": "Set the subject count before results exist.",
-        "acceptance": "The subject count is explicit and its fixture passes.",
-    })
-    assert review_point.remediation_progress_rows(one, [{"path": "changed.md"}], "verify") == [
-        {"finding_id": "B1", "path": "changed.md", "verification": "verify", "kind": "verified_fix"}
-    ]
-    assert review_point.remediation_progress_rows(two, [{"path": "changed.md"}], "verify") == []
-    assert review_point.remediation_progress_rows(one, [{"path": "a.md"}, {"path": "b.md"}], "verify") == []
-
-
 def test_first_failure_counts_toward_two_consecutive_unresolved_reviews():
-    first = {"cycle": 1, "round": 1, "binding": {}, "report": closure.report("待整改", blocker=True)}
     second = {"cycle": 1, "round": 2, "binding": {"remediation_progress": [
         {"finding_id": "B1", "kind": "verified_fix"}]},
         "report": closure.report("待整改", blocker=True)}
-    assert review_point.repeated_findings(second, [first]) == ["B1"]
+    second["report"]["closed_findings"] = [{"id": "B1", "status": "未解决"}]
+    assert review_point.repeated_findings(second) == ["B1"]
 
 
 @pytest.mark.parametrize("kind", ["new_evidence", "counterevidence"])
 def test_new_evidence_allows_another_remediation_round(kind):
-    first = {"cycle": 1, "round": 1, "binding": {}, "report": closure.report("待整改", blocker=True)}
     second = {"cycle": 1, "round": 2, "binding": {"remediation_progress": [
         {"finding_id": "B1", "kind": kind}]}, "report": closure.report("待整改", blocker=True)}
-    assert review_point.repeated_findings(second, [first]) == []
+    second["report"]["closed_findings"] = [{"id": "B1", "status": "未解决"}]
+    assert review_point.repeated_findings(second) == []
 
 
 def test_fault_stop_keeps_the_request_accounting(capsys):

@@ -8,16 +8,14 @@ record actual public publication dates; local-only entries label their source
 dates explicitly. Neither local acceptance nor public publication verifies real
 online calls through a host/provider.
 
-## [Unreleased]
+## [8.1.0] - local candidate: 2026-12-12
 
+- Verify evidence for every open blocker locally before dispatching a remediation review. Resuming authorization does not waive evidence checks.
+- Reject previously reviewed source bytes even when they are copied to another path. Use the validated closure list for repeated findings and avoid rescanning the receipt directory after dispatch.
 - Fix the `claim-evidence` wording that still implied a hard third-round ban. The current rule is: the same `review_id` continues with substantive progress; two consecutive reviews without new evidence and without closure stop at T5. Renaming or renumbering does not reset a review object.
-- Fix `review_point.py` remediation progress generation: auto-fill a progress row only when there is exactly one open blocker and one changed controlled source. Multiple findings or multiple changes stay unassigned for the host to map, so an unrelated verification is not counted as progress on every finding.
-- Add optional `review-plan.v1.json`, `adjudication.v1.json`, and `review-lineage.v1.json` sidecars. When supplied, they must be bound in `--inputs` by SHA-256; `review-plan` selects review depth, `adjudication` records a human decision without replacing a receipt, and `lineage` carries prior findings into a substantive successor object.
-- Add `review_point.py --review-plan`, `--adjudication`, and `--lineage`; mismatched `review_id`/`point` or unbound sidecars stop at `sidecar_invalid` before sending.
-- Enforce risk tier/depth consistency: R0 `light`; R1 `light/standard`; R2 `standard/full`; R3 `full/ivv`; R4 `ivv`.
-- Require a lineage predecessor to be under the authoritative reviews directory, match its receipt SHA and `review_id`, and reject self-lineage.
-- Validate optional `assertion` and `result` strings on remediation progress rows when present.
-- Add sidecar schema and binding tests, plus a regression test for the remediation-progress auto-assignment.
+- Bind the review point wrapper's object and input manifest throughout dispatch, reuse and closeout.
+- Add `review-evidence-context/v1` for bound expert decisions and successor lineage. Check the latest authoritative predecessor during the existing ledger claim. Record risk and recomputation scope in the review pack.
+- Publish remediation drafts atomically. Map each finding to the changed source, verification, assertion and log evidence. Require distinct log evidence when findings share one verification.
 
 ## [8.0.0] - local source date: 2026-12-11
 

@@ -286,6 +286,12 @@ def _validate_material_reuse(raw, lines, inputs, files, pack_path, expanded):
 
 
 def validate_verification(path, files):
+    record, _ = verification_record(path, files)
+    return {key: record[key] for key in ("path", "sha256", "command", "cwd", "exit_code", "started_at", "finished_at",
+                                         "pytest_summary", "verification_status")}
+
+
+def verification_record(path, files):
     raw = bound_file(path, files)
     value = json.loads(raw)
     if not isinstance(value, dict) or value.get("schema") != "research-session/verification/v1":
@@ -310,18 +316,18 @@ def validate_verification(path, files):
             raise ValueError("verification is older than a current input modification")
     if not isinstance(value.get("artifacts"), list) or not value["artifacts"]:
         raise ValueError("verification.artifacts cannot be empty")
-    for row in value["artifacts"]:
-        bound_file(row["path"], files, row["sha256"])
-    if identity(value["log"]) not in {identity(row["path"]) for row in value["artifacts"]}:
+    artifacts = {identity(row["path"]): bound_file(row["path"], files, row["sha256"]) for row in value["artifacts"]}
+    log = artifacts.get(identity(value["log"]))
+    if log is None:
         raise ValueError("verification log is not in artifacts")
-    summary = pytest_summary(bound_file(value["log"], files).decode("utf-8", errors="replace"))
+    log = log.decode("utf-8", errors="replace")
+    summary = pytest_summary(log)
     if value.get("pytest_summary", {}) != summary:
         raise ValueError("verification summary contradicts its log")
     if value["exit_code"] == 0 and (summary.get("failed", 0) or summary.get("errors", 0)):
         raise ValueError("successful exit contradicts failed tests in the log")
-    return {"path": str(path), "sha256": sha(raw), "command": value["command"], "cwd": value["cwd"],
-            "exit_code": value["exit_code"], "started_at": value["started_at"], "finished_at": value["finished_at"],
-            "pytest_summary": summary, "verification_status": "verified_local"}
+    return dict(value, path=str(path), sha256=sha(raw), pytest_summary=summary,
+                verification_status="verified_local"), log
 
 
 def lint_pack(raw, inputs, *, pack_path=None, expanded=None):

@@ -48,6 +48,7 @@ review_receipt = importlib.import_module("review_receipt")
 review_continuity = importlib.import_module("review_continuity")
 review_transport = importlib.import_module("review_transport")
 review_maintenance = importlib.import_module("review_maintenance")
+review_evidence_context = importlib.import_module("review_evidence_context")
 
 DEFAULT_PORT = None
 DEFAULT_TIMEOUT = 1200
@@ -99,6 +100,7 @@ def emit(obj, code) -> NoReturn:
     obj.setdefault("gate_passed", False)
     obj.setdefault("decision", "未完成")
     obj.setdefault("review_counted", False)
+    obj.setdefault("request_started", REQUEST_STARTED)
     obj.setdefault("disposition", "local_validation_only" if obj.get("local_only") or obj.get("dry_run") else "incomplete_stop")
     LAST_EMITTED.clear()
     LAST_EMITTED.update(obj)
@@ -286,7 +288,6 @@ def http_post_responses(port, timeout, model, prompt, max_output_tokens, stream=
 RETRY_ATTEMPTS = 1
 REQUEST_STARTED = False
 RECEIPT_PUBLISHED = False
-GUARDED_ID = None
 GUARD_INSTANCE = None
 
 
@@ -301,11 +302,21 @@ def parse_verdict(text):
     return "未识别", False
 
 
-def load_inputs(path):
+def load_inputs(path, *, review_id=None, expected_sha256=None):
     if not path:
         raise ValueError("实际送审须 --inputs <含 review_id 和 files 的 JSON 清单>")
-    with open(path, encoding="utf-8") as fh:
-        return _verify_inputs(path, json.load(fh))
+    raw = open_bytes(path)
+    if expected_sha256 is not None and sha256_hex(raw) != expected_sha256:
+        raise ValueError("输入清单已变化，请重新预检")
+    data = json.loads(raw.decode("utf-8"))
+    if review_id is not None and (not isinstance(data, dict) or data.get("review_id") != review_id):
+        raise ValueError("输入清单 review_id 与预期复核对象不符")
+    return _verify_inputs(path, data)
+
+
+def dispatch_inputs(args):
+    return load_inputs(args.inputs, review_id=getattr(args, "review_id", None),
+                       expected_sha256=getattr(args, "expected_inputs_sha256", None))
 
 
 def _verify_inputs(path, data):
@@ -313,6 +324,8 @@ def _verify_inputs(path, data):
         raise ValueError("输入清单缺少稳定 review_id")
     if not isinstance(data.get("files"), list) or not data["files"]:
         raise ValueError("输入清单 files 不能为空")
+    context = (review_evidence_context.file_ref(data["review_evidence_context"], Path(path).absolute().parent)
+               if "review_evidence_context" in data else None)
     files, seen = [], set()
     for row in data["files"]:
         if not isinstance(row, dict) or not isinstance(row.get("path"), str) or not row["path"].strip():
@@ -325,10 +338,11 @@ def _verify_inputs(path, data):
         expected = row.get("sha256")
         if not isinstance(expected, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", expected):
             raise ValueError("输入缺少完整 SHA256: %s" % target)
-        with open(target, "rb") as fh:
-            actual = sha256_hex(fh.read())
+        raw = open_bytes(target)
+        actual = sha256_hex(raw)
         if actual != expected.lower():
             raise ValueError("输入 SHA256 漂移: %s" % target)
+        review_evidence_context.check_declaration(target, raw, context)
         files.append({"path": target, "sha256": actual})
     result = {"review_id": data["review_id"], "files": sorted(files, key=lambda row: row["path"])}
     if "review_subject" in data:
@@ -339,6 +353,10 @@ def _verify_inputs(path, data):
         if subject not in seen:
             raise ValueError("review_subject must be a bound input")
         result["review_subject"] = subject
+    if context is not None:
+        if not any(review_evidence.same_file_proof(row, context) for row in files):
+            raise ValueError("review evidence context must match a bound input path and SHA-256")
+        result["review_evidence_context"] = context
     if "first_review" in data:
         validate_first_review_scope(data["first_review"], files)
         result["first_review"] = data["first_review"]
@@ -387,7 +405,7 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
     if (not isinstance(inputs_path, str) or not isinstance(pack_path, str)
             or not isinstance(reference, str) or type(point) is not int):
         raise ValueError("复核绑定需要文本路径与整数复核点")
-    inputs = load_inputs(inputs_path)
+    inputs = dispatch_inputs(args)
     if point != 3 and inputs.get("first_review", {}).get("editable_reports"):
         raise ValueError("只有复核点3可以声明本地更正报告")
     if os.path.normcase(os.path.realpath(pack_path)) in {os.path.normcase(f["path"]) for f in inputs["files"]}:
@@ -627,15 +645,15 @@ def related_receipts(pack_path, binding, checklist_count):
             if not entry.is_file() or not entry.name.endswith(".review.json"):
                 continue
             try:
-                with open(entry.path, encoding="utf-8") as fh:
-                    candidate = json.load(fh)
+                raw = open_bytes(entry.path)
+                candidate = json.loads(raw)
             except (ValueError, OSError):
                 # 当前包/显式基线另有严格校验，不让别的对象的残缺回执阻塞整目录。
                 continue
             scope = candidate.get("binding", {}) if isinstance(candidate, dict) else {}
             if (isinstance(candidate, dict) and "unattended" not in candidate and
                     scope.get("review_id") == binding["review_id"] and scope.get("point") == binding["point"]):
-                found.append((entry.path, load_receipt(entry.path, checklist_count)))
+                found.append((entry.path, load_receipt(entry.path, checklist_count, raw=raw)))
     return found
 
 
@@ -945,6 +963,8 @@ def parse_command():
         ap.add_argument(retired, help=argparse.SUPPRESS)
     ap.add_argument("--reference", default=REFERENCE_MD, help="必查项真源 md")
     ap.add_argument("--inputs", help="受控文件 JSON 清单：review_id 与 files[{path,sha256}]")
+    ap.add_argument("--review-id", help="调用方预期的 inputs.review_id")
+    ap.add_argument("--expected-inputs-sha256", help="调用方预检时锁定的输入清单 SHA-256")
     ap.add_argument("--previous", help="上一轮 .review.json；整改复核必填")
     ap.add_argument("--new-cycle", help="已移除；使用 --previous 沿原复核记录继续")
     ap.add_argument("--task-approval", help="自主/无人值守任务批准记录；同一ID累计整改，不开新周期")
@@ -995,9 +1015,9 @@ def parse_command():
 
 
 def _dispatch_main():
-    global REQUEST_STARTED, RECEIPT_PUBLISHED, GUARDED_ID, GUARD_INSTANCE
+    global REQUEST_STARTED, RECEIPT_PUBLISHED, GUARD_INSTANCE
     REQUEST_STARTED = RECEIPT_PUBLISHED = False
-    GUARDED_ID = GUARD_INSTANCE = None
+    GUARD_INSTANCE = None
     args = parse_command()
     if args.unattended_state is not None or args.unattended_action is not None:
         emit({"ok": False, "stage": "unattended", "error": "offline controller retired", "request_started": False}, 2)
@@ -1079,7 +1099,7 @@ def _dispatch_main():
             if not args.pack:
                 raise ValueError("--lint-pack须提供--pack和--inputs")
             with open(args.pack, "rb") as fh:
-                lint = review_evidence.lint_pack(fh.read(), load_inputs(args.inputs), pack_path=args.pack)
+                lint = review_evidence.lint_pack(fh.read(), dispatch_inputs(args), pack_path=args.pack)
             emit({"ok": False, "stage": "pack_lint", "local_only": True, "pack_lint": lint}, 0)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             emit({"ok": False, "stage": "pack_lint", "local_only": True, "error": str(exc)}, 2)
@@ -1111,7 +1131,7 @@ def _dispatch_main():
                 previous = {"report": {"findings": [dict(id=row["id"], kind="blocking")
                     for row in saved["report"]["closed_findings"]]}}
             first_review = (saved["binding"].get("first_review") if saved and saved["round"] == 1
-                            else load_inputs(args.inputs).get("first_review") if args.inputs and not previous else None)
+                            else dispatch_inputs(args).get("first_review") if args.inputs and not previous else None)
             disputes = saved["binding"].get("disputes") if saved else None
             contract = review_contract(applied_count, previous, disputes, first_review=first_review)
             value = {"ok": False, "stage": "local_validation", "schema_validated": True,
@@ -1249,7 +1269,7 @@ def _run_review(args):
     ledger_summary = None
     try:
         if args.inputs:
-            scope = review_ledger.validate_scope(args.pack, load_inputs(args.inputs))
+            scope = review_ledger.validate_scope(args.pack, dispatch_inputs(args))
             if review_ledger.is_offline_fixture_path(args.pack):
                 raise ValueError("v4 合成项目不得使用普通预检或发送入口")
             review_ledger.verify_ledger_scope(args.ledger_dir, scope["project_root"])
@@ -1259,7 +1279,7 @@ def _run_review(args):
         if not original.strip():
             raise ValueError("复核包为空")
         if args.finish_review:
-            inputs = load_inputs(args.inputs)
+            inputs = dispatch_inputs(args)
             key = sha256_hex(json.dumps([inputs["review_id"], args.point], ensure_ascii=False).encode())
             guard_path = os.path.join(scope["canonical"], ".review-send-" + key + ".lock")
             source = guard_path if os.path.isfile(guard_path) else receipt_path
@@ -1271,8 +1291,9 @@ def _run_review(args):
                 binding = response["binding"]
             else:
                 binding = proof["binding"]
-            if model != binding["model"] or bound_pack_sha256 != binding["pack_sha256"]:
-                raise ValueError("saved response does not match the original model or package")
+            if (model != binding["model"] or bound_pack_sha256 != binding["pack_sha256"]
+                    or (inputs["review_id"], args.point) != (binding["review_id"], binding["point"])):
+                raise ValueError("saved response does not match the original object, point, model or package")
             review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
             path = finish_review(args, scope, binding, original, len(items))
             emit({"ok": False, "stage": "review_closeout", "local_only": True,
@@ -1283,16 +1304,12 @@ def _run_review(args):
                 raise ValueError("离线夹具回执不复用为普通或本轮复核结果")
             current = make_binding(args, model, cached["binding"]["pack_sha256"], for_send=False,
                                    sent_at=review_evidence.receipt_send_time(cached))
-            if GUARDED_ID is not None and current["review_id"] != GUARDED_ID:
-                raise ValueError("获取发送保护后 review_id 发生变化")
             if not same_review_binding(current, cached["binding"], action="reuse_receipt"):
                 raise ValueError("审查对象/依赖/规则已变化；须出增量包，不得复用旧裁决")
             review_evidence.lint_pack(original[:cached["pack"]["before_bytes"]], current, pack_path=args.pack)
             binding = current
             reuse_receipt(cached, receipt_path)
         binding = make_binding(args, model, body_sha)
-        if GUARDED_ID is not None and binding["review_id"] != GUARDED_ID:
-            raise ValueError("获取发送保护后 review_id 发生变化")
         if scope is None:
             raise ValueError("实际送审须 --inputs")
         # A dry run has no later claim. A send refreshes history at its atomic claim.
@@ -1407,9 +1424,16 @@ def _run_review(args):
         active = set(review_contract(len(items), baseline)["active_blocker_ids"])
         if any(d["finding_id"] not in active for d in binding.get("disputes", [])):
             raise ValueError("disputes须定位上一轮当前blocking ID")
+        context = review_evidence_context.load(binding, scope, previous_path=args.previous,
+                                               entries=task_history if args.dry_run else None)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "pack_lint", "error": str(exc), "local_only": True}, 2)
     metadata = {key: binding[key] for key in ("timeline", "closures", "disputes", "task_approval", "remediation_progress") if key in binding}
+    if context is not None:
+        metadata["review_evidence_context"] = context
+        pack_text += ("\n\nReview evidence context: assess the design changes and expert reasoning against the controlled evidence. "
+                      "Check each predecessor finding against its original acceptance condition and the stated disposition. "
+                      "Apply the same formal checklist and verdict contract.")
     first_review = binding.get("first_review") if not baseline else None
     if first_review is not None:
         metadata["first_review"] = first_review
@@ -1755,14 +1779,14 @@ def _run_review(args):
 
 
 def _guarded_send(args):
-    global GUARDED_ID, GUARD_INSTANCE
+    global GUARD_INSTANCE
     try:
         responses_route(args, args.model)
     except ProviderNotConfigured:
         emit({"ok": False, "stage": "provider", "error": "provider_not_configured",
               "request_started": False}, 2)
     try:
-        inputs = load_inputs(args.inputs)
+        inputs = dispatch_inputs(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         send_state = {"state": "not_checked"}
         try:
@@ -1797,7 +1821,7 @@ def _guarded_send(args):
               "send_state": review_continuity.inspect_send_state(args.pack, review_id, args.point)}, 2)
     except (OSError, ValueError) as exc:
         emit({"ok": False, "stage": "send_guard", "error": str(exc), "guard": lock_path}, 2)
-    GUARDED_ID = review_id
+    args.review_id = review_id
     try:
         return _run_review(args)
     finally:

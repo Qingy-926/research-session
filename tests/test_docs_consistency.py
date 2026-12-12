@@ -141,7 +141,7 @@ def test_contract_docs_reference_existing_files():
     contracts_readme = read(ROOT / "contracts" / "README.md")
     for name in ("provider-adapter.v1.json", "run-manifest.v1.json", "recovery.v1.json",
                  "task-approval.v2.json", "authorization-revocation.v1.json", "plan.v2.json",
-                 "review-plan.v1.json", "adjudication.v1.json", "review-lineage.v1.json"):
+                 "review-evidence-context.v1.json"):
         assert (ROOT / "contracts" / name).is_file(), name
         assert name in contracts_readme, name
 

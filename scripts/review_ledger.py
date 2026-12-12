@@ -569,6 +569,9 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             if output_cap is not None:
                 # 保留发送诊断落盘前发生进程中断时所需的请求绑定。
                 task_authority["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
+        if "review_evidence_context" in binding:
+            import review_evidence_context
+            review_evidence_context.load(binding, scope, previous_path=previous_path, entries=entries)
         if replaces_unknown:
             task_authority["replaces_unknown_intent"] = replaces_unknown
         revision_value = 1

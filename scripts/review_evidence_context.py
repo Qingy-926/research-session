@@ -1,0 +1,171 @@
+"""Validate optional adjudication and lineage evidence for formal review."""
+
+import json
+from pathlib import Path
+import re
+
+import review_evidence
+import review_ledger
+import review_receipt
+
+SCHEMA = "research-session/review-evidence-context/v1"
+SUFFIX = ".review-evidence-context.json"
+RETIRED_SCHEMAS = {"research-session/" + name + "/v1" for name in ("review-plan", "adjudication", "review-lineage")}
+DECISIONS = {"uphold_objection", "objection_rebutted", "need_evidence", "narrow_or_withdraw", "recuse"}
+
+
+def fields(value, required, optional=()):
+    if not isinstance(value, dict) or not set(required) <= value.keys() <= set(required) | set(optional):
+        raise ValueError("invalid review evidence context fields: " + ", ".join(required))
+
+
+def text(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("review evidence context requires nonempty text")
+    return value
+
+
+def file_ref(value, base):
+    fields(value, ("path", "sha256"))
+    digest = text(value["sha256"]).lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("review evidence reference requires SHA-256")
+    return {"path": str((Path(base) / text(value["path"])).resolve()), "sha256": digest}
+
+
+def check_declaration(path, raw, declared):
+    if path.lower().endswith(SUFFIX):
+        if declared is None or review_receipt.identity(path) != review_receipt.identity(declared["path"]):
+            raise ValueError("declare the bound review evidence context in inputs.review_evidence_context")
+    if path.lower().endswith(".json") and raw.lstrip().startswith((b"{", b"\xef\xbb\xbf")):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return
+        schema = data.get("schema") if isinstance(data, dict) else None
+        if isinstance(schema, str) and schema in RETIRED_SCHEMAS:
+            raise ValueError("migrate candidate review sidecars to review-evidence-context/v1")
+        if schema == SCHEMA and not path.lower().endswith(SUFFIX):
+            raise ValueError("review evidence context filename must end in " + SUFFIX)
+
+
+def load(binding, scope, *, previous_path=None, entries=None):
+    """Return verified prompt evidence; use supplied history inside the send claim."""
+    pin = binding.get("review_evidence_context")
+    if pin is None:
+        return None
+    files = {review_receipt.identity(row["path"]): row for row in binding["files"]}
+    root = Path(scope["project_root"])
+    base = Path(pin["path"]).parent
+
+    def read(ref):
+        path = Path(ref["path"])
+        if not path.is_relative_to(root) or not review_ledger._same_project_file(ref, str(root)):
+            raise ValueError("review evidence references must belong to the authoritative project")
+        return review_evidence.bound_file(path, files, ref["sha256"])
+
+    def receipt(ref, review_id):
+        path = ref["path"]
+        if Path(path).parent != Path(scope["canonical"]) or not path.endswith(".review.json"):
+            raise ValueError("review evidence requires a receipt from the authoritative reviews directory")
+        try:
+            inspected = review_receipt.inspect_receipt(path, binding["review_checklist_count"], raw=read(ref))
+        except AttributeError as exc:
+            raise ValueError("invalid native review receipt") from exc
+        old = inspected["receipt"]
+        old_binding = old["binding"]
+        if (old_binding["review_id"] != review_id or type(old_binding["point"]) is not int
+                or old_binding["point"] != binding["point"] or inspected["context"]["scope"] != "formal"
+                or old.get("unattended") or not old.get("report")
+                or review_ledger.validate_scope(old["pack"]["path"], old_binding) != scope):
+            raise ValueError("review evidence requires a formal report for the bound project, object and point")
+        return old
+
+    if not pin["path"].lower().endswith(SUFFIX):
+        raise ValueError("review evidence context filename must end in " + SUFFIX)
+    data = json.loads(read(pin))
+    fields(data, ("schema", "review_id", "point"), ("adjudication", "lineage"))
+    if (data["schema"] != SCHEMA or data["review_id"] != binding["review_id"]
+            or type(data["point"]) is not int or data["point"] != binding["point"]
+            or not {"adjudication", "lineage"} & data.keys() or "first_review" in binding):
+        raise ValueError("review evidence context must identify this formal object and point and contain evidence")
+
+    material = dict(data)
+    if "lineage" in data:
+        lineage = data["lineage"]
+        fields(lineage, ("previous_review_id", "previous_receipt", "design_change", "findings"))
+        prior_id = text(lineage["previous_review_id"])
+        if prior_id == binding["review_id"] or previous_path:
+            raise ValueError("lineage is for the distinct successor's initial review")
+        predecessor = file_ref(lineage["previous_receipt"], base)
+        old = receipt(predecessor, prior_id)
+        subject = binding.get("review_subject")
+        previous_subject = old["binding"].get("review_subject")
+        if (not subject or not previous_subject or subject == previous_subject
+                or not review_ledger._same_project_file(files[subject], str(root))
+                or not any(review_receipt.identity(row["path"]) == previous_subject and
+                           row["sha256"] != files[subject]["sha256"] for row in old["binding"]["files"])):
+            raise ValueError("lineage requires distinct, changed controlled review subjects")
+        text(lineage["design_change"])
+        authority = binding.get("task_approval") or {}
+        if authority.get("mode") != "authorized":
+            raise ValueError("lineage requires the successor's existing v2 user authorization")
+        findings = lineage["findings"]
+        active = {row["id"] for row in old["report"]["findings"] if row["kind"] == "blocking"}
+        if not isinstance(findings, dict) or findings.keys() != active:
+            raise ValueError("lineage must carry or explain every open predecessor blocking finding")
+        for item in findings.values():
+            fields(item, ("status", "basis"))
+            if item["status"] not in ("inherited", "not_applicable"):
+                raise ValueError("invalid inherited finding status")
+            text(item["basis"])
+        if entries is not None:
+            _latest_predecessor(entries, scope, binding, prior_id, predecessor, old)
+        material["predecessor_findings"] = [row for row in old["report"]["findings"] if row["id"] in active]
+
+    if "adjudication" in data:
+        decision = data["adjudication"]
+        fields(decision, ("receipt", "findings", "decision", "rationale", "expert", "competence", "conflicts",
+                          "signed_at", "evidence"))
+        ref = file_ref(decision["receipt"], base)
+        if "lineage" in data and ref == predecessor:
+            reviewed = old
+        else:
+            if not previous_path or review_receipt.identity(previous_path) != review_receipt.identity(ref["path"]):
+                raise ValueError("adjudication receipt must be the current review baseline or lineage predecessor")
+            reviewed = receipt(ref, binding["review_id"])
+        valid = {row["id"] for row in reviewed["report"]["findings"]}
+        ids = decision["findings"]
+        if not isinstance(ids, list) or not ids or len({text(item) for item in ids}) != len(ids) or not set(ids) <= valid:
+            raise ValueError("adjudication must identify distinct findings in the bound report")
+        if text(decision["decision"]) not in DECISIONS:
+            raise ValueError("invalid adjudication decision")
+        for key in ("rationale", "expert", "competence", "conflicts"):
+            text(decision[key])
+        if review_evidence.timestamp(decision["signed_at"]) < review_evidence.receipt_send_time(reviewed):
+            raise ValueError("expert decision predates its review")
+        if not isinstance(decision["evidence"], list) or not decision["evidence"]:
+            raise ValueError("adjudication requires bound supporting evidence")
+        for ref in decision["evidence"]:
+            read(file_ref(ref, base))
+
+    return material
+
+
+def _latest_predecessor(entries, scope, binding, prior_id, pin, old):
+    summary = review_ledger.summarize(entries, scope["project_id"], prior_id, binding["point"], scope["canonical"])
+    if review_ledger.blocking_reason(summary):
+        raise ValueError("lineage requires settled predecessor review history")
+    records = summary["canonical_receipts"]
+    if not records or any(type(row.get("round")) is not int for row in records):
+        raise ValueError("lineage requires an indexed predecessor review")
+
+    def coordinates(row):
+        return row.get("cycle", 1), row.get("revision", 1), row["round"]
+
+    latest = max(map(coordinates, records))
+    latest_pins = {(review_receipt.identity(row["receipt"]), row["receipt_sha256"]) for row in records
+                   if coordinates(row) == latest and row["review_id"] == prior_id}
+    if (latest != coordinates(old) or latest_pins != {(review_receipt.identity(pin["path"]), pin["sha256"])}
+            or any(coordinates(row) == latest and row["review_id"] != prior_id for row in records)):
+        raise ValueError("lineage requires the unique latest authoritative predecessor receipt")

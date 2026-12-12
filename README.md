@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.0.0** 源码候选支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.0** 源码候选支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
 
 ## What this project is
 
@@ -10,7 +10,7 @@ Ground drafts, citations, metrics, reviewer comments and novelty judgments in ve
 
 ## Status
 
-- Version **8.0.0** separates the project from its host manifests and moves skill bodies into workflows, roles and references. See the [migration and rollback guide](docs/migration-8.md). Candidate runtime discovery and delegation need installed-host verification.
+- Version **8.1.0** checks each blocker before resubmission, rejects reused evidence and binds the review object throughout dispatch. See the [migration and rollback guide](docs/migration-8.md).
 - Version **7.13.0** adds `research-copilot` for stage-by-stage research and `research-scout` for ranking research candidates and drafting their plans. Task approvals bind the user's decision and material scope, with append-only revocation and supersession. See the [authorization contracts](contracts/README.md) for plans and historical receipt compatibility.
 - Version **7.11.0** adds a single review-point command, incremental preparation, stable contract identity and request-bound confirmation before every technical-failure resend.
 - Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
@@ -77,7 +77,7 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 | Reproduction preflight and code audit | Read-only preflight, code causality audit, no PASS on unknown inputs | Built-in offline（内置离线） | [reproduction-preflight](skills/reproduction-preflight/SKILL.md), [research-code-audit](skills/research-code-audit/SKILL.md) |
 | Experiment matrix, metrics, log governance | Frozen matrix checks, metric recomputation, log and archive lists | Built-in offline（内置离线）; data collection and training stay external | [experiment-matrix-audit](skills/experiment-matrix-audit/SKILL.md), [metric-verdict-audit](skills/metric-verdict-audit/SKILL.md), [research-log-governance](skills/research-log-governance/SKILL.md) |
 | Independent review and controlled recovery | Three review points, evidence binding, send lock, revocable recovery, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](references/review/independent-review.md), [`audit_dispatch.py`](scripts/audit_dispatch.py) |
-| Risk-adjusted review sidecars | Optional risk plan, human adjudication and successor lineage; bound by SHA-256, never replacing a receipt | Built-in offline（内置离线）contracts and tests | [independent-review](references/review/independent-review.md), [review-plan.v1.json](contracts/review-plan.v1.json) |
+| Review evidence context | Optional expert adjudication and successor lineage, bound by path and SHA-256 | Built-in offline（内置离线）contracts and tests | [independent review](references/review/independent-review.md), [review-evidence-context.v1.json](contracts/review-evidence-context.v1.json) |
 | In-session research progression | Prioritize the next authorized action and continue from actual results | Host or external dependency（宿主或外部依赖）for retrieval and the actual project runner | [research-progression](references/research-progression.md) |
 | Figures and full manuscript | Render source-bound medical results, build editable PowerPoint diagrams, and revise a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering, optional Matplotlib and python-pptx | [figure contracts](references/figure-inputs.md), [manuscript writing](references/manuscript-writing.md) |
 | Full response-letter workflow | End-to-end rebuttal letter generation | Not supported（未支持） | — |

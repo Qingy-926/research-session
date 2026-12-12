@@ -1,0 +1,24 @@
+{
+  "$id": "https://github.com/Qingy-926/research-session/contracts/review-evidence-context.v1.json",
+  "contract_version": "v1",
+  "schema": "research-session/review-evidence-context/v1",
+  "required": ["schema", "review_id", "point"],
+  "point": [1, 2, 3],
+  "requires_at_least_one_of": ["adjudication", "lineage"],
+  "file_ref": {"path": "absolute or relative to this record", "sha256": "64 hexadecimal digits"},
+  "adjudication": {
+    "required": ["receipt", "findings", "decision", "rationale", "expert", "competence", "conflicts", "signed_at", "evidence"],
+    "receipt": "file_ref of the formal baseline or lineage predecessor",
+    "findings": "unique finding IDs from the bound report",
+    "decision": ["uphold_objection", "objection_rebutted", "need_evidence", "narrow_or_withdraw", "recuse"],
+    "evidence": "nonempty array of file_ref",
+    "signed_at": "ISO 8601 timestamp with timezone"
+  },
+  "lineage": {
+    "required": ["previous_review_id", "previous_receipt", "design_change", "findings"],
+    "previous_receipt": "file_ref of the unique latest authoritative formal predecessor receipt",
+    "findings": "object keyed by every open predecessor blocking finding ID, with status and basis",
+    "finding_status": ["inherited", "not_applicable"],
+    "requires": "new review_id, distinct changed review_subject and active v2 user authorization for the successor"
+  }
+}

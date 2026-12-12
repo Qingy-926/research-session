@@ -8,9 +8,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 - `task-approval.v2.json`：用户授权事件。
 - `authorization-revocation.v1.json`：追加式撤销记录，按路径与 SHA 绑定原批准和独立撤销决定（`approver`）。
 - `plan.v2.json`：按依赖排序的自主链动作计划。
-- `review-plan.v1.json`：可选的风险分级与复核深度计划；必须作为受控材料绑定到本轮 `--inputs`，不签发授权。风险层与深度必须匹配：R0 `light`；R1 `light/standard`；R2 `standard/full`；R3 `full/ivv`；R4 `ivv`。
-- `adjudication.v1.json`：人类领域裁决事件；不覆盖回执、不签发授权、不直接写总账。
-- `review-lineage.v1.json`：后继复核对象的谱系记录；只在研究对象、确认性主张或设计实质变化时使用，并继承旧阻断。
+- [review-evidence-context.v1.json](review-evidence-context.v1.json) 记录专家裁决和后继谱系。绑定入口为 `inputs.review_evidence_context`，正式判词沿回执合同读取。
 - [workflow-stages.v1.json](workflow-stages.v1.json) 记录命名流程阶段及接续卡字段。阶段的必备输入和产物以各 `WORKFLOW.md` 为准。
 
 ## 回执读取
@@ -21,6 +19,14 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 三点 `audit_dispatch.py --show-contract --point <1|2|3>` 输出当前合同。发行 ZIP 的逐文件清单记录软件来源。普通版本号、制图或非合同文档调整无需兼容登记。变更正式判据、报告解释、授权或防重语义时，对照 `tests/test_rule_binding_coverage.py` 中的合同快照和离线回放，再逐项登记已验证的迁移动作。
 
+## 复核证据上下文
+
+将 `*.review-evidence-context.json` 的 `{path, sha256}` 写入 `inputs.review_evidence_context`，将侧件及所引原件纳入 `files`。复核包附上所需原文或受控摘录。v2 授权绑定本轮材料。
+
+- `adjudication` 引用本轮基线或谱系前身的正式回执、对应 finding、专家裁决与证据。独立复核核实意见并在正式回执给出判词。用户批准通过授权事件记录。
+- `lineage` 用于新对象首审，引用权威台账中前身的唯一最新正式回执，写明设计差异与每条开放阻断的处置依据。用 `review_subject` 绑定前身和后继各自的受控原件。后继使用覆盖本轮材料的 v2 用户授权。
+- `remediation_progress` 逐项填写 `finding_id`、`path`、`verification`、`assertion` 和日志 `result` 原文。使用证据上下文或多个 finding 共用同一验证时，程序要求断言和独立的日志结果行。独立复核判断它们是否对应原验收条件。
+
 ## 授权事件
 
 按[授权签发流程](../references/review/independent-review.md#授权和累计整改)使用 `issue`、`revoke` 或 `migrate` 在项目根的 `authorization-events` 追加记录。新批准用 `supersedes` 绑定前序批准。补发同时用 `replacement_of` 绑定待核对的未知请求。版本复核将上一版通过回执纳入当前材料。自主计划将计划原字节纳入授权范围，再按动作依赖推进。
@@ -29,7 +35,7 @@ Codex 与 Claude 共用本目录的版本化契约。运行时验证使用 Pytho
 
 ## 版本策略
 
-2026-12-11，Unreleased：新增 `review-plan.v1.json`、`adjudication.v1.json` 和 `review-lineage.v1.json`。三者都是可选侧件，必须按 SHA-256 绑定到 `--inputs`；旧回执、旧授权和旧台账按原契约读取，不要求补写新字段。
+8.1.0（计划）：新增 `review-evidence-context.v1.json`。8.0.0 输入、回执、授权和台账沿原契约读取。候选侧件的迁移见[迁移说明](../docs/migration-8.md)。
 
 2026-12-10，7.13.0：新增授权事件、撤销记录和计划 v2。v1 批准的迁移见上文，历史回执与台账沿原契约读取。
 

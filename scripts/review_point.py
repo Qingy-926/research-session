@@ -30,12 +30,9 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-import review_adjudication
 import review_continuity
 import review_evidence
 import review_ledger
-import review_lineage
-import review_plan
 import review_receipt
 import review_task
 
@@ -60,11 +57,6 @@ TECHNICAL_FAILURES = {
     "transport", "response_truncated", "response_incomplete", "empty_text", "http_5xx", "http_429",
     "send_unknown", "http_uncertain",
 }
-SIDECAR_MODULES = (
-    ("review_plan", review_plan),
-    ("adjudication", review_adjudication),
-    ("lineage", review_lineage),
-)
 WORK_ORDER_FIELDS = ("id", "kind", "location", "evidence", "impact", "change", "acceptance", "domain")
 
 TASK_KEY = re.compile(rb"<!-- research-work-order ([0-9a-f]{64}) -->\r?$", re.MULTILINE)
@@ -271,20 +263,14 @@ def _write_tasks(args, result: dict, reviews: Path) -> int:
         return emit(result, 2)
 
 
-def unresolved_ids(report: dict) -> list[str]:
-    return [row["id"] for row in work_order_from(report)]
-
-
-def repeated_findings(receipt: dict, history: list[dict]) -> list[str]:
-    """Count the first adverse review and honor explicitly supplied new evidence."""
-    if not history:
-        return []
-    previous = max(history, key=lambda item: (item.get("cycle", 1), item.get("round", 0)))
-    current_ids = set(unresolved_ids(receipt.get("report") or {}))
-    previous_ids = set(unresolved_ids(previous.get("report") or {}))
+def repeated_findings(receipt: dict) -> list[str]:
+    """The validated closure list identifies blockers from the actual predecessor."""
+    report = receipt.get("report") or {}
+    unresolved = {row["id"] for row in report.get("closed_findings", [])
+                  if row["status"] == "未解决"}
     evidence_ids = {row["finding_id"] for row in receipt["binding"].get("remediation_progress", [])
                     if row.get("kind") in {"new_evidence", "counterevidence"}}
-    return sorted(current_ids & previous_ids - evidence_ids)
+    return sorted(unresolved - evidence_ids)
 
 
 def same_path(left: str, right: str) -> bool:
@@ -309,7 +295,7 @@ def chain_gaps(files: list[dict], preregistration: str | None) -> list[dict]:
 
 
 def build_incremental_draft(previous_path: Path, previous: dict, order: list[dict]) -> str:
-    """Scaffold the next pack: the host fills the remediation table, the rest is bound evidence."""
+    """Scaffold the next pack and make each finding's evidence explicit."""
     lines = [
         "# 增量复核包（由 review_point 生成骨架，整改表由主会话填写）",
         "",
@@ -321,12 +307,14 @@ def build_incremental_draft(previous_path: Path, previous: dict, order: list[dic
         "",
         "## 2. 整改表",
         "",
-        "| 问题 ID | 处置及证据 | 原件实际改动 | 验证命令/结果/产物 | 已解决或待决 |",
-        "|---|---|---|---|---|",
+        "| 问题 ID | 受控原件及实际改动 | 验证记录 | 验收断言 | 日志原文或行号 | 已解决或待决 |",
+        "|---|---|---|---|---|---|",
     ]
     for row in order:
-        lines.append("| %s | 待填写 | 待填写 | 待填写 | 待决 |" % row["id"])
-    lines += ["", "## 3. 待整改项（复核方原文，供整改对照）", ""]
+        lines.append("| %s | 待填写 | 待填写 | 待填写 | 待填写 | 待决 |" % row["id"])
+    lines += ["", "在本轮 inputs 中逐项填写 remediation_progress，使用 verification 和 assertion/result"
+              " 绑定每条实际进展。result 引用验证日志中的一条原文。", "",
+              "## 3. 待整改项（复核方原文，供整改对照）", ""]
     for row in order:
         lines.append("### %s" % row["id"])
         for key in ("location", "evidence", "impact", "change", "acceptance"):
@@ -342,104 +330,24 @@ def build_incremental_draft(previous_path: Path, previous: dict, order: list[dic
     return "\n".join(lines)
 
 
-def remediation_progress_rows(previous: dict, changed: list[dict], verification: str) -> list[dict]:
-    """One progress row per open blocker, bound to a changed controlled source and a fresh verification."""
-    ids = unresolved_ids(previous.get("report") or {})
-    if len(ids) != 1 or len(changed) != 1:
-        return []
-    return [{"finding_id": ids[0], "path": changed[0]["path"], "verification": verification,
-             "kind": "verified_fix"}]
-
-
 def prepare_next_round(reviews: Path, previous_path: Path, previous: dict, order: list[dict],
-                       changed: list[dict], verification: str | None, stem: str) -> dict:
-    """Write the incremental draft and a candidate manifest; the host completes the table first."""
+                       stem: str) -> dict:
+    """Publish the draft atomically; a concurrent or edited draft wins."""
     draft_path = reviews / (stem + ".draft.md")
     try:
-        with draft_path.open("x", encoding="utf-8") as stream:
-            stream.write(build_incremental_draft(previous_path, previous, order))
+        review_evidence.publish_pack(draft_path, build_incremental_draft(previous_path, previous, order).encode("utf-8"))
     except FileExistsError:
         if not draft_path.is_file() or draft_path.is_symlink():
             raise ValueError("整改草稿须为普通文件: %s" % draft_path)
-    prepared = {"draft": str(draft_path), "work_order": order}
-    if verification and changed:
-        rows = remediation_progress_rows(previous, changed, verification)
-        binding = previous["binding"]
-        kept = {os.path.normcase(row["path"]): row for row in binding["files"]}
-        for row in changed:
-            kept[os.path.normcase(row["path"])] = {"path": row["path"],
-                                                   "sha256": sha(Path(row["path"]).read_bytes())}
-        candidate = reviews / (stem + ".inputs.candidate.json")
-        candidate.write_text(json.dumps(
-            {"review_id": binding["review_id"], "files": sorted(kept.values(), key=lambda row: row["path"]),
-             "remediation_progress": rows, "verifications": [verification]},
-            ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
-        prepared["inputs_candidate"] = str(candidate)
-    return prepared
+    return {"draft": str(draft_path), "work_order": order}
 
 
-def declared_files(inputs: Path) -> list[dict]:
-    declared = json.loads(inputs.read_text(encoding="utf-8"))
+def declared_files(inputs: Path, declared: dict) -> list[dict]:
     base = os.path.dirname(os.path.abspath(inputs))
     return [{"path": os.path.realpath(os.path.join(base, row["path"])), "sha256": row["sha256"]}
             for row in declared.get("files", [])
             if isinstance(row, dict) and isinstance(row.get("path"), str)
             and isinstance(row.get("sha256"), str)]
-
-
-def load_sidecars(args, bound_files: list[dict], result: dict) -> bool:
-    """Validate optional sidecars and require each one to be bound by digest."""
-    loaded = {}
-    for name, module in SIDECAR_MODULES:
-        path = getattr(args, name)
-        if not path:
-            continue
-        try:
-            data, digest = module.load(path)
-            if name in ("review_plan", "adjudication") and data.get("review_id") != args.review_id:
-                raise ValueError("review_id does not match --review-id")
-            if name == "adjudication" and data.get("point") != args.point:
-                raise ValueError("point does not match --point")
-            if name == "lineage" and data.get("previous_review_id") == args.review_id:
-                raise ValueError("lineage previous_review_id must differ from --review-id")
-            if name == "lineage":
-                ref = data["previous_receipt"]
-                ref_path = Path(ref["path"])
-                if not ref_path.is_absolute():
-                    ref_path = path.parent / ref_path
-                if (getattr(args, "reviews_dir", None)
-                        and not ref_path.resolve().is_relative_to(Path(args.reviews_dir).resolve())):
-                    raise ValueError("lineage previous_receipt must be under --reviews-dir")
-                try:
-                    actual = review_evidence.sha(ref_path.read_bytes())
-                except OSError as exc:
-                    raise ValueError("lineage previous_receipt is unreadable: %s" % exc) from exc
-                if actual != ref["sha256"]:
-                    raise ValueError("lineage previous_receipt SHA-256 mismatch")
-                try:
-                    previous_receipt = json.loads(ref_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    raise ValueError("lineage previous_receipt is not valid JSON: %s" % exc) from exc
-                if previous_receipt.get("binding", {}).get("review_id") != data["previous_review_id"]:
-                    raise ValueError("lineage previous_receipt review_id mismatch")
-            bound = next((row for row in bound_files if same_path(row["path"], str(path))), None)
-            if not bound or bound.get("sha256") != digest:
-                raise ValueError("sidecar must be bound in --inputs with the same SHA-256")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            result.update(stage="sidecar_invalid", error="%s: %s" % (name, exc),
-                          next_action="fix_or_bind_sidecar")
-            return False
-        summary = {}
-        if name == "review_plan":
-            summary = {"risk_tier": data["risk_tier"], "review_depth": data["review_depth"]}
-        elif name == "adjudication":
-            summary = {"decision": data["decision"], "requires_rereview": data["requires_rereview"]}
-        elif name == "lineage":
-            summary = {"previous_review_id": data["previous_review_id"]}
-        loaded[name] = {"path": str(path.resolve()), "sha256": digest, "schema": data["schema"], **summary}
-    if loaded:
-        result["sidecars"] = loaded
-    return True
 
 
 def receipt_for(payload: dict, fallback: dict | None) -> dict | None:
@@ -453,29 +361,9 @@ def receipt_for(payload: dict, fallback: dict | None) -> dict | None:
     return fallback
 
 
-def history_before(receipt: dict, reviews: Path) -> list[dict]:
-    """Earlier receipts of the same object, read only; the ledger remains the authority at send time."""
-    binding = receipt.get("binding") or {}
-    review_id, point = binding.get("review_id"), binding.get("point")
-    order = (receipt.get("cycle", 1), receipt.get("round", 0))
-    found = []
-    for path in sorted(reviews.glob("*.review.json")):
-        try:
-            earlier, _ = load_receipt(path)
-        except (OSError, ValueError):
-            continue
-        earlier_binding = earlier.get("binding") or {}
-        if (earlier_binding.get("review_id") != review_id or earlier_binding.get("point") != point
-                or earlier.get("revision", 1) != receipt.get("revision", 1)
-                or earlier.get("cycle", 1) != receipt.get("cycle", 1)
-                or (earlier.get("cycle", 1), earlier.get("round", 0)) >= order):
-            continue
-        found.append(earlier)
-    return found
-
-
 def dispatch_args_for(args) -> list[str]:
-    built = ["--pack", str(args.pack), "--point", str(args.point), "--inputs", str(args.inputs)]
+    built = ["--pack", str(args.pack), "--point", str(args.point), "--inputs", str(args.inputs),
+             "--review-id", args.review_id, "--expected-inputs-sha256", args.inputs_sha256]
     for name in ("model", "responses_url", "provider_config", "api_key_env", "ledger_dir",
                  "port", "reference", "consumer_check", "version_approval"):
         value = getattr(args, name)
@@ -590,7 +478,10 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
                 or confirmation["point"] != args.point
                 or not confirmation.get("lock_entry_id")):
             raise ValueError("确认记录须绑定当前复核对象、复核点和具体发送锁")
-        scope = review_ledger.validate_scope(str(args.pack), review_ledger._read_json(str(args.inputs)))
+        from audit_dispatch import load_inputs
+
+        inputs = load_inputs(args.inputs, review_id=args.review_id, expected_sha256=args.inputs_sha256)
+        scope = review_ledger.validate_scope(str(args.pack), inputs)
         home = args.ledger_dir
         refresh = review_ledger.preflight(home, scope, args.review_id, args.point)
         summary = refresh if confirmation.get("lock_entry_id") in {
@@ -609,8 +500,7 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
         if old_approval.get("mode") == "authorized":
             if not args.task_approval:
                 raise ValueError("replacement needs a new authorization event bound to this unknown request")
-            files = declared_files(args.inputs)
-            review_task.replacement_authority(str(args.task_approval), files, old_approval,
+            review_task.replacement_authority(str(args.task_approval), inputs["files"], old_approval,
                                               target["intent_entry_id"], args.review_id, args.point)
         authority, identity = write_resend_authority(args.reviews_dir.resolve(), target,
                                                      confirmation["confirmed_at"])
@@ -709,9 +599,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--review-id", required=True)
     parser.add_argument("--pack", type=Path, help="本轮复核包；整改轮由本命令生成骨架")
     parser.add_argument("--inputs", type=Path, help="本轮输入清单")
-    parser.add_argument("--review-plan", type=Path, help="绑定的风险分级与复核深度计划")
-    parser.add_argument("--adjudication", type=Path, help="绑定的领域专家裁决记录")
-    parser.add_argument("--lineage", type=Path, help="绑定的后继对象谱系记录")
     parser.add_argument("--previous", type=Path, help="上一轮 .review.json")
     parser.add_argument("--corrected-previous", type=Path, help="原失败回执对应的受控格式纠正侧件")
     parser.add_argument("--task-approval", type=Path, help="覆盖本次对象、复核点与材料的任务批准")
@@ -757,14 +644,19 @@ def main(argv: list[str] | None = None) -> int:
         return emit(result, 2)
 
     # 材料链：先确认受控原件都在，缺原件是四个停下点之一，不继续。
-    bound_files: list[dict] = []
-    if args.inputs and args.inputs.is_file():
+    bound_files = []
+    args.inputs_sha256 = None
+    if args.inputs:
         try:
-            bound_files = declared_files(args.inputs)
-        except (OSError, ValueError):
-            bound_files = []
-    if not load_sidecars(args, bound_files, result):
-        return emit(result, 2)
+            raw = args.inputs.read_bytes()
+            declared = json.loads(raw.decode("utf-8"))
+            if not isinstance(declared, dict) or declared.get("review_id") != args.review_id:
+                raise ValueError("输入清单 review_id 与预期复核对象不符")
+            bound_files = declared_files(args.inputs, declared)
+            args.inputs_sha256 = sha(raw)
+        except (OSError, ValueError, TypeError) as exc:
+            result.update(stage="preflight_failed", error=str(exc), next_action="fix_inputs_then_rerun")
+            return emit(result, 2)
     gaps = chain_gaps(bound_files, args.preregistration)
     missing = [gap for gap in gaps if gap["reason"] != "sha256_drift"]
     if missing:
@@ -792,6 +684,8 @@ def main(argv: list[str] | None = None) -> int:
             return emit(result, 2)
         try:
             previous, _ = load_receipt(args.previous)
+            if (previous["binding"]["review_id"], previous["binding"]["point"]) != (args.review_id, args.point):
+                raise ValueError("上一轮回执与指定的复核对象或复核点不符")
             if args.corrected_previous:
                 import audit_dispatch
                 _, checks = audit_dispatch.load_checklist(args.point, audit_dispatch.REFERENCE_MD)
@@ -802,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
             return emit(result, 2)
         order = work_order_from(previous.get("report") or {})
         stem = args.pack.stem if args.pack else args.review_id + "-r" + str(previous.get("round", 0) + 1)
-        prepared = prepare_next_round(reviews, args.previous.resolve(), previous, order, [], None, stem)
+        prepared = prepare_next_round(reviews, args.previous.resolve(), previous, order, stem)
         result.update(stage="prepared", next_action="fill_remediation_table_then_rerun", **prepared)
         return emit(result, 0)
 
@@ -855,8 +749,8 @@ def main(argv: list[str] | None = None) -> int:
         code, payload, result = prepared
     else:
         code, payload = run_script(DISPATCH, dispatch_args, args.timeout + 120)
-    result.update(request_started=not payload.get("reused", False),
-                  local_only=bool(payload.get("reused", False)), dispatch=payload)
+    request_started = payload.get("request_started", False)
+    result.update(request_started=request_started, local_only=not request_started, dispatch=payload)
     if "authorization_state" in payload:
         result["requirements"]["authorization_state"] = payload["authorization_state"]
 
@@ -889,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
         result.update(stage="needs_remediation", decision=payload.get("decision"),
                       review_completed=True, receipt=payload.get("receipt"), work_order=order)
         if receipt and receipt.get("binding"):
-            repeated = repeated_findings(receipt, history_before(receipt, reviews))
+            repeated = repeated_findings(receipt)
             if repeated:
                 result["repeated_findings"] = repeated
                 return decision_stop(result, "repeated_failure",
@@ -897,7 +791,7 @@ def main(argv: list[str] | None = None) -> int:
                                      "decide_repeated_failure", code=3)
         stem = args.review_id + "-r" + str((receipt or {}).get("round", 0) + 1)
         if receipt:
-            result.update(prepare_next_round(reviews, Path(payload["receipt"]), receipt, order, [], None, stem))
+            result.update(prepare_next_round(reviews, Path(payload["receipt"]), receipt, order, stem))
         result.update(next_action="apply_work_order_then_rerun")
         return emit(result, 3)
 
