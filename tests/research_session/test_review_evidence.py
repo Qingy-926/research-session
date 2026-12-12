@@ -95,6 +95,19 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(data["verifications"][0]["exit_code"], 0)
         self.assertEqual(data["verifications"][0]["pytest_summary"], {"passed": 184})
 
+    def test_null_digests_do_not_disable_record_binding(self):
+        record = self.record()
+        original = record.read_bytes()
+        for key in ("inputs", "artifacts"):
+            with self.subTest(key=key):
+                value = json.loads(original)
+                value[key][0]["sha256"] = None
+                if key == "inputs":
+                    value[key][0]["after_sha256"] = None
+                record.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "inputs changed|require a SHA-256"):
+                    self.lint("Full suite: 184 passed", verifications=[str(record)])
+
     def test_input_mtime_uses_verification_timestamp_precision(self):
         record = self.record()
         value = json.loads(record.read_bytes())

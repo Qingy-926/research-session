@@ -11,6 +11,7 @@ import pytest
 from test_authorization_v2 import pin, write_json
 from test_unknown_replacement import client, ledger, reserve, task
 from test_review_point import confirm, run_point
+import review_preflight
 
 
 def approval(client, name, *, supersedes=None, replacement_of=None, include=(), task_id='fixture-task'):
@@ -90,6 +91,65 @@ def test_scope_order_and_remediation_with_superseding_material_pin(client):
     assert code == 0, result
     assert result['round'] == 2 and result['gate_passed']
     assert previous.read_bytes() == original and len(task.closure.Proxy.requests) == 2
+
+
+@pytest.mark.parametrize('checklist_only', [False, True])
+def test_recheck_current_progress_with_successor_is_read_only(client, checklist_only):
+    event, source = approval(client, 'initial')
+    client.adverse()
+    if checklist_only:
+        report = task.closure.report('未完成')
+        report['checklist'][0].update(status='存疑', reason='Missing threshold evidence.')
+        task.closure.Proxy.response = report
+    pack = client.pack()
+    code, first = dispatch(client, pack, event)
+    assert code == (2 if checklist_only else 3), first
+    previous = Path(first['receipt'])
+    check = subprocess.run([
+        sys.executable, '-B', str(task.closure.ROOT / 'scripts/review_preflight.py'),
+        '--pack', str(pack), '--point', '1', '--inputs', str(client.manifest),
+        '--task-approval', str(event), '--receipt', str(previous)],
+        capture_output=True, encoding='utf-8', timeout=15)
+    assert check.returncode == 0, check.stdout + check.stderr
+    baseline = json.loads(check.stdout)
+    client.progress(2, evidence=client.project / 'fresh.txt')
+    manifest = json.loads(client.manifest.read_bytes())
+    if checklist_only:
+        manifest['remediation_progress'][0]['finding_id'] = 'checklist:1'
+    manifest['files'].append(pin(previous))
+    write_json(client.manifest, manifest)
+    successor, _ = approval(client, 'remediation', supersedes=event, include=(event, source))
+    candidate = client.pack('next.md', 'Incremental material and threshold evidence.')
+    code, preview = dispatch(client, candidate, successor, '--dry-run', previous=previous)
+    assert code == 0, preview
+    Path(preview['prompt_path']).unlink()
+    ledger_file = Path(ledger.ledger_path())
+    before = ledger_file.read_bytes(), candidate.read_bytes(), previous.read_bytes()
+
+    def ready():
+        return review_preflight.recheck_progress(client.project, baseline['binding'], baseline['receipt'], preview)
+
+    assert ready()
+    assert before == (ledger_file.read_bytes(), candidate.read_bytes(), previous.read_bytes())
+    assert len(task.closure.Proxy.requests) == 1
+    preview['ledger']['coverage_review_complete'] = False
+    assert not ready()
+    preview['ledger']['coverage_review_complete'] = True
+    guard = Path(review_preflight.dispatch._guard_path(client.directory, client.review_id, 1))
+    guard.write_bytes(b'{}')
+    assert not ready()
+    guard.unlink()
+    assert ready()
+    rows = preview['binding']['remediation_progress']
+    preview['binding']['remediation_progress'] = []
+    assert not ready()
+    preview['binding']['remediation_progress'] = [dict(rows[0], finding_id='B-foreign')]
+    assert not ready()
+    preview['binding']['remediation_progress'] = rows
+    log = Path(json.loads(Path(rows[0]['verification']).read_bytes())['log'])
+    log.write_bytes(b'changed after dry-run')
+    with pytest.raises(ValueError, match='SHA256'):
+        ready()
 
 
 def test_v2_task_stop_requires_an_authorization_event(client):

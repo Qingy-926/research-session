@@ -110,6 +110,20 @@ class VersionReviewTest(unittest.TestCase):
             options += self.consumer_materials(revision=revision)
         return options
 
+    def test_version_parent_is_not_a_progress_baseline(self):
+        approval = self.approval()
+        previous = self.first_pass(approval)
+        options = self.version_materials(previous, approval=approval)
+        data = json.loads(self.manifest.read_bytes())
+        data["remediation_progress"] = [{"finding_id": "B1", "path": str(self.source),
+            "verification": data["version_changes"][0]["verification"], "kind": "verified_fix"}]
+        self.manifest.write_text(json.dumps(data), encoding="utf-8")
+        for flags in (("--dry-run",), ()):
+            run, result = self.invoke(self.pack("changed.md", "Changed threshold."), previous, extra=(*options, *flags))
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertIn("requires an unresolved predecessor", result["error"])
+            self.assertEqual(len(closure.Proxy.requests), 1)
+
     def consumer_source(self):
         source = self.project / "consumer.py"
         source.write_text(

@@ -270,10 +270,21 @@ class TaskReviewTest(unittest.TestCase):
         self.assertEqual(fourth["binding"]["review_id"], self.review_id)
         self.assertEqual(original_receipt.read_bytes(), receipt_bytes)
         self.assertEqual(approval.read_bytes(), original_bytes)
-        run, stopped = self.invoke(self.pack("result-point.md"), extra=(*options, "--point", "2"))
-        self.assertEqual(run.returncode, 2)
-        self.assertIn("task request budget exhausted", stopped["error"])
-        self.assertEqual(len(closure.Proxy.requests), 4)
+        for flags in (("--dry-run",), ()):
+            run, stopped = self.invoke(self.pack("result-point.md"), extra=(*options, "--point", "2", *flags))
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("task request budget exhausted", stopped["error"])
+            self.assertEqual(len(closure.Proxy.requests), 4)
+
+    def test_approved_first_review_cannot_supply_progress_without_baseline(self):
+        approval = self.approval()
+        self.progress(1)
+        pack = self.pack()
+        for flags in (("--dry-run",), ()):
+            run, result = self.invoke(pack, extra=("--task-approval", str(approval), "--timeout", "5", *flags))
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertIn("requires an unresolved predecessor", result["error"])
+            self.assertEqual(closure.Proxy.requests, [])
 
     def test_new_approval_without_time_limits_runs_first_review_and_remediation(self):
         approval = self.approval()
@@ -569,17 +580,29 @@ class TaskReviewTest(unittest.TestCase):
         approval = self.approval(max_requests=2)
         self.update_manifest(extra=self.approval_files)
         self.adverse()
-        closure.Proxy.incomplete_remaining = 1
-        run, first = self.invoke(self.pack(), extra=("--retry-truncated-tokens", "65536"))
+        pack = self.pack()
+        run, first = self.invoke(pack)
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-        self.assertEqual(len(closure.Proxy.requests), 2)
+        # 历史同一意图下有一次截断和一次有效回执，不能因新 CLI 停用重试而少计。
+        sys.path.insert(0, str(closure.ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(closure.ROOT / "scripts"))
+        import audit_dispatch as audit
+        receipt = json.loads(Path(first["receipt"]).read_bytes())
+        binding = receipt["binding"]
+        scope = audit.review_ledger.validate_scope(str(pack), binding)
+        attempt = audit.save_failed_attempt(str(pack), binding, {
+            "intent_id": receipt["intent_id"], "guard_id": receipt["guard_id"], "cycle": 1,
+            "failure_kind": "response_truncated", "stage": "upstream"}, 12000)
+        audit.review_ledger.append_entries(None, [audit.review_ledger.attempt_entry(
+            scope, binding, attempt, "response_truncated", 1)])
+        self.assertEqual(len(closure.Proxy.requests), 1)
         self.progress(1)
         self.adverse(previous=True)
         run, stopped = self.invoke(self.pack("third-request.md"), first["receipt"],
                                    extra=("--task-approval", str(approval), "--timeout", "5"))
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("budget exhausted", stopped["error"])
-        self.assertEqual(len(closure.Proxy.requests), 2)
+        self.assertEqual(len(closure.Proxy.requests), 1)
 
     def test_task_format_recovered_original_survives_three_continuations(self):
         self.adverse()

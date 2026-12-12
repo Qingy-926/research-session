@@ -3,12 +3,15 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from test_review_point import client, closure, ledger, review_point, run_point
 from test_authorization_send import approval, dispatch, pin, write_json
 import review_evidence_context as context
+import audit_dispatch
+import review_task
 
 
 def manifest(client, **fields):
@@ -17,6 +20,58 @@ def manifest(client, **fields):
 
 def intents():
     return [row for row in ledger.read_entries() if row["kind"] == "send_intent"]
+
+
+@pytest.mark.parametrize("schema", [context.SCHEMA, "research-session/adjudication/v1"])
+def test_renaming_context_or_retired_sidecars_does_not_hide_the_declaration(schema):
+    with pytest.raises(ValueError):
+        context.check_declaration("notes.txt", json.dumps({"schema": schema}).encode("utf-16"), None)
+
+
+def test_direct_dispatch_pins_manifest_and_resolves_progress_relative_to_it(tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"current")
+    path = write_json(tmp_path / "inputs.json", {"review_id": "one", "files": [pin(source)],
+        "verifications": ["check.json"], "remediation_progress": [
+            {"finding_id": "B1", "path": source.name, "verification": "check.json"}]})
+    args = SimpleNamespace(inputs=str(path))
+    data = audit_dispatch.dispatch_inputs(args)
+    progress = data["remediation_progress"][0]
+    assert Path(progress["path"]) == source and progress["verification"] == data["verifications"][0]
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="输入清单已变化"):
+        audit_dispatch.dispatch_inputs(args)
+
+
+@pytest.mark.parametrize("defect", ["same-line", "missing-assertion", "artifact-first", "artifact-last", None])
+def test_progress_checks_all_outputs_and_shared_logs_before_accepting_sources(tmp_path, defect):
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"new evidence")
+    check = tmp_path / "check.json"
+    record = context.review_evidence.run_verification(check, [sys.executable, "-c", "print('one'); print('two')"],
+                                                       [source], tmp_path)
+    log = Path(record["log"])
+    if defect in {"artifact-first", "artifact-last"}:
+        record["artifacts"].append(pin(source))
+    other = write_json(tmp_path / "other.json", record)
+    progress = [{"finding_id": key, "path": str(source), "verification": str(path),
+                 "assertion": key, "result": result}
+                for key, path, result in [("B1", check, "one"), ("B2", other, "two")]]
+    if defect == "artifact-first":
+        progress.reverse()
+    if defect == "same-line":
+        progress[1]["result"] = "one"
+    if defect == "missing-assertion":
+        del progress[0]["assertion"], progress[0]["result"]
+    previous = {"round": 1, "created_at": "2000-01-01T00:00:00Z", "binding": {"files": []},
+                "report": {"decision": "待整改", "findings": [{"kind": "blocking", "id": k} for k in ("B1", "B2")]}}
+    binding = {"files": [pin(p) for p in (source, check, other, log)], "verifications": [str(check), str(other)],
+               "remediation_progress": progress}
+    if defect:
+        with pytest.raises(ValueError, match="log line|distinct assertion|changed controlled source"):
+            review_task.validate_progress(binding, previous)
+    else:
+        assert review_task.validate_progress(binding, previous) == {"B1", "B2"}
 
 
 def test_wrapper_rejects_a_different_approved_object(client):

@@ -63,6 +63,39 @@ def confirm(client, stop):
     return template
 
 
+def test_template_never_overwrites_partial_confirmation_or_switches_lock(tmp_path):
+    def template(lock):
+        state = {"ledger_entries": [{"kind": "lock", "entry_id": lock}]}
+        return Path(review_point.write_confirmation_template(tmp_path, "review", 1, state))
+
+    first = template("first")
+    assert template("first") == first
+    partial = b'{"decision":"", "confirmed_at":"pending"}'
+    first.write_bytes(partial)
+    second = template("first")
+    assert second != first and first.read_bytes() == partial
+    assert template("other") != second
+    assert json.loads(second.read_bytes())["lock_entry_id"] == "first"
+
+
+def test_dispatch_timeout_is_not_a_local_success_or_automatic_retry(client, monkeypatch, capsys):
+    calls = []
+
+    def run(command, **options):
+        calls.append(command)
+        if "--dry-run" in command:
+            return subprocess.CompletedProcess(command, 0, '{"stage":"dry_run"}')
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    code = review_point.main(["--reviews-dir", str(client.directory), "--point", "1",
+                              "--review-id", client.review_id, "--pack", str(client.pack()),
+                              "--inputs", str(client.manifest)])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2 and result["delivery_unknown"] and not result["local_only"]
+    assert len(calls) == 2 and not result["review_completed"]
+
+
 def test_first_pass_returns_passed_and_reuse_is_not_a_new_request(client):
     approval = with_approval(client)
     pack = client.pack()
@@ -80,7 +113,8 @@ def test_incomplete_review_is_not_reported_as_a_dispatch_error(client):
     data = closure.report("未完成")
     data["checklist"] = [{"item": i, "status": "存疑", "reason": "缺少受控证据"} for i in range(1, 8)]
     closure.Proxy.response = data
-    code, result, run = run_point(client, client.pack())
+    pack = client.pack()
+    code, result, run = run_point(client, pack)
     assert code == 2, run.stdout + run.stderr
     assert result["stage"] == "incomplete_review"
     assert result["review_completed"] is True
@@ -88,6 +122,56 @@ def test_incomplete_review_is_not_reported_as_a_dispatch_error(client):
     assert result["request_started"] is True
     assert result["next_action"] == "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
     assert Path(result["receipt"]).is_file()
+    code, again, run = run_point(client, pack)
+    assert code == 2 and again["stage"] == "incomplete_review", run.stdout + run.stderr
+    assert again["receipt"] == result["receipt"] and again["dispatch"]["reused"]
+    assert not again["request_started"] and len(closure.Proxy.requests) == 1
+
+
+def test_incomplete_with_blocker_projects_work_without_automatic_draft(client):
+    approval = with_approval(client)
+    pack = client.pack()
+    closure.Proxy.response = closure.report("未完成", blocker=True)
+    closure.Proxy.response["findings"][0]["domain"] = "scientific"
+    for reused in (False, True):
+        code, result, run = run_point(client, pack, approval=approval)
+        assert code == 2 and result["stage"] == "incomplete_review", run.stdout + run.stderr
+        assert result["review_completed"] and result["disposition"] == "task_revise"
+        assert [row["id"] for row in result["work_order"]] == ["B1"]
+        assert not result.get("draft") and Path(result["receipt"]).is_file()
+        assert result["request_started"] is not reused and len(closure.Proxy.requests) == 1
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_incomplete_with_progress_preserves_task_verdict(reused):
+    payload = dict(decision="未完成", disposition="task_revise", review_completed=True, reused=reused)
+    assert review_point.classify_dispatch(2, payload) == "incomplete"
+    assert review_point.classify_dispatch(2, dict(payload, review_completed=False)) == "blocked"
+
+
+def test_initial_and_legacy_receipts_do_not_invent_repeated_failures():
+    report = closure.report("待整改", blocker=True)
+    report["closed_findings"] = [{"id": "B1", "status": "未解决"}, {}]
+    assert review_point.repeated_findings(dict(round=1, binding={}, report=report)) == []
+    report.pop("closed_findings")
+    assert review_point.repeated_findings(dict(round=2, binding={}, report=report)) == []
+
+
+@pytest.mark.parametrize("state", ["unknown", "received_unreconciled"])
+def test_dry_run_never_closes_or_reserves_a_pending_send(client, monkeypatch, capsys, state):
+    calls = []
+
+    def pending(script, args, timeout):
+        calls.append(args)
+        return 2, {"stage": "send_guard", "send_state": {"state": state, "current_inputs_match": True}}
+
+    monkeypatch.setattr(review_point, "run_script", pending)
+    code = review_point.main(["--reviews-dir", str(client.directory), "--point", "1", "--dry-run",
+                              "--review-id", client.review_id, "--pack", str(client.pack()),
+                              "--inputs", str(client.manifest)])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2 and result["stage"] == "preflight_failed" and "confirmation_template" not in result
+    assert len(calls) == 1 and "--dry-run" in calls[0]
 
 
 def test_adverse_returns_work_order_and_draft(client):

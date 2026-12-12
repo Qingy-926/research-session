@@ -1092,22 +1092,35 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(saved["upstream"]["response_id"], "resp_cut")
         self.assertFalse(pathlib.Path(str(pack) + ".review.json").exists())
 
-    def test_explicit_truncation_retry_uses_budget_once_and_counts_one_review(self):
+    def test_retired_truncation_retry_is_rejected_before_first_request(self):
         Proxy.incomplete_remaining = 1
-        run, data = self.invoke(self.pack(), extra=["--max-output-tokens", "12000", "--retry-truncated-tokens", "24000"])
+        pack = self.pack()
+        for flags in ([], ["--dry-run"]):
+            run, data = self.invoke(pack, extra=["--max-output-tokens", "12000", "--retry-truncated-tokens", "24000", *flags])
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertEqual(data["stage"], "args")
+            self.assertIn("--max-output-tokens", data["error"])
+            self.assertFalse(data["request_started"])
+            self.assertEqual(Proxy.requests, [])
+        Proxy.incomplete_remaining = 0
+        run, data = self.invoke(pack, extra=["--max-output-tokens", "24000"])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual([r["max_output_tokens"] for r in Proxy.requests], [12000, 24000])
+        self.assertEqual([r["max_output_tokens"] for r in Proxy.requests], [24000])
         self.assertEqual(data["round"], 1)
         saved = json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(len(saved["attempt_receipts"]), 1)
+        self.assertEqual(saved["attempt_receipts"], [])
+        self.assertIsNone(saved["output_budget"]["truncation_retry_cap"])
         self.assertEqual(saved["output_budget"]["effective_cap"], 24000)
 
-    def test_truncation_retry_is_bounded_even_when_second_response_is_cut(self):
+    def test_truncation_records_only_one_paid_attempt_at_the_requested_cap(self):
         Proxy.incomplete_remaining = 4
-        run, data = self.invoke(self.pack(), extra=["--max-output-tokens", "12000", "--retry-truncated-tokens", "24000"])
+        run, data = self.invoke(self.pack(), extra=["--max-output-tokens", "12000"])
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(len(Proxy.requests), 2)
-        self.assertEqual(len(data["attempt_receipts"]), 2)
+        self.assertEqual([r["max_output_tokens"] for r in Proxy.requests], [12000])
+        self.assertEqual(len(data["attempt_receipts"]), 1)
+        attempt = json.loads(pathlib.Path(data["attempt_receipts"][0]).read_bytes())
+        self.assertEqual(attempt["max_output_tokens"], 12000)
+        self.assertEqual(attempt["failure_kind"], "response_truncated")
         self.assertFalse(data["review_counted"])
 
     def test_invalid_retry_budget_is_rejected_locally(self):
