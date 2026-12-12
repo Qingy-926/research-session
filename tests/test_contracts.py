@@ -104,7 +104,9 @@ def test_recovery_enums_match_the_scripts_real_output():
     ))
     # Receipt context stages describe the review, not CLI/error stages.
     context_stages = set(contract("review-context.v1.json")["review_stages"])
-    stages = set(re.findall(r'"stage":\s*"([a-z_]+)"', dispatch_text)) - context_stages
+    stages = set(re.findall(r'"stage":\s*"([a-z_]+)"', dispatch_text))
+    stages |= set(re.findall(r'_(?:fail|validation)\(\s*"([a-z_]+)"', dispatch_text))
+    stages -= context_stages
     assert stages == set(recovery["dispatch_stages"])
     ledger_text = (SCRIPTS / "review_ledger.py").read_text(encoding="utf-8")
     ledger_stages = set(re.findall(r'return\s+\("([a-z_]+)",', ledger_text))

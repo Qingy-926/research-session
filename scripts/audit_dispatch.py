@@ -24,30 +24,36 @@ stdout 只输出一行 ASCII 转义 JSON；过程信息走 stderr。
 """
 
 import argparse
+from contextlib import contextmanager
 import datetime
-import importlib
 import json
 import os
 import re
 import sys
-import socket
 import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, cast
-import urllib.request
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-review_evidence = importlib.import_module("review_evidence")
-review_ledger = importlib.import_module("review_ledger")
-rule_sources = importlib.import_module("rule_sources")
-run_manifest = importlib.import_module("run_manifest")
-review_version = importlib.import_module("review_version")
-review_receipt = importlib.import_module("review_receipt")
-review_continuity = importlib.import_module("review_continuity")
-review_transport = importlib.import_module("review_transport")
-review_maintenance = importlib.import_module("review_maintenance")
-review_evidence_context = importlib.import_module("review_evidence_context")
+import review_evidence
+import review_ledger
+import rule_sources
+import run_manifest
+import review_version
+import review_receipt
+import review_continuity
+import review_transport
+import review_maintenance
+import review_evidence_context
+from review_receipt import (
+    decode_report, normalize_report_wrappers, review_contract, receipt_context, parse_review,
+    validate_first_review_scope, load_receipt, inspect_receipt, sha256_hex, open_bytes,
+)
+from review_transport import (
+    ProviderNotConfigured, _configured_route, responses_route, provider_api_key, _request_with_deadline,
+    http_get_models, has_failed_response, extract_text, redact_response_body, upstream_diagnostic, log,
+)
 
 DEFAULT_PORT = None
 DEFAULT_TIMEOUT = 1200
@@ -56,13 +62,12 @@ REVIEW_REASONING_EFFORT = "xhigh"
 # 已核实的旧合同版本；仅允许对该版本的特定格式失败进行显式迁移。
 LEGACY_FORMAT_RULES_SHA256 = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
 
-REFERENCE_MD = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "references", "review", "codex-review-pack.md",
-)
+_REFERENCES = Path(os.path.abspath(__file__)).parents[1] / "references"
+REFERENCE_MD = str(_REFERENCES / "review" / "codex-review-pack.md")
+_COMPATIBILITY = str(_REFERENCES / "review" / "review-rules-compatibility.json")
 
 # 离线 dry-run/夹具占位；实际发送必须由显式 provider 配置给出模型。
-POINT_MODEL = {1: "offline-unconfigured", 2: "offline-unconfigured", 3: "offline-unconfigured"}
+POINT_MODEL = dict.fromkeys((1, 2, 3), "offline-unconfigured")
 POINT_TIER = {
     1: "协议审计 / 关键裁决",
     2: "出数后复核",
@@ -70,25 +75,21 @@ POINT_TIER = {
 }
 
 VERDICTS = ("不放行", "修改后放行", "放行")
+# Legacy callers import these symbols directly from audit_dispatch.
 DECISIONS = review_receipt.DECISIONS
 FINDING_FIELDS = review_receipt.FINDING_FIELDS
 FINDING_KINDS = review_receipt.FINDING_KINDS
 CLOSURE_STATES = review_receipt.CLOSURE_STATES
-
-
-decode_report = review_receipt.decode_report
-normalize_report_wrappers = review_receipt.normalize_report_wrappers
-review_contract = review_receipt.review_contract
-receipt_context = review_receipt.receipt_context
-parse_review = review_receipt.parse_review
 validate_first_review = review_receipt.validate_first_review
-validate_first_review_scope = review_receipt.validate_first_review_scope
-load_receipt = review_receipt.load_receipt
-inspect_receipt = review_receipt.inspect_receipt
-sha256_hex = review_receipt.sha256_hex
-open_bytes = review_receipt.open_bytes
+_provider_config = review_transport._provider_config
+socket = review_transport.socket
+urllib = review_transport.urllib
+NoRedirect = review_transport.NoRedirect
+ResponseReadError = review_transport.ResponseReadError
+ResponseDeadlineError = review_transport.ResponseDeadlineError
 
 LAST_EMITTED: dict[str, Any] = {}
+_INPUT_ERRORS = (ValueError, OSError, KeyError, TypeError)
 
 
 def emit(obj, code) -> NoReturn:
@@ -103,6 +104,18 @@ def emit(obj, code) -> NoReturn:
     sys.stdout.write(json.dumps(obj, ensure_ascii=True, sort_keys=True) + "\n")
     sys.stdout.flush()
     sys.exit(code)
+
+
+def _fail(stage, error, **details) -> NoReturn:
+    emit({"ok": False, "stage": stage, "error": str(error), **details}, 2)
+
+
+@contextmanager
+def _validation(stage, **details):
+    try:
+        yield
+    except _INPUT_ERRORS as exc:
+        _fail(stage, exc, **details)
 
 
 def read_current_provider():
@@ -243,23 +256,6 @@ def build_prompt(point, title, items, pack_text, previous=None, metadata=None):
              incremental=incremental, contract=contract, metadata=json.dumps(metadata, ensure_ascii=False))
 
 
-ProviderNotConfigured = review_transport.ProviderNotConfigured
-_provider_config = review_transport._provider_config
-_configured_route = review_transport._configured_route
-responses_route = review_transport.responses_route
-provider_api_key = review_transport.provider_api_key
-NoRedirect = review_transport.NoRedirect
-ResponseReadError = review_transport.ResponseReadError
-ResponseDeadlineError = review_transport.ResponseDeadlineError
-_request_with_deadline = review_transport._request_with_deadline
-http_get_models = review_transport.http_get_models
-has_failed_response = review_transport.has_failed_response
-extract_text = review_transport.extract_text
-redact_response_body = review_transport.redact_response_body
-upstream_diagnostic = review_transport.upstream_diagnostic
-log = review_transport.log
-
-
 def optional_responses_route(args, model):
     return review_transport.optional_responses_route(args, model, resolve_route=responses_route)
 
@@ -393,12 +389,8 @@ def _verify_inputs(path, data):
 
 
 def rules_binding(reference: str):
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    digest = rule_sources.contract_digest(reference, os.path.join(root, "references", "paper-audit.md"),
-                                          load_checklist, build_prompt)
-    manifest_path = os.path.join(root, "references", "review", "review-rules-compatibility.json")
-    return {"rules_sha256": digest,
-            "compatibility_manifest_sha256": sha256_hex(open_bytes(manifest_path))}
+    digest = rule_sources.contract_digest(reference, str(_REFERENCES / "paper-audit.md"), load_checklist, build_prompt)
+    return {"rules_sha256": digest, "compatibility_manifest_sha256": sha256_hex(open_bytes(_COMPATIBILITY))}
 
 
 def same_review_binding(current, recorded, *, action=None):
@@ -480,9 +472,7 @@ def make_binding(args: argparse.Namespace, model: str, body_sha: str, *, for_sen
 
 def compatible_rules_transition(previous_hash, current_binding, *, action=None):
     """Only reviewed exact version pairs can continue; unknown changes fail closed."""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "references", "review", "review-rules-compatibility.json")
-    raw = open_bytes(path)
+    raw = open_bytes(_COMPATIBILITY)
     if sha256_hex(raw) != current_binding["compatibility_manifest_sha256"]:
         raise ValueError("规则兼容清单在预检中发生变化")
     manifest = json.loads(raw)
@@ -509,23 +499,22 @@ def cycle_of(receipt):
     if type(value) is not int or value < 1:
         raise ValueError("复核回执 cycle 无效")
     review_id = receipt.get("binding", {}).get("review_id", "")
-    match = re.match(r"^.+__c(\d+)$", review_id.strip(), re.IGNORECASE) if isinstance(review_id, str) else None
-    if match:
-        value = max(value, int(match.group(1)))
-    return value
+    match = _cycle_suffix(review_id)
+    return max(value, int(match[2])) if match else value
+
+
+def _cycle_suffix(review_id):
+    return re.match(r"^(.+)__c(\d+)$", review_id.strip(), re.IGNORECASE) if isinstance(review_id, str) else None
 
 
 def derived_cycle_root(review_id):
-    if not isinstance(review_id, str):
-        return None
-    match = re.match(r"^(.+)__c\d+$", review_id.strip(), re.IGNORECASE)
+    match = _cycle_suffix(review_id)
     return match.group(1) if match else None
 
 
 def read_saved_report(path, checklist_count):
     """离线回放原报告/回执；不改旧包、绑定或裁决，不发布通过回执。"""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
+    text = Path(path).read_text(encoding="utf-8")
     try:
         data = json.loads(text)
     except ValueError:
@@ -537,8 +526,7 @@ def read_saved_report(path, checklist_count):
         return saved["raw_report"]
     if saved.get("report") is not None:
         return json.dumps(saved["report"], ensure_ascii=False)
-    with open(saved["pack"]["path"], "rb") as fh:
-        appended = fh.read()[saved["pack"]["before_bytes"]:].decode("utf-8")
+    appended = open_bytes(saved["pack"]["path"])[saved["pack"]["before_bytes"]:].decode("utf-8")
     start = appended.find("\n{")
     if start < 0:
         raise ValueError("旧包未找到结构化原始意见，不得从叙述补造裁决")
@@ -734,13 +722,14 @@ def review_result(receipt, path, reused=False):
     action = review_continuity.receipt_action(receipt)
     repairs = [f["id"] for f in (receipt.get("report") or {}).get("findings", [])
                if isinstance(f.get("repair"), dict) and f["repair"].get("status") == "patch_proposed"]
-    candidate = receipt_context(receipt)["scope"] == "isolated_candidate"
+    context = receipt_context(receipt)
+    candidate = context["scope"] == "isolated_candidate"
     return {"ok": passed, "review_completed": completed, "gate_passed": passed and not fixture and not candidate,
             **({"candidate_gate_passed": passed} if candidate else {}),
             **({"offline_fixture": True, "fixture_gate_passed": passed} if fixture else {}),
             "decision": decision, "stage": "done", "round": receipt["round"],
             "cycle": cycle_of(receipt),
-            "revision": receipt.get("revision", 1), "context": receipt_context(receipt),
+            "revision": receipt.get("revision", 1), "context": context,
             **action,
             "proposed_repair_ids": repairs,
             "review_counted": receipt.get("review_counted", receipt.get("report") is not None),
@@ -797,11 +786,16 @@ def save_failed_attempt(pack, binding, details, cap):
 
 
 def _publish_evidence(path, value, prefix):
-    fd, pending = tempfile.mkstemp(prefix=prefix, suffix=".pending", dir=os.path.dirname(path))
+    text = json.dumps(value, ensure_ascii=True, indent=2) + "\n"
+    _publish_bytes(path, text.replace("\n", os.linesep).encode("utf-8"), prefix, ".pending")
+
+
+def _publish_bytes(path, raw, prefix, suffix):
+    directory = review_ledger._long_path(os.path.dirname(path))
+    fd, pending = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(value, fh, ensure_ascii=True, indent=2)
-            fh.write("\n")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
             fh.flush()
             os.fsync(fh.fileno())
         os.link(review_ledger._long_path(pending), review_ledger._long_path(path))
@@ -941,18 +935,7 @@ def receipt_bytes(receipt):
 
 
 def stage_receipt(path, raw):
-    with tempfile.NamedTemporaryFile(prefix=".review-receipt-", suffix=".writing",
-            dir=review_ledger._long_path(os.path.dirname(path)), delete=False) as temporary:
-        staged_path = temporary.name
-        try:
-            temporary.write(raw)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-            temporary.close()
-            os.link(staged_path, review_ledger._long_path(path))
-        finally:
-            temporary.close()
-            os.unlink(staged_path)
+    _publish_bytes(path, raw, ".review-receipt-", ".writing")
 
 
 def parse_command():
@@ -1029,40 +1012,36 @@ def _dispatch_main():
     GUARD_INSTANCE = None
     args = parse_command()
     if args.retry_truncated_tokens is not None:
-        emit({"ok": False, "stage": "args", "local_only": True,
-              "error": "--retry-truncated-tokens 已停用；首发用 --max-output-tokens。截断后先核查原请求，确认故障解除并核验补发授权。"}, 2)
+        _fail("args", "--retry-truncated-tokens 已停用；首发用 --max-output-tokens。截断后先核查原请求，确认故障解除并核验补发授权。", local_only=True)
     if args.unattended_state is not None or args.unattended_action is not None:
-        emit({"ok": False, "stage": "unattended", "error": "offline controller retired", "request_started": False}, 2)
+        _fail("unattended", "offline controller retired", request_started=False)
     if args.new_cycle is not None:
-        emit({"ok": False, "stage": "migration", "local_only": True,
-              "error": "--new-cycle 已移除；使用 --previous、原 review_id 和经本地核验的整改证据继续"}, 2)
+        _fail("migration", "--new-cycle 已移除；使用 --previous、原 review_id 和经本地核验的整改证据继续", local_only=True)
     review_maintenance.dispatch_recovery(args, sys.argv[1:], emit)
     if args.probe and (args.dry_run or args.finish_review):
-        emit({"ok": False, "stage": "args", "error": "provider probe cannot be combined with a local operation"}, 2)
+        _fail("args", "provider probe cannot be combined with a local operation")
     if args.register_task_stop:
         allowed = {"--register-task-stop", "--task-approval", "--ledger-dir"}
         if (not args.task_approval or any(value.split("=", 1)[0] not in allowed
                                           for value in sys.argv[1:] if value.startswith("--"))):
-            emit({"ok": False, "stage": "args", "error": "task stop requires only terminal evidence and task approval"}, 2)
-        try:
+            _fail("args", "task stop requires only terminal evidence and task approval")
+        with _validation("binding"):
             import review_task
             from types import SimpleNamespace
             task_id = review_task.register_stop(args.register_task_stop, args.task_approval,
                                                 args.ledger_dir, SimpleNamespace(**globals()))
             emit({"ok": False, "stage": "task_stop_registered", "local_only": True, "task_id": task_id}, 0)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
     if args.finish_review and (not args.pack or not args.point or not args.inputs or args.dry_run
             or args.ledger_backfill or args.probe or args.lint_pack
             or args.validate_report or args.show_contract
             or args.verify_local_edits or args.expected_receipt_sha256):
-        emit({"ok": False, "stage": "args", "error": "--finish-review requires original send arguments"}, 2)
+        _fail("args", "--finish-review requires original send arguments")
     if args.version_review and (not args.previous or args.recover_previous_format or args.corrected_previous):
-        emit({"ok": False, "stage": "args", "error": "version review needs --previous and cannot mix recovery or retry"}, 2)
+        _fail("args", "version review needs --previous and cannot mix recovery or retry")
     if args.version_approval and not args.version_review:
-        emit({"ok": False, "stage": "args", "error": "--version-approval is only for --version-review"}, 2)
+        _fail("args", "--version-approval is only for --version-review")
     if args.task_approval and args.ledger_backfill:
-        emit({"ok": False, "stage": "args", "error": "task continuation cannot mix maintenance or retry operations"}, 2)
+        _fail("args", "task continuation cannot mix maintenance or retry operations")
     if args.verify_local_edits is not None or args.expected_receipt_sha256 is not None:
         try:
             if (len(sys.argv) != 5 or not args.verify_local_edits
@@ -1076,9 +1055,7 @@ def _dispatch_main():
             receipt = load_receipt(path, len(items), raw=raw)
             binding = rules_binding(REFERENCE_MD)
             previous_rules = receipt["binding"]["rules_sha256"]
-            transition = None
-            if previous_rules != binding["rules_sha256"]:
-                transition = compatible_rules_transition(previous_rules, binding)
+            transition = None if previous_rules == binding["rules_sha256"] else compatible_rules_transition(previous_rules, binding)
             verified = verify_local_edits(receipt)
             if raw != open_bytes(path):
                 raise ValueError("核对过程中复核回执变化")
@@ -1088,33 +1065,28 @@ def _dispatch_main():
                   "verified_files": verified, "rules_transition": transition,
                   "stage": "verify_local_edits"}, 0)
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-            emit({"ok": False, "local_only": True, "local_release_ready": False,
-                  "stage": "verify_local_edits", "error": str(exc)}, 2)
-    if args.corrected_previous and (not args.previous or args.recover_previous_format
-            or args.validate_report or args.show_contract or args.lint_pack or args.probe
-            or args.ledger_backfill):
-        emit({"ok": False, "stage": "args", "error": "格式纠正侧件仅用于原回执的有界增量复核"}, 2)
-    if args.recover_previous_format and (not args.previous or args.validate_report or args.show_contract or args.lint_pack):
-        emit({"ok": False, "stage": "args", "error": "格式恢复仅用于带--previous的增量包/预检"}, 2)
+            _fail("verify_local_edits", exc, local_only=True, local_release_ready=False)
+    no_baseline = not args.previous or args.validate_report or args.show_contract or args.lint_pack
+    if args.corrected_previous and (no_baseline or args.recover_previous_format or args.probe or args.ledger_backfill):
+        _fail("args", "格式纠正侧件仅用于原回执的有界增量复核")
+    if args.recover_previous_format and no_baseline:
+        _fail("args", "格式恢复仅用于带--previous的增量包/预检")
     if args.timeout <= 0:
-        emit({"ok": False, "stage": "args", "error": "timeout须为正"}, 2)
+        _fail("args", "timeout须为正")
     if args.max_output_tokens <= 0:
-        emit({"ok": False, "stage": "args", "error": "输出cap须为正"}, 2)
+        _fail("args", "输出cap须为正")
 
     review_maintenance.dispatch_backfill(args, emit)
 
     if args.lint_pack:
-        try:
+        with _validation("pack_lint", local_only=True):
             if not args.pack:
                 raise ValueError("--lint-pack须提供--pack和--inputs")
-            with open(args.pack, "rb") as fh:
-                lint = review_evidence.lint_pack(fh.read(), dispatch_inputs(args), pack_path=args.pack)
+            lint = review_evidence.lint_pack(open_bytes(args.pack), dispatch_inputs(args), pack_path=args.pack)
             emit({"ok": False, "stage": "pack_lint", "local_only": True, "pack_lint": lint}, 0)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "pack_lint", "local_only": True, "error": str(exc)}, 2)
 
     if args.validate_report or args.show_contract:
-        try:
+        with _validation("local_validation", local_only=True, schema_validated=False):
             if not args.point:
                 raise ValueError("离线校验/合同输出须指定 --point")
             _, items = load_checklist(args.point, args.reference)
@@ -1159,9 +1131,6 @@ def _dispatch_main():
                     value["report"] = parse_review(read_saved_report(args.validate_report, applied_count),
                                                    applied_count, previous, disputes, first_review=first_review)
             emit(value, 0)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "local_validation", "schema_validated": False,
-                  "local_only": True, "error": str(exc)}, 2)
 
     if args.probe:
         try:
@@ -1169,33 +1138,26 @@ def _dispatch_main():
             models_url = route["url"][:-len("responses")] + "models"
             status, raw = http_get_models(models_url, min(args.timeout, 30), provider_api_key(route))
         except ProviderNotConfigured:
-            emit({"ok": False, "stage": "probe", "error": "provider_not_configured",
-                  "request_started": False}, 2)
+            _fail("probe", "provider_not_configured", request_started=False)
         except Exception as exc:
-            emit(
-                {"ok": False, "stage": "probe", "error": "%s: %s" % (type(exc).__name__, exc)},
-                2,
-            )
-        ids = []
+            _fail("probe", f"{type(exc).__name__}: {exc}")
         try:
-            payload = json.loads(raw)
-            for row in payload.get("data") or []:
-                if isinstance(row, dict) and row.get("id"):
-                    ids.append(row["id"])
+            rows = json.loads(raw).get("data") or []
+            ids = [row["id"] for row in rows if isinstance(row, dict) and row.get("id")]
         except Exception:
-            pass
+            ids = []
         emit({"ok": status == 200, "stage": "probe", "status": status, "models": ids},
              0 if status == 200 else 2)
 
     if args.replace_unknown and not args.task_approval:
-        emit({"ok": False, "stage": "args", "error": "replacement needs the original task and permits one request"}, 2)
+        _fail("args", "replacement needs the original task and permits one request")
     if not args.pack or not args.point:
-        emit({"ok": False, "stage": "args", "error": "--pack 与 --point 均为必填"}, 2)
+        _fail("args", "--pack 与 --point 均为必填")
 
     if args.dry_run or args.finish_review:
         return _run_review(args)
     if not args.inputs:
-        emit({"ok": False, "stage": "args", "error": "实际送审须 --inputs"}, 2)
+        _fail("args", "实际送审须 --inputs")
     return _guarded_send(args)
 
 
@@ -1225,8 +1187,7 @@ def _review_model(args):
     except Exception as exc:
         if not args.dry_run and not isinstance(exc, ProviderNotConfigured):
             raise
-        emit({"ok": False, "stage": "provider", "request_started": False,
-              "error": str(exc) if args.dry_run else "provider_not_configured"}, 2)
+        _fail("provider", exc if args.dry_run else "provider_not_configured", request_started=False)
 
 
 def _read_review_pack(args):
@@ -1234,11 +1195,11 @@ def _read_review_pack(args):
         original = open_bytes(args.pack)
         pack_text = original.decode("utf-8")
     except Exception as exc:
-        emit({"ok": False, "stage": "read_pack", "error": "%s: %s" % (type(exc).__name__, exc)}, 2)
+        _fail("read_pack", f"{type(exc).__name__}: {exc}")
     try:
         title, items = load_checklist(args.point, args.reference)
     except Exception as exc:
-        emit({"ok": False, "stage": "checklist", "error": str(exc)}, 2)
+        _fail("checklist", exc)
 
     return _ReviewPack(original, pack_text, sha256_hex(original), title, items)
 
@@ -1246,7 +1207,7 @@ def _read_review_pack(args):
 def _review_scope(args, *, bind_inputs=None):
     if not args.inputs:
         return None
-    try:
+    with _validation("review_scope"):
         scope = review_ledger.validate_scope(args.pack, bind_inputs if bind_inputs is not None else dispatch_inputs(args))
         if review_ledger.is_offline_fixture_path(args.pack):
             raise ValueError("v4 合成项目不得使用正式发送入口" if bind_inputs is not None else "v4 合成项目不得使用普通预检或发送入口")
@@ -1254,8 +1215,6 @@ def _review_scope(args, *, bind_inputs=None):
         if bind_inputs is not None:
             review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
         return scope
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "review_scope", "error": str(exc)}, 2)
 
 
 def _finish_saved(args, scope, model, pack, receipt_path) -> NoReturn:
@@ -1292,9 +1251,8 @@ def _reuse_receipt(args, scope, binding, pack, receipt, path, *, same_pack=False
     review_evidence.lint_pack(body, binding, pack_path=args.pack)
     if args.replace_unknown:
         if binding.get("task_approval", {}).get("mode") == "authorized":
-            emit({"ok": False, "stage": "replacement",
-                  "error": "replacement needs a new authorization event for an unresolved request"}, 2)
-        emit({"ok": False, "stage": "replacement", "error": "a review receipt already exists; use the receipt directly"}, 2)
+            _fail("replacement", "replacement needs a new authorization event for an unresolved request")
+        _fail("replacement", "a review receipt already exists; use the receipt directly")
     if args.dry_run:
         emit({"ok": False, "dry_run": True, "stage": "dry_run",
               "receipt": os.path.abspath(path), "reused": False}, 0)
@@ -1318,7 +1276,7 @@ def _reuse_receipt(args, scope, binding, pack, receipt, path, *, same_pack=False
 def _stop_if_blocked(reason):
     if reason is not None:
         stage, message, details = reason
-        emit({"ok": False, "stage": stage, "error": message, **details}, 2)
+        _fail(stage, message, **details)
 
 
 def _preview_history(args, scope, binding):
@@ -1327,7 +1285,7 @@ def _preview_history(args, scope, binding):
         summary = review_ledger.summarize(
             entries, scope["project_id"], binding["review_id"], binding["point"], scope["canonical"])
     except review_ledger.HistoryReconciliationError as exc:
-        emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
+        _fail("review_history", exc)
     if args.replace_unknown:
         review_ledger.check_replacement(summary, args.replace_unknown, binding, args.pack,
                                         args.task_approval, args.max_output_tokens)
@@ -1365,14 +1323,12 @@ def _run_review(args):
         prior = _select_predecessor(args, scope, binding, pack)
         _validate_before_prompt(args, scope, binding, prior, task_history, ledger_summary)
     except review_task.InactiveAuthorization as exc:
-        emit({"ok": False, "stage": "binding", "error": str(exc), "authorization_state": exc.state}, 2)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
+        _fail("binding", exc, authorization_state=exc.state)
+    except _INPUT_ERRORS as exc:
+        _fail("binding", exc)
 
-    try:
+    with _validation("pack_lint", local_only=True):
         prompt, pack_lint = _prepare_prompt(args, scope, binding, pack, prior.baseline, task_history)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "pack_lint", "error": str(exc), "local_only": True}, 2)
     if args.dry_run:
         return _emit_preview(args, scope, binding, prior, ledger_summary, count, prompt, pack_lint)
     return _send_review(args, scope, binding, pack, prompt, pack_lint, prior)
@@ -1578,21 +1534,19 @@ def _record_failure(args, scope, binding, failure, raw, credential) -> NoReturn:
     try:
         review_ledger.append_entries(args.ledger_dir, [review_ledger.attempt_entry(
             scope, binding, path, failure["failure_kind"], failure["cycle"])])
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except _INPUT_ERRORS as exc:
         failure["ledger_error"] = str(exc)
     emit(dict(failure, attempt_receipts=[path]), 2)
 
 
 def _claim_review(args, scope, binding, pack, prior, cycle):
     model = binding["model"]
-    try:
+    with _validation("verify_binding", attempt_receipts=[]):
         if make_binding(args, model, pack.digest) != binding:
             raise ValueError("发送前输入/规则发生变化")
         if open_bytes(args.pack) != pack.original:
             raise ValueError("发送前复核包发生变化")
         review_evidence.lint_pack(pack.original, binding, pack_path=args.pack)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "verify_binding", "error": str(exc), "attempt_receipts": []}, 2)
     try:
         claim = review_ledger.claim_send(
             args.ledger_dir, scope, binding, args.pack, cycle, allow_existing_receipt=bool(args.previous),
@@ -1600,8 +1554,8 @@ def _claim_review(args, scope, binding, pack, prior, cycle):
             recovered_previous=prior.recovery is not None, effective_baseline=prior.baseline,
             recovery_proof=prior.recovery, version_review=args.version_review, task_timeout=args.timeout,
             task_approval=args.task_approval, task_round=prior.baseline["round"] + 1 if prior.baseline else 1)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "ledger", "error": "复核台账认领失败，未发送: %s" % exc}, 2)
+    except _INPUT_ERRORS as exc:
+        _fail("ledger", "复核台账认领失败，未发送: %s" % exc)
     if not claim["claimed"]:
         _stop_if_blocked(claim["reason"])
     entry = claim["entry"]
@@ -1609,14 +1563,14 @@ def _claim_review(args, scope, binding, pack, prior, cycle):
         sent_at = datetime.datetime.now(datetime.timezone.utc)
         if make_binding(args, model, pack.digest, sent_at=sent_at) != binding or open_bytes(args.pack) != pack.original:
             raise ValueError("review inputs changed after claim")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except _INPUT_ERRORS as exc:
         try:
             review_ledger.append_entries(args.ledger_dir, [review_ledger._base(
                 "resolution", scope, binding["review_id"], binding["point"], resolves=entry["entry_id"],
                 resolution_type="claim_cancelled_before_transport", note="claim cancelled before transport")])
         except (ValueError, OSError) as ledger_exc:
-            emit({"ok": False, "stage": "ledger", "error": str(ledger_exc)}, 2)
-        emit({"ok": False, "stage": "verify_binding", "error": str(exc)}, 2)
+            _fail("ledger", ledger_exc)
+        _fail("verify_binding", exc)
     return entry, sent_at
 
 
@@ -1726,24 +1680,18 @@ def _publish_review(args, scope, receipt, original, expected_after, raw, saved_b
     block = receipt["pack"]["appendix"]
     receipt_path = receipt["pack"]["path"] + ".review.json"
     ledger_error = None
-    try:
-        terminal_response = save_terminal_response(args.pack, binding, raw, saved_body, receipt)
-        receipt["terminal_response"] = terminal_response
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "response_evidence", "response_received": True,
-              "response_saved": False, "error": str(exc),
-              "next_action": "preserve_send_guard_reconcile_existing_request_no_automatic_resubmit"}, 2)
+    with _validation("response_evidence", response_received=True, response_saved=False,
+                     next_action="preserve_send_guard_reconcile_existing_request_no_automatic_resubmit"):
+        receipt["terminal_response"] = save_terminal_response(args.pack, binding, raw, saved_body, receipt)
 
-    try:
+    with _validation("verify_binding", response_received=True, response_applies_to_current_inputs=False,
+                     terminal_response=receipt["terminal_response"]["path"],
+                     next_action="reconcile_received_response_no_automatic_resubmit"):
         if open_bytes(args.pack) != original:
             raise ValueError("送审期间复核包发生并行变化")
         review_evidence.lint_pack(original, binding, pack_path=args.pack)
         if make_binding(args, model, body_sha, for_send=False, sent_at=sent_at) != binding:
             raise ValueError("送审期间输入/规则发生变化")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "verify_binding", "error": str(exc), "response_received": True,
-              "terminal_response": terminal_response["path"], "response_applies_to_current_inputs": False,
-              "next_action": "reconcile_received_response_no_automatic_resubmit"}, 2)
 
     lock_path = receipt_path + ".lock"
     lock_owned, pending_path = False, None
@@ -1766,35 +1714,30 @@ def _publish_review(args, scope, receipt, original, expected_after, raw, saved_b
             try:
                 review_ledger.append_entries(args.ledger_dir, [review_ledger.receipt_entry(
                     scope, binding, receipt_path, receipt, receipt["cycle"])])
-            except (ValueError, OSError, KeyError, TypeError) as exc:
+            except _INPUT_ERRORS as exc:
                 ledger_error = str(exc)
             os.unlink(pending_path)
             pending_path = None
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "append", "error": "%s: %s" % (type(exc).__name__, exc),
-              "pending_receipt": pending_path,
-              "hint": "临时回执如存在已保留供核对；仅当包/输入与绑定相符时恢复，不重发掩盖写回故障"}, 2)
+    except _INPUT_ERRORS as exc:
+        _fail("append", f"{type(exc).__name__}: {exc}", pending_receipt=pending_path,
+              hint="临时回执如存在已保留供核对；仅当包/输入与绑定相符时恢复，不重发掩盖写回故障")
     finally:
         if lock_owned:
             os.unlink(lock_path)
 
     prefix = open_bytes(args.pack)[:len(original)]
     if prefix != original or sha256_hex(prefix) != body_sha:
-        emit({"ok": False, "stage": "verify_prefix", "pack_sha256_before": body_sha,
-              "error": "写回后包正文前缀与原文不一致（正文可能被改动）"}, 2)
+        _fail("verify_prefix", "写回后包正文前缀与原文不一致（正文可能被改动）", pack_sha256_before=body_sha)
 
     if ledger_error:
         pending = review_continuity.resolve_review_action(send_state={"state": "received_unreconciled"})
         emit({"ok": False, "stage": "ledger", "response_received": True,
               "receipt": receipt_path, "ledger_error": ledger_error,
               "next_action": pending["next_action"]}, 2)
-    try:
+    with _validation("verify_binding", receipt=receipt_path, response_applies_to_current_inputs=False):
         if (make_binding(args, model, body_sha, for_send=False, sent_at=sent_at) != binding
                 or open_bytes(args.pack) != expected_after):
             raise ValueError("review binding changed during receipt publication")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "verify_binding", "error": str(exc),
-              "receipt": receipt_path, "response_applies_to_current_inputs": False}, 2)
     result, code = review_result(receipt, receipt_path)
     result.update({"reasoning_effort_requested": REVIEW_REASONING_EFFORT, "model": model,
                    "provider": binding.get("route", {}).get("provider", "responses"),
@@ -1808,7 +1751,7 @@ def _guarded_send(args):
     _review_model(args)
     try:
         inputs = dispatch_inputs(args)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except _INPUT_ERRORS as exc:
         send_state = {"state": "not_checked"}
         try:
             review_id = args.review_id
@@ -1820,7 +1763,7 @@ def _guarded_send(args):
                 send_state = review_continuity.inspect_send_state(args.pack, review_id, args.point)
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             pass
-        emit({"ok": False, "stage": "send_guard", "error": str(exc), "send_state": send_state}, 2)
+        _fail("send_guard", exc, send_state=send_state)
     scope = _review_scope(args, bind_inputs=inputs)
     review_id = inputs["review_id"]
     lock_path = _guard_path(os.path.dirname(os.path.realpath(args.pack)), review_id, args.point)
@@ -1832,12 +1775,10 @@ def _guarded_send(args):
              "review_id": review_id, "point": args.point})
         GUARD_INSTANCE = guard["guard_id"]
     except FileExistsError:
-        emit({"ok": False, "stage": "send_guard",
-              "error": "同一对象复核正在进行或上次发送状态未知；核查锁和回执，不得自动重发",
-              "guard": lock_path,
-              "send_state": review_continuity.inspect_send_state(args.pack, review_id, args.point)}, 2)
+        _fail("send_guard", "同一对象复核正在进行或上次发送状态未知；核查锁和回执，不得自动重发",
+              guard=lock_path, send_state=review_continuity.inspect_send_state(args.pack, review_id, args.point))
     except (OSError, ValueError) as exc:
-        emit({"ok": False, "stage": "send_guard", "error": str(exc), "guard": lock_path}, 2)
+        _fail("send_guard", exc, guard=lock_path)
     args.review_id = review_id
     try:
         return _run_review(args)
