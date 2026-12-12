@@ -8,6 +8,10 @@ record actual public publication dates; local-only entries label their source
 dates explicitly. Neither local acceptance nor public publication verifies real
 online calls through a host/provider.
 
+## [8.1.1] - 2026-12-13
+
+- Normalize local preflight path comparisons and diagnostic paths for Windows 8.3 short names. Windows offline tests no longer fail when the temporary project path contains an 8.3 alias.
+
 ## [8.1.0] - 2026-12-13
 
 - Verify evidence for every open blocker locally before dispatching a remediation review. Resuming authorization does not waive evidence checks.

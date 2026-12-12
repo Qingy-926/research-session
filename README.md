@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.0** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.1** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
 
 ## What this project is
 
@@ -10,6 +10,7 @@ Ground drafts, citations, metrics, reviewer comments and novelty judgments in ve
 
 ## Status
 
+- Version **8.1.1** normalizes review paths for Windows 8.3 short names in local preflight and diagnostics.
 - Version **8.1.0** checks each blocker before resubmission, rejects reused evidence and binds the review object throughout dispatch. See the [migration and rollback guide](docs/migration-8.md).
 - Version **7.13.0** adds `research-copilot` for stage-by-stage research and `research-scout` for ranking research candidates and drafting their plans. Task approvals bind the user's decision and material scope, with append-only revocation and supersession. See the [authorization contracts](contracts/README.md) for plans and historical receipt compatibility.
 - Version **7.11.0** adds a single review-point command, incremental preparation, stable contract identity and request-bound confirmation before every technical-failure resend.
