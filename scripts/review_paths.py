@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -344,6 +345,45 @@ def _aware_time(value: str) -> datetime.datetime:
 
 def _aware_epoch(value: str) -> float:
     return _aware_time(value).timestamp()
+
+
+_TIMING_FIELDS = ("paused_at", "resumed_at", "blocked_seconds", "blocked_reason", "waiting_on")
+_MAX_TIMING_BYTES = 16 * 1024
+
+
+def _timing_value(key, value):
+    if key == "blocked_seconds":
+        if type(value) is int and value >= 0:
+            return value
+        return value if type(value) is float and math.isfinite(value) and value >= 0 else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        value.encode("utf-8")
+        if key in ("paused_at", "resumed_at"):
+            _aware_time(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _host_timing(pack, binding):
+    timing = dict.fromkeys(_TIMING_FIELDS)
+    path = os.fspath(pack) + ".diagnostics"
+    try:
+        if not _ordinary_unlinked_file(path):
+            return timing
+        with Path(_long_path(path)).open("rb") as stream:
+            raw = stream.read(_MAX_TIMING_BYTES + 1)
+        if len(raw) > _MAX_TIMING_BYTES:
+            return timing
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return timing
+    if (isinstance(data, dict) and type(data.get("point")) is int
+            and all(data.get(key) == binding[key] for key in ("review_id", "point", "pack_sha256"))):
+        return {key: _timing_value(key, data.get(key)) for key in _TIMING_FIELDS}
+    return timing
 
 
 def _bound_file(path: str) -> dict[str, str]:

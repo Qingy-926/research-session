@@ -25,6 +25,24 @@ POINT_TIER = {
 RETRY_ATTEMPTS = 1
 
 
+def _receipt_diagnostics(sent, round_number, report, baseline):
+    diagnostics = dict(sent, round=round_number)
+    if report is None:
+        return diagnostics
+    findings = report["findings"]
+    ids = {row["id"] for row in findings}
+    old_ids = {row["id"] for row in baseline["report"]["findings"]} if baseline else set()
+    return {
+        **diagnostics,
+        "decision": report["decision"],
+        "finding_count": len(findings),
+        "blocking_count": sum(row["kind"] == "blocking" for row in findings),
+        "closed_count": sum(row.get("status") == "已解决" for row in report["closed_findings"]),
+        "new_finding_ids": sorted(ids - old_ids),
+        "repeated_finding_ids": sorted(ids & old_ids),
+    }
+
+
 def draft_receipt(args, binding, pack, prior, entry, guard_id, sent_at, saved_body, pack_lint):
     previous, baseline, recovered_previous, rules_transition = prior
     original, body_sha, checklist_count = pack.original, pack.digest, len(pack.items)
@@ -88,6 +106,8 @@ def draft_receipt(args, binding, pack, prior, entry, guard_id, sent_at, saved_bo
     }
     if "version" in binding:
         receipt.update(revision=revision_value, version_parent=binding["version"]["parent"])
+    if "diagnostics" in entry:
+        receipt["diagnostics"] = _receipt_diagnostics(entry["diagnostics"], receipt["round"], report, baseline)
     return receipt, expected_after
 
 

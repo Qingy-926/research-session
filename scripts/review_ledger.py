@@ -46,7 +46,7 @@ from review_scan import (
 )
 from review_store import (
     KINDS, LEDGER_LEASES, LOCK_WAIT_SECONDS, OWN_SEND_FILES, OWN_SEND_GUARDS, SCHEMA, _acquire, _append_locked,
-    _base, _fingerprint, _locked, _new_rows, _owns_send_guard, _release_ledger, _writable_ledger,
+    _base, _fingerprint, _locked, _new_rows, _owns_send_guard, _release_ledger, _send_diagnostics, _writable_ledger,
     append_entries, append_snapshot, attempt_entry, bind_authoritative_ledger, check_authoritative_ledger, coverage_entry,
     read_entries, receipt_entry, review_binding_sha256, send_intent, subject_key,
 )
@@ -134,6 +134,13 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
             entry["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
         if replaces_unknown:
             entry["replaces_unknown_intent"] = replaces_unknown
+        baseline = effective_baseline if effective_baseline is not None else previous
+        round_number = 1
+        if unattended_round is not None:
+            round_number = unattended_round
+        elif baseline and not version_review:
+            round_number = baseline["round"] + 1
+        entry["diagnostics"] = _send_diagnostics(pack, binding, round_number)
         added = _append_locked(home, path, [entry])
         if not added:
             raise ValueError("version send intent was not recorded" if version_review else "发送意图未写入台账；不发送")

@@ -7,11 +7,13 @@ import time
 import uuid
 from contextlib import contextmanager
 from typing import Any
+from review_evidence import _file_index
 from review_paths import (
     HistoryReconciliationError, LEDGER_NAME, _aware_epoch, _file_sha256, _long_path, _ordinary_unlinked_file,
-    _pid_started_at, _publish_json_link, _read_json, _read_json_snapshot, _strip_long_prefix, canonical_reviews,
+    _host_timing, _pid_started_at, _publish_json_link, _read_json, _read_json_snapshot, _strip_long_prefix, canonical_reviews,
     default_ledger_home, is_offline_fixture_path, ledger_path, norm_path, utc_now, verify_ledger_scope,
 )
+from review_receipt import identity
 
 
 SCHEMA = "research-session/review-ledger/v1"
@@ -286,6 +288,41 @@ def send_intent(scope: dict[str, str], binding: dict[str, Any], pack: str, cycle
                  review_binding_sha256=review_binding_sha256(binding),
                  revision=revision,
                  version_parent_sha256=(binding.get("version") or {}).get("parent", {}).get("sha256"))
+
+
+def _progress_rows(binding):
+    rows = binding.get("remediation_progress", [])
+    if not rows:
+        return []
+    files = _file_index(binding["files"])
+    result = []
+    for row in rows:
+        kind = row.get("kind")
+        result.append({
+            "finding_id": row["finding_id"],
+            "kind": kind if isinstance(kind, str) and kind.strip() else "unspecified",
+            "assertion_present": "assertion" in row,
+            "result_present": "result" in row,
+            "source_path": row["path"],
+            "source_sha256": files.get(identity(row["path"]), {}).get("sha256"),
+            "verification_path": row["verification"],
+            "verification_sha256": files.get(identity(row["verification"]), {}).get("sha256"),
+        })
+    return result
+
+
+def _send_diagnostics(pack, binding, round_number):
+    return {
+        "round": round_number,
+        "decision": None,
+        "finding_count": None,
+        "blocking_count": None,
+        "closed_count": None,
+        "new_finding_ids": None,
+        "repeated_finding_ids": None,
+        "progress_rows": _progress_rows(binding),
+        **_host_timing(pack, binding),
+    }
 
 
 def review_binding_sha256(binding):
