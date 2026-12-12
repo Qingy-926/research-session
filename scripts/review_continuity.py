@@ -106,6 +106,12 @@ def _receipt_verdict(receipt):
             ("unattended_revise", "verify_bounded_repairs_before_next_preapproved_round"))
     elif receipt.get("report") is None and (receipt.get("context") or {}).get("review_policy") == "unified":
         disposition, action = "incomplete_stop", "reconcile_response_before_continuation"
+    elif (receipt.get("report") is not None
+          and (receipt.get("context") or {}).get("review_policy") == "unified"
+          and decision == "未完成"
+          and not actionable_blockers(receipt.get("report") or {})
+          and not receipt.get("binding", {}).get("remediation_progress")):
+        disposition, action = "incomplete_stop", "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
     elif receipt.get("report") is not None and (
             (receipt.get("context") or {}).get("review_policy") == "unified"
             or receipt.get("binding", {}).get("task_approval")):

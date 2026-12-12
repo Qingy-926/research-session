@@ -76,6 +76,20 @@ def test_first_pass_returns_passed_and_reuse_is_not_a_new_request(client):
     assert again["request_started"] is False and again["local_only"] is True
 
 
+def test_incomplete_review_is_not_reported_as_a_dispatch_error(client):
+    data = closure.report("未完成")
+    data["checklist"] = [{"item": i, "status": "存疑", "reason": "缺少受控证据"} for i in range(1, 8)]
+    closure.Proxy.response = data
+    code, result, run = run_point(client, client.pack())
+    assert code == 2, run.stdout + run.stderr
+    assert result["stage"] == "incomplete_review"
+    assert result["review_completed"] is True
+    assert result["decision"] == "未完成"
+    assert result["request_started"] is True
+    assert result["next_action"] == "diagnose_missing_evidence_or_contract_no_automatic_resubmit"
+    assert Path(result["receipt"]).is_file()
+
+
 def test_adverse_returns_work_order_and_draft(client):
     approval = with_approval(client)
     client.adverse()

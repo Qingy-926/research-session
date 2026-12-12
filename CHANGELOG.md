@@ -16,6 +16,7 @@ online calls through a host/provider.
 - Bind the review point wrapper's object and input manifest throughout dispatch, reuse and closeout.
 - Add `review-evidence-context/v1` for bound expert decisions and successor lineage. Check the latest authoritative predecessor during the existing ledger claim. Record risk and recomputation scope in the review pack.
 - Publish remediation drafts atomically. Map each finding to the changed source, verification, assertion and log evidence. Require distinct log evidence when findings share one verification.
+- Report a completed `未完成` review as an evidence-incomplete stop, not a dispatch error. Keep the receipt and require the missing controlled evidence before another send. A `未完成` review with verified remediation progress continues within the task budget.
 
 ## [8.0.0] - local source date: 2026-12-11
 

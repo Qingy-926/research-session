@@ -138,6 +138,8 @@ def classify_dispatch(code: int, payload: dict) -> str:
         return "send_unknown"
     if payload.get("report") is None and str(payload.get("error", "")).startswith("裁决合同未通过"):
         return "format_failure"
+    if payload.get("review_completed") and payload.get("disposition") == "incomplete_stop":
+        return "incomplete"
     if code == 3 or payload.get("decision") in {"待整改", "不通过"}:
         return "adverse"
     return "blocked"
@@ -794,6 +796,14 @@ def main(argv: list[str] | None = None) -> int:
             result.update(prepare_next_round(reviews, Path(payload["receipt"]), receipt, order, stem))
         result.update(next_action="apply_work_order_then_rerun")
         return emit(result, 3)
+
+    if kind == "incomplete":
+        result.update(stage="incomplete_review", decision=payload.get("decision"),
+                      review_completed=True, receipt=payload.get("receipt"),
+                      disposition=payload.get("disposition"),
+                      next_action=payload.get("next_action")
+                      or "diagnose_missing_evidence_or_contract_no_automatic_resubmit")
+        return emit(result, 2)
 
     result.update(stage="blocked", error=payload.get("error"), next_action="inspect_dispatch_error")
     return emit(result, code or 2)
