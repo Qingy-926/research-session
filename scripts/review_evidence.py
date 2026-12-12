@@ -167,7 +167,8 @@ def same_file_proof(left, right):
 
 
 def _file_index(rows):
-    return {identity(row["path"]): row for row in rows}
+    """Index bound rows by path identity; an existing index is returned unchanged."""
+    return rows if isinstance(rows, dict) else {identity(row["path"]): row for row in rows}
 
 
 def bound_file(path, files, expected=None):

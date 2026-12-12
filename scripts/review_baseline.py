@@ -169,7 +169,7 @@ def _read_predecessor(args, binding, count):
             raise ValueError("原回执和格式纠正侧件必须列入本轮绑定")
         previous, proof = recover_corrected_baseline(
             args.previous, previous, count, corrected_path, args.ledger_dir)
-        if not {identity(row["path"]) for row in proof["artifact_files"]} <= bound_paths:
+        if not review_receipt._path_keys(proof["artifact_files"]) <= bound_paths:
             raise ValueError("格式纠正请求、原始返回和共享认领必须列入本轮绑定")
         return previous, proof
     if args.recover_previous_format:

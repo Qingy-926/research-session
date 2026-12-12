@@ -10,7 +10,7 @@ from pathlib import Path
 
 import review_evidence as evidence
 import review_task
-from review_receipt import V2_SCHEMA, revision
+from review_receipt import V2_SCHEMA, _path_keys, revision
 
 MATERIAL_SNAPSHOT = "research-session/material-snapshot/v1"
 
@@ -82,7 +82,7 @@ def _consumer_snapshot(raw, expected_target):
             if checked["exit_code"] != 0:
                 raise ValueError("consumer compatibility verification failed")
             inputs = checked["inputs"]
-            bound = {evidence.identity(row["path"]) for row in inputs}
+            bound = _path_keys(inputs)
             if evidence.identity(sources[0]["path"]) not in bound:
                 raise ValueError("consumer verification does not bind the declared consumer source")
             state = "compatible"
@@ -222,7 +222,7 @@ def validate_changes(binding, previous, previous_path, authorization):
             verification = record["verification"]
             checked = support_record(verification["path"], verification["sha256"],
                                      "consumer verification changed; recover the original record")
-            support.update(evidence.identity(row["path"]) for row in checked["artifacts"])
+            support.update(_path_keys(checked["artifacts"]))
     for prior_change in previous["binding"].get("version_changes", []):
         for artifact in ((prior_change.get("old") or {}).get("snapshot"), prior_change.get("diff")):
             if artifact:
@@ -234,7 +234,7 @@ def validate_changes(binding, previous, previous_path, authorization):
             continue
         prior = support_record(record_path, old[key]["sha256"],
                                "historical verification changed; recover the prior evidence bytes")
-        support.update(evidence.identity(row["path"]) for row in prior.get("artifacts", []))
+        support.update(_path_keys(prior.get("artifacts", [])))
     if binding.get("task_approval"):
         for key, (task, *_rest) in review_task.approval_chain(
                 binding["task_approval"]["path"], binding["files"]).items():
@@ -244,8 +244,8 @@ def validate_changes(binding, previous, previous_path, authorization):
         record, _ = evidence.verification_record(path, files)
         if record["exit_code"] != 0 or evidence.timestamp(record["started_at"]) <= evidence.timestamp(previous["created_at"]):
             raise ValueError("version verification must be successful and newer than the previous receipt")
-        verifications[evidence.identity(path)] = {evidence.identity(item["path"]) for item in record["inputs"]}
-        support.update(evidence.identity(row["path"]) for row in record["artifacts"])
+        verifications[evidence.identity(path)] = _path_keys(record["inputs"])
+        support.update(_path_keys(record["artifacts"]))
     support.update(verifications)
     affected_old, affected_new = set(), set()
     for row in rows:

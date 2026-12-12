@@ -10,7 +10,7 @@ from pathlib import Path
 
 import review_evidence
 from review_evidence import TASK_V2_SCHEMA as V2_SCHEMA, approval_version
-from review_receipt import identity
+from review_receipt import _path_keys, identity
 
 RECIPIENT_FIELDS = ("url", "provider", "api_key_env")
 
@@ -114,7 +114,7 @@ def approval_record(path, files, expected=None):
     raw = review_evidence.bound_file(path, files, expected)
     data = json.loads(raw)
     if isinstance(data, dict) and data.get("schema") == V2_SCHEMA:
-        return _validate_v2_data(data, path, _file_index(files)), review_evidence.sha(raw), None, None
+        return _validate_v2_data(data, path, review_evidence._file_index(files)), review_evidence.sha(raw), None, None
     if (not isinstance(data, dict) or data.get("schema") != "research-session/review-task/v1"
             or data.get("mode") not in ("autonomous", "unattended")
             or not isinstance(data.get("task_id"), str) or not data["task_id"].strip()
@@ -170,12 +170,6 @@ class InactiveAuthorization(ValueError):
         super().__init__("task authorization is " + state)
 
 
-def _file_index(files):
-    if isinstance(files, dict):
-        return files
-    return review_evidence._file_index(files)
-
-
 def _bound_record(value, index, label, *, allow_empty=False, historical=False):
     if (not isinstance(value, dict) or set(value) != {"path", "sha256"}
             or not isinstance(value["path"], str) or not value["path"]
@@ -188,7 +182,7 @@ def _bound_record(value, index, label, *, allow_empty=False, historical=False):
 
 
 def approval_record_v2(path, files, expected=None, *, historical=False):
-    index = _file_index(files)
+    index = review_evidence._file_index(files)
     raw = review_evidence.bound_file(path, index, expected)
     data = _validate_v2_data(json.loads(raw), path, index, historical=historical)
     return data, review_evidence.sha(raw)
@@ -254,7 +248,7 @@ def _event_pin(record, label):
 
 def _read_event_pin(record, label):
     pin = _event_pin(record, label)
-    raw = review_evidence.bound_file(pin["path"], _file_index([pin]))
+    raw = review_evidence.bound_file(pin["path"], review_evidence._file_index([pin]))
     if not raw.strip():
         raise ValueError(label + " is empty")
     return raw
@@ -278,14 +272,14 @@ def _validate_event_chain(path, data, project_id):
             prior_key = identity(prior["path"])
             if prior_key != key and prior_key in seen:
                 raise ValueError("cyclic task authorization")
-        checked = _validate_v2_data(data, path, _file_index(records), historical=True)
+        checked = _validate_v2_data(data, path, review_evidence._file_index(records), historical=True)
         if checked["project_id"] != project_id:
             raise ValueError("superseding authorization belongs to another project")
         if prior is None:
             return
         path = prior["path"]
         data = json.loads(_read_event_pin(prior, "supersedes"))
-    legacy, *_ = approval_record(path, _file_index([prior, _approval_source(data)]))
+    legacy, *_ = approval_record(path, review_evidence._file_index([prior, _approval_source(data)]))
     if legacy["project_id"] != project_id:
         raise ValueError("superseded authorization belongs to another project")
 
@@ -331,7 +325,7 @@ def _published_events(directory):
 
 
 def authorization_state(path, files, *, project_root=None, historical=False):
-    index = _file_index(files)
+    index = review_evidence._file_index(files)
     target = identity(path)
     raw = review_evidence.bound_file(path, index)
     current = json.loads(raw)
@@ -389,7 +383,7 @@ def authorization_state(path, files, *, project_root=None, historical=False):
 
 
 def migrate_v1_approval(path, files):
-    index = _file_index(files)
+    index = review_evidence._file_index(files)
     raw = review_evidence.bound_file(path, index)
     data = json.loads(raw)
     if approval_version(data) != 1:
@@ -744,8 +738,8 @@ def _progress_verifications(binding, files):
     outputs = {identity(path) for path in binding.get("verifications", [])}
     for path in sorted(outputs):
         record, log = review_evidence.verification_record(path, files)
-        outputs.update(identity(row["path"]) for row in record["artifacts"])
-        records[path] = (record, {identity(row["path"]) for row in record["inputs"]},
+        outputs.update(_path_keys(record["artifacts"]))
+        records[path] = (record, _path_keys(record["inputs"]),
                          {line.strip() for line in log.splitlines()})
     return records, outputs
 
@@ -864,7 +858,7 @@ def progress_source_digests(binding):
     result = {}
     if not isinstance(binding.get("remediation_progress"), list):
         return result
-    files = {identity(row["path"]) for row in binding["files"]}
+    files = _path_keys(binding["files"])
     for row in binding["remediation_progress"]:
         if not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key]
                                                for key in ("path", "verification", "finding_id")):
@@ -956,7 +950,7 @@ def main(argv=None):
             prior = pin(args.supersedes) if args.supersedes else None
             excluded = {identity(approver["path"])}
             if prior:
-                index = _file_index(inputs["files"])
+                index = review_evidence._file_index(inputs["files"])
                 index[identity(prior["path"])] = prior
                 chain = approval_chain(prior["path"], list(index.values()), historical=True)
                 predecessor = chain[identity(prior["path"])][0]
@@ -984,13 +978,13 @@ def main(argv=None):
                                "point": scope["points"][0]}
             data = {"schema": V2_SCHEMA, "task_id": args.task_id, "approver": approver,
                     "scope": scope, "revoked": False, "supersedes": prior, "replacement_of": replacement}
-            index = _file_index([*inputs["files"], approver, *([prior] if prior else [])])
+            index = review_evidence._file_index([*inputs["files"], approver, *([prior] if prior else [])])
             _validate_v2_data(data, str(output), index)
             publish(output, data)
         elif args.command == "migrate":
             output, root = event_output(args.output)
             inputs = load_inputs(str(args.inputs))
-            index = _file_index(inputs["files"])
+            index = review_evidence._file_index(inputs["files"])
             approval = pin(args.approval)
             legacy = json.loads(review_evidence.bound_file(approval["path"], index, approval["sha256"]))
             if approval_version(legacy) != 1:

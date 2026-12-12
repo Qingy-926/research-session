@@ -92,6 +92,11 @@ def identity(path):
     return os.path.normcase(os.path.realpath(path))
 
 
+def _path_keys(rows):
+    """Identity keys of bound path rows, without building a manifest index."""
+    return {identity(row["path"]) for row in rows}
+
+
 def check_status(row):
     if row.get("verification_status") not in STATUSES:
         raise ValueError("verification_status must be one of %s" % (STATUSES,))
@@ -107,7 +112,7 @@ def check_reproduction(value, files=None):
         raise ValueError("reproduction requires an argv command or JSON pointer (not executed by lint)")
     if "observed" not in value or "expected" not in value:
         raise ValueError("reproduction requires observed and expected")
-    if files is not None and identity(value["artifact"]) not in {identity(r["path"]) for r in files}:
+    if files is not None and identity(value["artifact"]) not in _path_keys(files):
         raise ValueError("reproduction artifact is not bound in files")
 
 
