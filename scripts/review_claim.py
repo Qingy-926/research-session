@@ -212,9 +212,9 @@ def check_replacement(summary, original_entry, binding, pack, task_approval, out
 
 
 def _check_no_saved_response(target):
-    from review_continuity import response_record_path
+    from review_continuity import pending_receipt_path, response_record_path
     guard_id = target["lock"]["guard_id"]
     paths = [response_record_path(target["pack"], guard_id), target["pack"] + ".review.json",
-             os.path.join(os.path.dirname(target["pack"]), ".audit-receipt-" + guard_id + ".pending")]
+             pending_receipt_path(os.path.dirname(target["pack"]), guard_id)]
     if any(os.path.lexists(_long_path(path)) for path in paths):
         raise ValueError("a local response or receipt is available; reconcile that request first")

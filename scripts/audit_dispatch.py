@@ -693,7 +693,7 @@ def _publish_review(args, scope, receipt, original, expected_after, raw, saved_b
             lock_owned = True
             if os.path.exists(receipt_path):
                 raise FileExistsError("回执已存在，不覆盖")
-            pending_path = os.path.join(os.path.dirname(receipt_path), ".audit-receipt-" + GUARD_INSTANCE + ".pending")
+            pending_path = review_continuity.pending_receipt_path(os.path.dirname(receipt_path), GUARD_INSTANCE)
             stage_receipt(pending_path, receipt_bytes(receipt))
             _append_verified(args.pack, original, block.encode("utf-8"), "写回前复核包发生并行变化")
             if open_bytes(args.pack) != expected_after:

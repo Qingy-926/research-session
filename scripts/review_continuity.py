@@ -162,6 +162,11 @@ def response_record_path(pack, guard_id):
                (".review.response-" + hashlib.sha256(guard_id.encode()).hexdigest() + ".json"))
 
 
+def pending_receipt_path(directory, guard_id):
+    """The staged receipt of one guard generation, shared by publication and closeout checks."""
+    return os.path.join(directory, ".audit-receipt-" + guard_id + ".pending")
+
+
 def inspect_send_state(pack, review_id, point):
     """Read local send evidence; never reconcile history or release a guard."""
     import review_paths
@@ -214,7 +219,7 @@ def inspect_send_state(pack, review_id, point):
                        "redaction": body.get("redaction")}
         changed = []
         pack_proof = dict(path=str(original_pack), sha256=binding["pack_sha256"])
-        pending = lock.parent / (".audit-receipt-" + guard["guard_id"] + ".pending")
+        pending = Path(pending_receipt_path(lock.parent, guard["guard_id"]))
         published = Path(str(original_pack) + ".review.json")
         closeout_source = published if published.is_file() else pending
         if closeout_source.is_file():

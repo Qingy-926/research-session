@@ -244,7 +244,7 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count, make_bindin
         guard_raw, guard = ledger._read_json_snapshot(guard_path)
         if ledger.norm_path(guard["pack"]) != ledger.norm_path(pack):
             raise ValueError("original send guard belongs to another package")
-        pending = os.path.join(scope["canonical"], ".audit-receipt-" + guard["guard_id"] + ".pending")
+        pending = review_continuity.pending_receipt_path(scope["canonical"], guard["guard_id"])
         published = os.path.isfile(receipt_path)
         source = receipt_path if published else pending
         owner = ledger._pid_started_at(guard["pid"])
