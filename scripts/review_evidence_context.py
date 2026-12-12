@@ -57,7 +57,7 @@ def load(binding, scope, *, previous_path=None, entries=None):
     pin = binding.get("review_evidence_context")
     if pin is None:
         return None
-    files = {review_receipt.identity(row["path"]): row for row in binding["files"]}
+    files = review_evidence._file_index(binding["files"])
     root = Path(scope["project_root"])
     base = Path(pin["path"]).parent
 

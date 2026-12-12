@@ -166,6 +166,10 @@ def same_file_proof(left, right):
     return identity(paths[0]) == identity(paths[1]) and left.get("sha256") == right.get("sha256")
 
 
+def _file_index(rows):
+    return {identity(row["path"]): row for row in rows}
+
+
 def bound_file(path, files, expected=None):
     row = files.get(identity(path))
     if row is None:
@@ -185,7 +189,7 @@ def material_plan(plan_path, inputs_path, inputs):
             or not isinstance(plan["target"], str) or not plan["target"].strip()
             or not isinstance(plan["claims"], list) or not plan["claims"]):
         raise ValueError("material plan requires a point, target, claims and three context file lists")
-    files = {identity(row["path"]): row for row in inputs["files"]}
+    files = _file_index(inputs["files"])
 
     def selected(paths):
         if not isinstance(paths, list) or not paths or any(not isinstance(p, str) or not p.strip() for p in paths):
@@ -355,7 +359,7 @@ def verification_record(path, files):
 def lint_pack(raw, inputs, *, pack_path=None, expanded=None):
     if not raw.strip():
         raise ValueError("复核包为空")
-    files = {identity(row["path"]): row for row in inputs["files"]}
+    files = _file_index(inputs["files"])
     source_blocks, example_blocks, offset, narrative = 0, 0, 0, []
     # Parse fences by byte offsets: CRLF and missing final newline are evidence, not formatting.
     opening = re.compile(rb"(?m)^ {0,3}([`]{3,}|[~]{3,})[^\r\n]*\r?\n")

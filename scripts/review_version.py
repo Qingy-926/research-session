@@ -34,7 +34,7 @@ def reusable_sources(previous, current):
 
 
 def file_map(binding):
-    return {evidence.identity(row["path"]): row for row in binding["files"]}
+    return evidence._file_index(binding["files"])
 
 
 def inspect_consumer(path, *, expected_target=None):

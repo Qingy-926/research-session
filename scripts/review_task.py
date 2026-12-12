@@ -174,7 +174,7 @@ class InactiveAuthorization(ValueError):
 def _file_index(files):
     if isinstance(files, dict):
         return files
-    return {identity(row["path"]): row for row in files}
+    return review_evidence._file_index(files)
 
 
 def _bound_record(value, index, label, *, allow_empty=False, historical=False):
@@ -471,7 +471,7 @@ def task_segment(chain):
 
 
 def approval_chain(path, file_rows, *, historical=False):
-    files = {identity(row["path"]): row for row in file_rows}
+    files = review_evidence._file_index(file_rows)
     if historical and approval_version(json.loads(review_evidence.bound_file(path, files))) == 2:
         data, sha = approval_record_v2(path, files, historical=True)
         first = data, sha, None, None
@@ -780,7 +780,7 @@ def validate_progress(binding, previous, history=()):
         validate_receipt(previous, chain)
     elif previous["binding"].get("task_approval"):
         raise ValueError("continuation requires the original task approval or its successor")
-    files = {identity(row["path"]): row for row in binding["files"]}
+    files = review_evidence._file_index(binding["files"])
     previous_task = previous["binding"].get("task_approval")
     for task, *_ in chain.values():
         link = task.get("resumption")

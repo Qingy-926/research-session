@@ -241,7 +241,7 @@ def register_stop(terminal_path, approval_path, home):
     receipt_raw = open_bytes(link["path"])
     receipt = json.loads(receipt_raw)
     binding = receipt["binding"]
-    files = {identity(row["path"]): row for row in binding["files"]}
+    files = review_evidence._file_index(binding["files"])
     approval = binding["task_approval"]
     if identity(approval["path"]) != identity(approval_path):
         raise ValueError("task stop requires the approval of the final receipt")
