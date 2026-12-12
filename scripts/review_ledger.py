@@ -158,11 +158,15 @@ def _register_scan_locked(project_root, project_id, entries, path, records, cove
 
 
 def preflight(home: str | None, scope: dict[str, str], review_id: str, point: int, *, read_only=False) -> dict[str, Any]:
-    if not read_only:
-        with refreshed_history(home, scope) as entries:
-            return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+    if read_only:
+        return _preview_summary(home, scope, review_id, point)[1]
+    with refreshed_history(home, scope) as entries:
+        return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+
+
+def _preview_summary(home, scope, review_id, point):
     entries = preview_history(home, scope)
-    return summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
+    return entries, summarize(entries, scope["project_id"], review_id, point, scope["canonical"])
 
 
 def preview_history(home, scope):

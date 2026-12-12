@@ -104,8 +104,7 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
     if (Path(scope["project_root"]) != project or history["project_id"] != scope["project_id"]
             or Path(history["project_root"]) != project or Path(history["path"]) != Path(ledger.ledger_path())):
         return False
-    entries = ledger.preview_history(None, scope)
-    summary = ledger.summarize(entries, scope["project_id"], args.review_id, args.point, scope["canonical"])
+    entries, summary = ledger._preview_summary(None, scope, args.review_id, args.point)
     if not summary["coverage_complete"] or ledger.pack_reserved(entries, args.pack):
         return False
     review_evidence_context.validate_latest_predecessor(summary, args.review_id, pin, old)

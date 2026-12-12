@@ -461,9 +461,8 @@ def _stop_if_blocked(reason):
 
 def _preview_history(args, scope, binding):
     try:
-        entries = review_ledger.preview_history(args.ledger_dir, scope)
-        summary = review_ledger.summarize(
-            entries, scope["project_id"], binding["review_id"], binding["point"], scope["canonical"])
+        entries, summary = review_ledger._preview_summary(
+            args.ledger_dir, scope, binding["review_id"], binding["point"])
     except review_ledger.HistoryReconciliationError as exc:
         _fail("review_history", exc)
     if args.replace_unknown:
