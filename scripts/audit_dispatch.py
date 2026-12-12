@@ -438,12 +438,13 @@ def _reuse_receipt(args, scope, binding, pack, receipt, path, *, same_pack=False
     summary = review_ledger.preflight(args.ledger_dir, scope, binding["review_id"], binding["point"])
     _stop_if_blocked(review_ledger.blocking_reason(summary))
     receipt_raw = open_bytes(path)
-    if json.loads(receipt_raw) != receipt:
+    current_receipt = json.loads(receipt_raw)
+    if current_receipt != receipt:
         raise ValueError("review receipt changed before reuse")
     digest = sha256_hex(receipt_raw)
     if not any(row.get("receipt_sha256") == digest for row in summary["canonical_receipts"]):
         raise ValueError("review receipt is not registered as canonical")
-    load_receipt(path, len(pack.items), raw=receipt_raw)
+    review_receipt._validate_receipt_data(current_receipt, len(pack.items))
     current = make_binding(args, binding["model"], binding["pack_sha256"], for_send=False,
                            sent_at=review_evidence.receipt_send_time(receipt))
     if (not same_review_binding(current, receipt["binding"], action="reuse_receipt")

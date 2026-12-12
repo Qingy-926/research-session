@@ -424,7 +424,10 @@ def load_receipt(path, checklist_count, *, raw=None):
 
 
 def _validated_receipt(path, checklist_count, raw):
-    data = json.loads(open_bytes(path) if raw is None else raw)
+    return _validate_receipt_data(json.loads(open_bytes(path) if raw is None else raw), checklist_count)
+
+
+def _validate_receipt_data(data, checklist_count):
     if not isinstance(data, dict) or data.get("schema") not in {
             "research-session/review/v1", V2_SCHEMA} or type(data.get("round")) is not int or data["round"] < 0:
         raise ValueError("复核回执格式/轮次无效")

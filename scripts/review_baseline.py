@@ -152,7 +152,8 @@ def related_receipts(pack_path, binding, checklist_count):
             scope = candidate.get("binding", {}) if isinstance(candidate, dict) else {}
             if (isinstance(candidate, dict) and "unattended" not in candidate and
                     scope.get("review_id") == binding["review_id"] and scope.get("point") == binding["point"]):
-                found.append((entry.path, load_receipt(entry.path, checklist_count, raw=raw)))
+                review_receipt._validate_receipt_data(candidate, checklist_count)
+                found.append((entry.path, candidate))
     return found
 
 

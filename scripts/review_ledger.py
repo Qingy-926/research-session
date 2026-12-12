@@ -231,7 +231,7 @@ def backfill(root: str, home: str | None, *, read_only=False) -> dict[str, Any]:
 
 
 def register_stop(terminal_path, approval_path, home):
-    from review_receipt import open_bytes, load_receipt
+    from review_receipt import _validate_receipt_data, open_bytes
     from review_rules import REFERENCE_MD, load_checklist
     from review_task import approval_record, approval_version, identity, timestamp
 
@@ -239,8 +239,8 @@ def register_stop(terminal_path, approval_path, home):
     terminal = json.loads(terminal_raw)
     link = terminal["review"]["receipt"]
     receipt_raw = open_bytes(link["path"])
-    bound = json.loads(receipt_raw)
-    binding = bound["binding"]
+    receipt = json.loads(receipt_raw)
+    binding = receipt["binding"]
     files = {identity(row["path"]): row for row in binding["files"]}
     approval = binding["task_approval"]
     if identity(approval["path"]) != identity(approval_path):
@@ -249,7 +249,7 @@ def register_stop(terminal_path, approval_path, home):
     if approval_version(task) == 2:
         raise ValueError("end v2 authorization with review_task.py revoke or a superseding event")
     _, items = load_checklist(binding["point"], REFERENCE_MD)
-    receipt = load_receipt(link["path"], len(items), raw=receipt_raw)
+    _validate_receipt_data(receipt, len(items))
     observed = timestamp(terminal["observed_at"])
     received = timestamp(receipt["created_at"])
     if (review_evidence.sha(receipt_raw) != link["sha256"] or receipt["review_counted"] is not True
