@@ -303,9 +303,9 @@ def _progress_rows(binding):
             "kind": kind if isinstance(kind, str) and kind.strip() else "unspecified",
             "assertion_present": "assertion" in row,
             "result_present": "result" in row,
-            "source_path": row["path"],
+            "source_path": os.path.realpath(row["path"]),
             "source_sha256": files.get(identity(row["path"]), {}).get("sha256"),
-            "verification_path": row["verification"],
+            "verification_path": os.path.realpath(row["verification"]),
             "verification_sha256": files.get(identity(row["verification"]), {}).get("sha256"),
         })
     return result

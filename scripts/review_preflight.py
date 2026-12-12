@@ -64,16 +64,19 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
         return False
     canonical = Path(ledger.canonical_reviews(str(project)))
     pack, previous, inputs = (Path(paths[key]) for key in ("pack", "previous", "inputs"))
-    if (any(not p.is_absolute() or p.resolve(strict=True).parent != canonical or p.is_symlink()
-            for p in (pack, previous)) or not inputs.is_absolute() or not inputs.resolve(strict=True).is_relative_to(project)
-            or pack == previous or Path(str(pack) + ".review.json").exists()
+    if (any(not p.is_absolute() or ledger.norm_path(str(p.resolve(strict=True).parent)) != ledger.norm_path(canonical)
+            or p.is_symlink() for p in (pack, previous))
+            or not inputs.is_absolute()
+            or not Path(inputs.resolve(strict=True)).is_relative_to(Path(project).resolve())
+            or ledger.norm_path(str(pack)) == ledger.norm_path(str(previous))
+            or Path(str(pack) + ".review.json").exists()
             or ledger.is_offline_fixture_path(str(pack))):
         return False
     raw = previous.read_bytes()
     old = review_receipt.inspect_receipt(str(previous), raw=raw)["receipt"]
     if (not old.get("report") or old.get("review_counted") is not True or old.get("error")
             or hashlib.sha256(raw).hexdigest() != receipt["sha256"]
-            or previous != Path(old["pack"]["path"] + ".review.json")
+            or ledger.norm_path(str(previous)) != ledger.norm_path(old["pack"]["path"] + ".review.json")
             or not review_rules.same_review_binding(baseline, old["binding"], action="local_preflight")
             or receipt.get("review_policy") != review_receipt.receipt_context(old).get("review_policy")
             or receipt["decision"] != old["report"]["decision"] or "unattended" in old):
@@ -101,8 +104,10 @@ def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict
     if current != saved or not any(review_evidence.same_file_proof(pin, row) for row in current["files"]):
         return False
     scope = ledger.validate_scope(args.pack, current)
-    if (Path(scope["project_root"]) != project or history["project_id"] != scope["project_id"]
-            or Path(history["project_root"]) != project or Path(history["path"]) != Path(ledger.ledger_path())):
+    if (ledger.norm_path(scope["project_root"]) != ledger.norm_path(str(project))
+            or history["project_id"] != scope["project_id"]
+            or ledger.norm_path(history["project_root"]) != ledger.norm_path(str(project))
+            or ledger.norm_path(history["path"]) != ledger.norm_path(ledger.ledger_path())):
         return False
     entries, summary = ledger._preview_summary(None, scope, args.review_id, args.point)
     if not summary["coverage_complete"] or ledger.pack_reserved(entries, args.pack):
