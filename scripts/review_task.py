@@ -68,8 +68,7 @@ def request_count(entries, scope, start, *, separate_intents=()):
             histories[key] = {entry["entry_id"] for entry in summary["group"]}
         return histories[key]
 
-    cancelled = {row.get("resolves") for row in project_rows
-                 if row.get("resolution_type") == "claim_cancelled_before_transport"}
+    cancelled = review_history._transport_cancelled(project_rows)
     intents = {row["intent_id"]: row for row in window
                if row["kind"] == "send_intent" and row["entry_id"] not in cancelled}
     for row in window:

@@ -30,6 +30,12 @@ def _cancelled_intents(entries):
         "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
 
 
+def _transport_cancelled(rows):
+    """Claims cancelled before any transport; budget and lock state use only this subset."""
+    return {row.get("resolves") for row in rows
+            if row.get("resolution_type") == "claim_cancelled_before_transport"}
+
+
 def verified_cycle_aliases(entries, project_id, point):
     parents = {}
     receipts = [row for row in entries if row["kind"] == "receipt"
@@ -141,8 +147,7 @@ def _send_state(entries, group, receipts, deadlock_cleared):
             continue
         if not any(_lock_receipt_matches(lock, receipt) for receipt in receipts):
             unknown_locks.append(lock)
-    cancelled_before_send = {row.get("resolves") for row in group
-                             if row.get("resolution_type") == "claim_cancelled_before_transport"}
+    cancelled_before_send = _transport_cancelled(group)
     replaced = {row.get("replaces_unknown_intent") for row in intents if row["entry_id"] not in cancelled_before_send}
     pending_ids = {row["entry_id"] for row in intents if row["entry_id"] not in replaced}
     pending_replacements = [row for row in valid_recovered
