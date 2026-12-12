@@ -309,15 +309,22 @@ def verification_record(path, files):
     if not isinstance(value.get("inputs"), list) or not value["inputs"]:
         raise ValueError("verification.inputs cannot be empty")
     for row in value["inputs"]:
-        if not isinstance(row, dict) or row.get("after_sha256") != row.get("sha256"):
+        if (not isinstance(row, dict) or not isinstance(row.get("sha256"), str)
+                or row.get("after_sha256") != row["sha256"]):
             raise ValueError("verification inputs changed during the run")
         bound_file(row["path"], files, row["sha256"])
         if Path(row["path"]).stat().st_mtime_ns // 1000 > started_us:
             raise ValueError("verification is older than a current input modification")
     if not isinstance(value.get("artifacts"), list) or not value["artifacts"]:
         raise ValueError("verification.artifacts cannot be empty")
-    artifacts = {identity(row["path"]): bound_file(row["path"], files, row["sha256"]) for row in value["artifacts"]}
-    log = artifacts.get(identity(value["log"]))
+    log_path = identity(value["log"])
+    log = None
+    for row in value["artifacts"]:
+        if not isinstance(row, dict) or not isinstance(row.get("sha256"), str):
+            raise ValueError("verification artifacts require a SHA-256 digest")
+        content = bound_file(row["path"], files, row["sha256"])
+        if identity(row["path"]) == log_path:
+            log = content
     if log is None:
         raise ValueError("verification log is not in artifacts")
     log = log.decode("utf-8", errors="replace")

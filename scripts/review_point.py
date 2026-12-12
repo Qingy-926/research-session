@@ -86,20 +86,22 @@ def emit(result: dict, code: int) -> int:
 
 def run_script(script: Path, args: list[str], timeout: int) -> tuple[int, dict]:
     """Run a sibling script as its own process; module globals must not leak here."""
-    completed = subprocess.run(
-        [sys.executable, "-X", "utf8", "-B", str(script), *args],
-        capture_output=True, encoding="utf-8", timeout=timeout,
-    )
-    payload = {}
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(script), *args],
+            capture_output=True, encoding="utf-8", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return 2, {"stage": "script_timeout", "error": "%s 超时，须先核对本地记录" % script.name}
     for line in reversed(completed.stdout.splitlines()):
         try:
             payload = json.loads(line)
-            break
         except ValueError:
             continue
-    if not payload:
-        payload = {"stage": "script", "error": (completed.stderr or completed.stdout or "no output").strip()[-2000:]}
-    return completed.returncode, payload
+        if isinstance(payload, dict) and payload:
+            return completed.returncode, payload
+    return completed.returncode or 2, {"stage": "script", "error": (
+        completed.stderr or completed.stdout or "no output").strip()[-2000:]}
 
 
 def load_receipt(path: Path) -> tuple[dict, bytes]:
@@ -113,15 +115,12 @@ def classify_dispatch(code: int, payload: dict) -> str:
     A reused receipt keeps its own verdict: reuse only means no new request was
     sent, not that the review passed.
     """
-    if payload.get("reused"):
-        decision = payload.get("decision")
-        if decision == "通过" and code == 0:
-            return "passed"
-        if decision in {"待整改", "不通过"}:
-            return "adverse"
-        return "blocked"
+    if payload.get("review_completed") and payload.get("decision") == "未完成":
+        return "incomplete"
     if payload.get("decision") == "通过" and code == 0:
         return "passed"
+    if payload.get("reused"):
+        return "adverse" if payload.get("decision") in {"待整改", "不通过"} else "blocked"
     kind = payload.get("failure_kind")
     status = payload.get("status")
     if kind in {"transport", "response_truncated", "response_incomplete", "empty_text"}:
@@ -138,8 +137,6 @@ def classify_dispatch(code: int, payload: dict) -> str:
         return "send_unknown"
     if payload.get("report") is None and str(payload.get("error", "")).startswith("裁决合同未通过"):
         return "format_failure"
-    if payload.get("review_completed") and payload.get("disposition") == "incomplete_stop":
-        return "incomplete"
     if code == 3 or payload.get("decision") in {"待整改", "不通过"}:
         return "adverse"
     return "blocked"
@@ -267,9 +264,12 @@ def _write_tasks(args, result: dict, reviews: Path) -> int:
 
 def repeated_findings(receipt: dict) -> list[str]:
     """The validated closure list identifies blockers from the actual predecessor."""
+    if receipt.get("round", 1) < 2:
+        return []
     report = receipt.get("report") or {}
+    blockers = {row["id"] for row in report.get("findings", []) if row.get("kind") == "blocking"}
     unresolved = {row["id"] for row in report.get("closed_findings", [])
-                  if row["status"] == "未解决"}
+                  if row.get("status") == "未解决" and row.get("id") in blockers}
     evidence_ids = {row["finding_id"] for row in receipt["binding"].get("remediation_progress", [])
                     if row.get("kind") in {"new_evidence", "counterevidence"}}
     return sorted(unresolved - evidence_ids)
@@ -335,6 +335,8 @@ def build_incremental_draft(previous_path: Path, previous: dict, order: list[dic
 def prepare_next_round(reviews: Path, previous_path: Path, previous: dict, order: list[dict],
                        stem: str) -> dict:
     """Publish the draft atomically; a concurrent or edited draft wins."""
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', stem):
+        stem = "review-" + sha(stem.encode("utf-8"))[:24]
     draft_path = reviews / (stem + ".draft.md")
     try:
         review_evidence.publish_pack(draft_path, build_incremental_draft(previous_path, previous, order).encode("utf-8"))
@@ -346,24 +348,55 @@ def prepare_next_round(reviews: Path, previous_path: Path, previous: dict, order
 
 def declared_files(inputs: Path, declared: dict) -> list[dict]:
     base = os.path.dirname(os.path.abspath(inputs))
-    return [{"path": os.path.realpath(os.path.join(base, row["path"])), "sha256": row["sha256"]}
+    return [{"path": os.path.realpath(os.path.join(base, row["path"])), "sha256": row["sha256"].lower()}
             for row in declared.get("files", [])
             if isinstance(row, dict) and isinstance(row.get("path"), str)
             and isinstance(row.get("sha256"), str)]
 
 
-def receipt_for(payload: dict, fallback: dict | None) -> dict | None:
-    """audit_dispatch reports a receipt path, not the report itself."""
+def remediation_outcome(reviews: Path, result: dict, payload: dict, *, incomplete: bool) -> int:
+    code = 2 if incomplete else 3
     path = payload.get("receipt")
-    if isinstance(path, str) and os.path.isfile(path):
+    result.update(review_completed=True, receipt=path, decision=payload.get("decision"))
+    if incomplete:
+        result.update(stage="incomplete_review", disposition=payload.get("disposition"),
+                      next_action=payload.get("next_action")
+                      or "diagnose_missing_evidence_or_contract_no_automatic_resubmit")
+        if payload.get("disposition") != "task_revise":
+            return emit(result, code)
+    else:
+        result.update(stage="needs_remediation", next_action="apply_work_order_then_rerun")
+
+    try:
         receipt, _ = load_receipt(Path(path))
-        return receipt
-    if payload.get("report"):
-        return payload
-    return fallback
+        binding = receipt["binding"]
+        if (binding["review_id"] != result["review_id"] or binding["point"] != result["point"]
+                or receipt["report"]["decision"] != result["decision"]
+                or ("binding" in payload and payload["binding"] != binding)):
+            raise ValueError("回执与本次复核结果不一致")
+        order = work_order_from(receipt["report"])
+        if "authorization_state" in result["requirements"]:
+            for row in order:
+                row["authorization_state"] = result["requirements"]["authorization_state"]
+        result["work_order"] = order
+        repeated = repeated_findings(receipt)
+        if repeated:
+            result["repeated_findings"] = repeated
+            return decision_stop(result, "repeated_failure",
+                                 "同一问题连续两次未过且无新证据：%s" % ", ".join(repeated),
+                                 "decide_repeated_failure", code=code)
+        if not incomplete:
+            stem = result["review_id"] + "-r" + str(receipt["round"] + 1)
+            result.update(prepare_next_round(reviews, Path(path), receipt, order, stem))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        result.update(stage="remediation_preparation_failed", error=str(exc), next_action="inspect_saved_response")
+        return emit(result, 2)
+    return emit(result, code)
 
 
 def dispatch_args_for(args) -> list[str]:
+    if not getattr(args, "inputs_sha256", None):
+        raise ValueError("缺少预检输入清单 SHA-256")
     built = ["--pack", str(args.pack), "--point", str(args.point), "--inputs", str(args.inputs),
              "--review-id", args.review_id, "--expected-inputs-sha256", args.inputs_sha256]
     for name in ("model", "responses_url", "provider_config", "api_key_env", "ledger_dir",
@@ -385,30 +418,43 @@ def dispatch_args_for(args) -> list[str]:
     return built
 
 
-def confirmation_record(path: Path) -> dict:
+def confirmation_record(path: Path) -> tuple[dict, dict]:
     """Read the host's fault-clearance confirmation; it authorizes exactly one resend."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        proof = review_ledger._bound_file(str(path.absolute()))
+        value = json.loads(review_ledger._bound_snapshot(**proof).decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError("确认记录无法读取: %s" % exc) from exc
     if (not isinstance(value, dict) or value.get("schema") != "research-session/fault-confirmation/v1"
             or value.get("decision") != "fault_cleared"
             or not isinstance(value.get("confirmed_at"), str) or not value["confirmed_at"].strip()):
         raise ValueError("确认记录必须声明 schema、decision=fault_cleared 与 confirmed_at")
-    if "lock_entry_id" in value and not isinstance(value["lock_entry_id"], str):
-        raise ValueError("确认记录的 lock_entry_id 必须是字符串")
-    return value
+    if not isinstance(value.get("lock_entry_id"), str) or not value["lock_entry_id"].strip():
+        raise ValueError("确认记录须绑定具体发送锁 lock_entry_id")
+    return value, proof
 
 
-def confirmed_lock(summary: dict, named: str | None) -> dict:
-    """The confirmation may name its lock; otherwise the single open lock is unambiguous."""
-    locks = summary["unknown_locks"]
-    if named:
-        locks = [row for row in locks if row["entry_id"] == named]
+def confirmed_lock(home, scope: dict, confirmation: dict) -> dict:
+    args = home, scope, confirmation["review_id"], confirmation["point"]
+    for read_only in (False, True):
+        summary = review_ledger.preflight(*args, read_only=read_only)
+        locks = [row for row in summary["unknown_locks"] if row["entry_id"] == confirmation["lock_entry_id"]]
+        if locks:
+            break
     if len(locks) != 1:
-        raise ValueError("确认记录指向的锁不是当前未解的发送锁" if named
-                         else "当前未解发送锁不是恰好一个，确认记录必须写明 lock_entry_id")
+        raise ValueError("确认记录指向的锁不是当前未解的发送锁")
     return locks[0]
+
+
+def publish_once(path: Path, raw: bytes) -> bytes:
+    """Keep the winning bytes, including a concurrent host edit, for the caller to check."""
+    try:
+        review_evidence.publish_pack(path, raw)
+    except FileExistsError:
+        if not review_ledger._ordinary_unlinked_file(str(path)):
+            raise ValueError("重发记录须为独立普通文件: %s" % path)
+        return path.read_bytes()
+    return raw
 
 
 def write_confirmation_template(reviews: Path, review_id: str, point: int, send_state: dict) -> str:
@@ -423,31 +469,34 @@ def write_confirmation_template(reviews: Path, review_id: str, point: int, send_
     key = sha(json.dumps([review_id, point]).encode("utf-8"))[:16]
     # A filled record may already be bound as resend evidence and must stay byte-stable,
     # so each new stop takes the first untouched slot instead of rewriting an answer.
+    raw = (json.dumps(record, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
     number = 1
     while True:
         path = reviews / (".fault-confirmation-%s-%d.json" % (key, number))
-        try:
-            filled = bool(json.loads(path.read_text(encoding="utf-8")).get("decision"))
-        except FileNotFoundError:
-            filled = False
-        except (OSError, ValueError, AttributeError):
-            filled = True
-        if not filled:
-            break
+        if publish_once(path, raw) == raw:
+            return str(path)
         number += 1
-    path.write_text(json.dumps(record, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
-    return str(path)
 
 
-def fault_stop(args, result: dict, reason: str, *, after_resend: bool) -> int:
+def fault_stop(args, result: dict, reason: str) -> int:
     """Every resend waits for the host; the template carries the known lock identity."""
-    state = result.get("send_state") or {}
-    scope = review_ledger.validate_scope(str(args.pack), review_ledger._read_json(str(args.inputs)))
-    summary = review_ledger.preflight(args.ledger_dir, scope, args.review_id, args.point)
-    state = dict(state, ledger_entries=summary["unknown_locks"])
-    result["confirmation_template"] = write_confirmation_template(
-        args.reviews_dir.resolve(), args.review_id, args.point, state)
+    try:
+        scope = review_ledger.validate_scope(str(args.pack), locked_inputs(args))
+        summary = review_ledger.preflight(args.ledger_dir, scope, args.review_id, args.point)
+        result["confirmation_template"] = write_confirmation_template(
+            args.reviews_dir.resolve(), args.review_id, args.point, {"ledger_entries": summary["unknown_locks"]})
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        result.update(stage="fault_inspection_failed", error=str(exc), next_action="restore_inputs_then_reconcile")
+        return emit(result, 2)
     return decision_stop(result, "fault_confirmation", reason, "confirm_fault_cleared_then_resend")
+
+
+def locked_inputs(args):
+    from audit_dispatch import load_inputs
+
+    if not args.inputs_sha256:
+        raise ValueError("缺少预检输入清单 SHA-256")
+    return load_inputs(args.inputs, review_id=args.review_id, expected_sha256=args.inputs_sha256)
 
 
 def write_resend_authority(reviews: Path, target: dict, confirmed_at: str) -> tuple[Path, dict]:
@@ -457,10 +506,8 @@ def write_resend_authority(reviews: Path, target: dict, confirmed_at: str) -> tu
     lines = [CONFIRMATION_GRANT, ""] + ["- %s: %s" % item for item in identity.items()]
     path = reviews / (".resend-authority-" + sha("".join(identity.values()).encode("utf-8"))[:16] + ".md")
     text = "\n".join(lines) + "\n"
-    if path.exists() and path.read_text(encoding="utf-8") != text:
+    if publish_once(path, text.encode("utf-8")).decode("utf-8").replace("\r\n", "\n") != text:
         raise ValueError("同一请求已有内容不同的补发授权，先核对: %s" % path)
-    if not path.exists():
-        path.write_text(text, encoding="utf-8")
     return path, identity
 
 
@@ -474,22 +521,17 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
                       next_action="provide_fault_confirmation")
         return emit(result, 2)
     try:
-        confirmation = confirmation_record(args.confirmation)
+        confirmation, proof = confirmation_record(args.confirmation)
         if (confirmation.get("review_id") != args.review_id
                 or type(confirmation.get("point")) is not int
-                or confirmation["point"] != args.point
-                or not confirmation.get("lock_entry_id")):
+                or confirmation["point"] != args.point):
             raise ValueError("确认记录须绑定当前复核对象、复核点和具体发送锁")
-        from audit_dispatch import load_inputs
-
-        inputs = load_inputs(args.inputs, review_id=args.review_id, expected_sha256=args.inputs_sha256)
+        if review_ledger._aware_epoch(confirmation["confirmed_at"]) > review_ledger._aware_epoch(review_ledger.utc_now()):
+            raise ValueError("确认时间晚于当前时间")
+        inputs = locked_inputs(args)
         scope = review_ledger.validate_scope(str(args.pack), inputs)
         home = args.ledger_dir
-        refresh = review_ledger.preflight(home, scope, args.review_id, args.point)
-        summary = refresh if confirmation.get("lock_entry_id") in {
-            row["entry_id"] for row in refresh["unknown_locks"]} or "lock_entry_id" not in confirmation else (
-                review_ledger.preflight(home, scope, args.review_id, args.point, read_only=True))
-        lock = confirmed_lock(summary, confirmation.get("lock_entry_id"))
+        lock = confirmed_lock(home, scope, confirmation)
         template_code, template = run_script(
             DISPATCH, ["--recovery-template", lock["entry_id"],
                        *(["--ledger-dir", str(home)] if home else [])], args.timeout)
@@ -497,6 +539,9 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
             raise ValueError(template.get("error", "无法生成恢复核查草稿"))
         assessment = template["template"]
         target = assessment["target"]
+        pack_bytes = args.pack.read_bytes()
+        if not same_path(str(args.pack), target["pack"]) or sha(pack_bytes) != target["pack_sha256"]:
+            raise ValueError("重发包与确认锁绑定的原请求不符")
         old = review_ledger._unknown_request(target, confirmed_resend=True)["binding"]
         old_approval = old.get("task_approval") or {}
         if old_approval.get("mode") == "authorized":
@@ -506,32 +551,31 @@ def resend_confirmed(args, result: dict) -> tuple[int, dict, dict] | int:
                                               target["intent_entry_id"], args.review_id, args.point)
         authority, identity = write_resend_authority(args.reviews_dir.resolve(), target,
                                                      confirmation["confirmed_at"])
-        reviewed_at = review_ledger.utc_now()
-        if review_ledger._aware_epoch(confirmation["confirmed_at"]) > review_ledger._aware_epoch(reviewed_at):
-            raise ValueError("确认时间晚于当前时间")
         assessment.update(decision="reserve_one_replacement", outcome="unknown", operator="review_point",
-                          reviewer="", reviewed_at=reviewed_at,
+                          reviewer="", reviewed_at=review_ledger.utc_now(),
                           basis="宿主确认故障解除后的一次补发；本地无已保存响应",
                           limitations="远端是否受理仍未知，补发可能重复送达并重复计费",
-                          review_record=review_ledger._bound_file(str(args.confirmation.resolve())),
+                          review_record=proof,
                           duplicate_risk_authority=review_ledger._bound_file(str(authority)),
                           authorization_excerpt=CONFIRMATION_GRANT,
                           duplicate_cost_and_delivery_covered=True,
                           supplemental_authorization=identity)
         evidence = args.reviews_dir.resolve() / (".resend-evidence-" + sha(
             json.dumps(identity, sort_keys=True).encode("utf-8"))[:16] + ".json")
-        if not evidence.exists():
-            evidence.write_text(json.dumps(assessment, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
-        digest = sha(evidence.read_bytes())
+        raw = publish_once(evidence, (json.dumps(assessment, ensure_ascii=True, indent=2) + "\n").encode("utf-8"))
+        saved = json.loads(raw)
+        if not isinstance(saved, dict) or saved != dict(assessment, reviewed_at=saved.get("reviewed_at")):
+            raise ValueError("已有补发证据与本次确认或请求不符")
+        digest = sha(raw)
+        replacement = args.reviews_dir.resolve() / (args.pack.stem + ".resend-" + digest[:12] + ".md")
+        if publish_once(replacement, pack_bytes) != pack_bytes:
+            raise ValueError("已有重发包与原请求不符")
         recover_code, recovered = run_script(DISPATCH, [
             "--recover-send-lock", lock["entry_id"], "--recovery-evidence", str(evidence),
             "--recovery-sha256", digest, "--confirm-recovery-review",
             *(["--ledger-dir", str(home)] if home else [])], args.timeout)
         if recover_code != 0 or not recovered.get("replacement_of"):
             raise ValueError(recovered.get("error", "发送锁恢复未形成补发名额"))
-        replacement = args.reviews_dir.resolve() / (args.pack.stem + ".resend-" + digest[:12] + ".md")
-        if not replacement.exists():
-            review_evidence.publish_pack(replacement, args.pack.read_bytes())
         resend_args = dispatch_args_for(args)
         resend_args[resend_args.index("--pack") + 1] = str(replacement)
         resend_args += ["--replace-unknown", recovered["replacement_of"]]
@@ -585,6 +629,8 @@ def correct_format(args, result: dict, payload: dict) -> int:
             command += ["--" + name.replace("_", "-"), str(value)]
     code, correction = run_script(FORMAT, command[1:], args.timeout + 120)
     result.update(stage="format_correction", format_result=correction, receipt=receipt_path)
+    if correction.get("stage") in {"script_timeout", "script"}:
+        result.update(local_only=False, delivery_unknown=True)
     if correction.get("request_started"):
         result.update(request_started=True, local_only=False)
     if code != 0:
@@ -624,13 +670,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="宿主已确认故障解除；仅此时才允许对技术性失败重发一次")
     parser.add_argument("--confirmation", type=Path,
                         help="故障解除确认记录；每次重发各一份，授权且仅授权这一次")
-    parser.add_argument("--prepare-only", action="store_true", help="只生成整改骨架与候选清单，不送审")
+    parser.add_argument("--prepare-only", action="store_true", help="只生成整改骨架，不送审")
     parser.add_argument("--write-tasks", type=Path, help="只从指定回执离线追加整改待办")
     parser.add_argument("--expected-receipt-sha256", help="--write-tasks 使用的回执 SHA-256")
     args = parser.parse_args(argv)
 
     result = base_result()
     result.update(point=args.point, review_id=args.review_id)
+
+    if args.dry_run and (args.write_tasks or args.prepare_only):
+        result.update(stage="args", error="--dry-run 不能与写入操作合用")
+        return emit(result, 2)
 
     if args.write_tasks:
         return _write_tasks(args, result, args.reviews_dir.resolve())
@@ -715,6 +765,10 @@ def main(argv: list[str] | None = None) -> int:
         result["requirements"]["authorization_state"] = preflight["authorization_state"]
     unknown_send = False
     if preflight.get("stage") != "dry_run" or code != 0:
+        if args.dry_run:
+            result.update(stage="preflight_failed", error=preflight.get("error"),
+                          send_state=preflight.get("send_state"), next_action="inspect_preflight")
+            return emit(result, 2)
         kind = classify_dispatch(code, preflight)
         state = preflight.get("send_state", {})
         # A dry run sees a leftover send as open ledger history, not as a held guard.
@@ -727,8 +781,7 @@ def main(argv: list[str] | None = None) -> int:
         if kind == "send_unknown" and not args.resend_confirmed:
             result["send_state"] = state
             return fault_stop(args, result,
-                              "上次发送状态未知，本地没有可收尾的响应；重发前须确认故障已解除",
-                              after_resend=False)
+                              "上次发送状态未知，本地没有可收尾的响应；重发前须确认故障已解除")
         if kind != "send_unknown":
             result.update(stage="preflight_failed", error=preflight.get("error"),
                           next_action="fix_inputs_then_rerun")
@@ -751,6 +804,10 @@ def main(argv: list[str] | None = None) -> int:
         code, payload, result = prepared
     else:
         code, payload = run_script(DISPATCH, dispatch_args, args.timeout + 120)
+    if payload.get("stage") in {"script_timeout", "script"}:
+        result.update(stage=payload["stage"], dispatch=payload, error=payload.get("error"),
+                      local_only=False, delivery_unknown=True, next_action="inspect_send_state_before_retry")
+        return emit(result, 2)
     request_started = payload.get("request_started", False)
     result.update(request_started=request_started, local_only=not request_started, dispatch=payload)
     if "authorization_state" in payload:
@@ -768,42 +825,15 @@ def main(argv: list[str] | None = None) -> int:
                       attempt_receipts=payload.get("attempt_receipts"))
         if args.resend_confirmed:
             return fault_stop(args, result,
-                              "确认故障解除后重发仍然失败（%s）；不自动再发" % kind, after_resend=True)
+                              "确认故障解除后重发仍然失败（%s）；不自动再发" % kind)
         return fault_stop(args, result,
-                          "技术性失败（%s），未形成裁决；重发前需确认故障已解除" % kind, after_resend=False)
+                          "技术性失败（%s），未形成裁决；重发前需确认故障已解除" % kind)
 
     if kind == "format_failure":
         return correct_format(args, result, payload)
 
-    if kind == "adverse":
-        receipt = receipt_for(payload, None)
-        report = (receipt or {}).get("report") or {}
-        order = work_order_from(report)
-        if "authorization_state" in result["requirements"]:
-            for row in order:
-                row["authorization_state"] = result["requirements"]["authorization_state"]
-        result.update(stage="needs_remediation", decision=payload.get("decision"),
-                      review_completed=True, receipt=payload.get("receipt"), work_order=order)
-        if receipt and receipt.get("binding"):
-            repeated = repeated_findings(receipt)
-            if repeated:
-                result["repeated_findings"] = repeated
-                return decision_stop(result, "repeated_failure",
-                                     "同一问题连续两次未过且无新证据：%s" % ", ".join(repeated),
-                                     "decide_repeated_failure", code=3)
-        stem = args.review_id + "-r" + str((receipt or {}).get("round", 0) + 1)
-        if receipt:
-            result.update(prepare_next_round(reviews, Path(payload["receipt"]), receipt, order, stem))
-        result.update(next_action="apply_work_order_then_rerun")
-        return emit(result, 3)
-
-    if kind == "incomplete":
-        result.update(stage="incomplete_review", decision=payload.get("decision"),
-                      review_completed=True, receipt=payload.get("receipt"),
-                      disposition=payload.get("disposition"),
-                      next_action=payload.get("next_action")
-                      or "diagnose_missing_evidence_or_contract_no_automatic_resubmit")
-        return emit(result, 2)
+    if kind in {"adverse", "incomplete"}:
+        return remediation_outcome(reviews, result, payload, incomplete=kind == "incomplete")
 
     result.update(stage="blocked", error=payload.get("error"), next_action="inspect_dispatch_error")
     return emit(result, code or 2)

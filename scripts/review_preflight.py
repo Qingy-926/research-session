@@ -1,4 +1,4 @@
-"""Read-only local review binding inspection; no provider, ledger or send path."""
+"""Local inspection without a provider or writes. Only recheck_progress reads ledger history."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_dispatch as dispatch
 from review_continuity import (
     compare_file_bindings, derive_next_action, inspect_authorization, inspect_consumer,
@@ -42,6 +43,71 @@ def runtime_context() -> dict:
             "dispatch_path": str(script), "dispatch_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
             "preflight_path": str(Path(__file__).resolve()),
             "preflight_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), **rules}
+
+
+def recheck_progress(project: Path, baseline: dict, receipt: dict, preview: dict) -> bool:
+    """Revalidate a saved remediation preview locally. Never dispatch or publish a prompt."""
+    ledger = dispatch.review_ledger
+    saved, paths, history = preview["binding"], preview["continuation_inputs"], preview["ledger"]
+    if (preview.get("dry_run") is not True or preview.get("stage") != "dry_run"
+            or preview.get("schema_validated") is not True or not saved.get("remediation_progress")
+            or not baseline.get("task_approval") or preview.get("authorization_state") != "active"
+            or history["coverage_complete"] is not True or history["coverage_review_complete"] is not True
+            or type(paths["timeout"]) is not int or paths["timeout"] <= 0):
+        return False
+    canonical = Path(ledger.canonical_reviews(str(project)))
+    pack, previous, inputs = (Path(paths[key]) for key in ("pack", "previous", "inputs"))
+    if (any(not p.is_absolute() or p.resolve(strict=True).parent != canonical or p.is_symlink()
+            for p in (pack, previous)) or not inputs.is_absolute() or not inputs.resolve(strict=True).is_relative_to(project)
+            or pack == previous or Path(str(pack) + ".review.json").exists()
+            or ledger.is_offline_fixture_path(str(pack))):
+        return False
+    raw = previous.read_bytes()
+    old = dispatch.inspect_receipt(str(previous), raw=raw)["receipt"]
+    if (not old.get("report") or old.get("review_counted") is not True or old.get("error")
+            or hashlib.sha256(raw).hexdigest() != receipt["sha256"]
+            or previous != Path(old["pack"]["path"] + ".review.json")
+            or not dispatch.same_review_binding(baseline, old["binding"], action="local_preflight")
+            or receipt.get("review_policy") != dispatch.receipt_context(old).get("review_policy")
+            or receipt["decision"] != old["report"]["decision"] or "unattended" in old):
+        return False
+    action = dispatch.review_continuity.receipt_action(old)["disposition"]
+    if (action != receipt["continuation"]["disposition"] or action not in {"task_revise", "incomplete_stop"}
+            or action == "incomplete_stop" and receipt.get("review_policy") != "unified"):
+        return False
+    args = argparse.Namespace(
+        pack=str(pack), previous=str(previous), inputs=str(inputs), expected_inputs_sha256=paths["inputs_sha256"],
+        point=baseline["point"], review_id=baseline["review_id"], task_approval=saved["task_approval"]["path"],
+        consumer_check=saved.get("consumer_check", {}).get("path"), timeout=paths["timeout"],
+        reference=dispatch.REFERENCE_MD, local_only=True, dry_run=True, version_review=False,
+        corrected_previous=None, recover_previous_format=False, replace_unknown=None, ledger_dir=None)
+    if not args.expected_inputs_sha256 or inspect_send_state(args.pack, args.review_id, args.point)["state"] != "not_observed":
+        return False
+    original = pack.read_bytes()
+    title, items = dispatch.load_checklist(args.point, args.reference)
+    material = dispatch._ReviewPack(original, original.decode("utf-8"), dispatch.sha256_hex(original), title, items)
+    current = dispatch.make_binding(args, baseline["model"], material.digest)
+    # Offline inspection can retain a previously established recipient, never select a new route.
+    if "route" in old["binding"]:
+        current["route"] = old["binding"]["route"]
+    pin = {"path": args.previous, "sha256": receipt["sha256"]}
+    if current != saved or not any(dispatch.review_evidence.same_file_proof(pin, row) for row in current["files"]):
+        return False
+    scope = ledger.validate_scope(args.pack, current)
+    if (Path(scope["project_root"]) != project or history["project_id"] != scope["project_id"]
+            or Path(history["project_root"]) != project or Path(history["path"]) != Path(ledger.ledger_path())):
+        return False
+    entries = ledger.preview_history(None, scope)
+    summary = ledger.summarize(entries, scope["project_id"], args.review_id, args.point, scope["canonical"])
+    if not summary["coverage_complete"] or ledger.pack_reserved(entries, args.pack):
+        return False
+    dispatch.review_evidence_context.validate_latest_predecessor(summary, args.review_id, pin, old)
+    prior = dispatch._select_predecessor(args, scope, current, material)
+    if prior.baseline != old:
+        return False
+    dispatch._validate_before_prompt(args, scope, current, prior, entries, summary)
+    dispatch._validate_material(args, scope, current, material, old, entries)
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -791,6 +791,37 @@ def progress_history(summary, cycle, revision):
     return history
 
 
+def _progress_verifications(binding, files):
+    """Index all declared runs first: no later output may masquerade as an earlier source."""
+    records = {}
+    outputs = {identity(path) for path in binding.get("verifications", [])}
+    for path in sorted(outputs):
+        record, log = review_evidence.verification_record(path, files)
+        outputs.update(identity(row["path"]) for row in record["artifacts"])
+        records[path] = (record, {identity(row["path"]) for row in record["inputs"]},
+                         {line.strip() for line in log.splitlines()})
+    return records, outputs
+
+
+def _check_progress_log(row, log_id, lines, owners, *, require_quote):
+    # A legacy row without a quote claims the whole log, not one particular line.
+    claims = owners.setdefault(log_id, {})
+    finding = row["finding_id"]
+    result = None
+    if require_quote or "assertion" in row or "result" in row:
+        assertion, result = row.get("assertion"), row.get("result")
+        if not all(isinstance(value, str) and value.strip() for value in (assertion, result)):
+            raise ValueError("task progress requires both assertion and result")
+        result = result.strip()
+        if result not in lines:
+            raise ValueError("task progress result must quote an actual verification log line")
+    if ((result is None and any(owner != finding for owner in claims.values()))
+            or claims.get(None, finding) != finding):
+        raise ValueError("verification shared by findings needs distinct assertion and log results for each")
+    if claims.setdefault(result, finding) != finding:
+        raise ValueError("one verification log line cannot be used as progress for different findings")
+
+
 def validate_progress(binding, previous, history=()):
     report = previous.get("report")
     if not isinstance(report, dict) or report.get("decision") == "通过":
@@ -832,41 +863,23 @@ def validate_progress(binding, previous, history=()):
         if "resumption" in task:
             excluded.update(identity(task["resumption"][key]["path"]) for key in ("receipt", "terminal"))
     findings = set()
-    declared_verifications = {identity(p) for p in binding.get("verifications", [])}
-    verification_records = {}
+    verification_records, outputs = _progress_verifications(binding, files)
+    excluded.update(outputs)
+    if "review_evidence_context" in binding:
+        excluded.add(identity(binding["review_evidence_context"]["path"]))
     evidence_owners = {}
-    legacy_verifications = set()
-    verification_findings = {}
     for row in progress:
         if not isinstance(row, dict) or row.get("finding_id") not in active:
             raise ValueError("task progress must address an active blocking ID")
         findings.add(row["finding_id"])
         path, verification = identity(row["path"]), identity(row["verification"])
-        if verification not in declared_verifications:
-            raise ValueError("task progress verification must be declared in verifications")
         if verification not in verification_records:
-            record, log = review_evidence.verification_record(verification, files)
-            verification_records[verification] = record, log
-        record, log = verification_records[verification]
-        excluded.update([verification, *[identity(r["path"]) for r in record["artifacts"]]])
-        owners = verification_findings.setdefault(verification, set())
-        owners.add(row["finding_id"])
-        if "review_evidence_context" in binding or "assertion" in row or "result" in row:
-            assertion, result = (row.get(key) for key in ("assertion", "result"))
-            if not all(isinstance(value, str) and value.strip() for value in (assertion, result)):
-                raise ValueError("task progress requires both assertion and result")
-            if result.strip() not in {line.strip() for line in log.splitlines()}:
-                raise ValueError("task progress result must quote an actual verification log line")
-            output = (verification, result.strip())
-            owner = evidence_owners.setdefault(output, row["finding_id"])
-            if owner != row["finding_id"]:
-                raise ValueError("one verification log line cannot be used as progress for different findings")
-        else:
-            legacy_verifications.add(verification)
-        if len(owners) > 1 and verification in legacy_verifications:
-            raise ValueError("verification shared by findings needs distinct assertion and log results for each")
-        if (path in excluded or path.endswith(".review.json") or path not in files
-                or path not in {identity(r["path"]) for r in record["inputs"]}
+            raise ValueError("task progress verification must be declared in verifications")
+        record, sources, lines = verification_records[verification]
+        _check_progress_log(row, identity(record["log"]), lines, evidence_owners,
+                            require_quote="review_evidence_context" in binding)
+        if (path in excluded or path.lower().endswith(".review.json") or path not in files
+                or path not in sources
                 or record["exit_code"] != 0
                 or timestamp(record["started_at"]) < timestamp(previous["created_at"])):
             raise ValueError("task progress needs a changed controlled source and fresh successful verification")

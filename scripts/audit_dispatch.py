@@ -25,7 +25,6 @@ stdout 只输出一行 ASCII 转义 JSON；过程信息走 stderr。
 
 import argparse
 import datetime
-import hashlib
 import importlib
 import json
 import os
@@ -34,7 +33,7 @@ import sys
 import socket
 import tempfile
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, NamedTuple, NoReturn, cast
 import urllib.request
 import uuid
 
@@ -86,11 +85,8 @@ validate_first_review = review_receipt.validate_first_review
 validate_first_review_scope = review_receipt.validate_first_review_scope
 load_receipt = review_receipt.load_receipt
 inspect_receipt = review_receipt.inspect_receipt
-
-
-def sha256_hex(data):
-    return hashlib.sha256(data).hexdigest()
-
+sha256_hex = review_receipt.sha256_hex
+open_bytes = review_receipt.open_bytes
 
 LAST_EMITTED: dict[str, Any] = {}
 
@@ -305,8 +301,11 @@ def parse_verdict(text):
 def load_inputs(path, *, review_id=None, expected_sha256=None):
     if not path:
         raise ValueError("实际送审须 --inputs <含 review_id 和 files 的 JSON 清单>")
-    raw = open_bytes(path)
-    if expected_sha256 is not None and sha256_hex(raw) != expected_sha256:
+    return _parse_inputs(path, open_bytes(path), review_id, expected_sha256)
+
+
+def _parse_inputs(path, raw, review_id, expected_sha256):
+    if expected_sha256 is not None and sha256_hex(raw) != expected_sha256.lower():
         raise ValueError("输入清单已变化，请重新预检")
     data = json.loads(raw.decode("utf-8"))
     if review_id is not None and (not isinstance(data, dict) or data.get("review_id") != review_id):
@@ -315,8 +314,13 @@ def load_inputs(path, *, review_id=None, expected_sha256=None):
 
 
 def dispatch_inputs(args):
-    return load_inputs(args.inputs, review_id=getattr(args, "review_id", None),
-                       expected_sha256=getattr(args, "expected_inputs_sha256", None))
+    # Direct CLI callers may not have a wrapper pin. Keep their first read stable too.
+    if not args.inputs:
+        raise ValueError("实际送审须 --inputs <含 review_id 和 files 的 JSON 清单>")
+    raw = open_bytes(args.inputs)
+    if getattr(args, "expected_inputs_sha256", None) is None:
+        args.expected_inputs_sha256 = sha256_hex(raw)
+    return _parse_inputs(args.inputs, raw, getattr(args, "review_id", None), args.expected_inputs_sha256)
 
 
 def _verify_inputs(path, data):
@@ -324,13 +328,18 @@ def _verify_inputs(path, data):
         raise ValueError("输入清单缺少稳定 review_id")
     if not isinstance(data.get("files"), list) or not data["files"]:
         raise ValueError("输入清单 files 不能为空")
-    context = (review_evidence_context.file_ref(data["review_evidence_context"], Path(path).absolute().parent)
+    base = os.path.dirname(os.path.abspath(path))
+
+    def resolve(value):
+        return os.path.realpath(os.path.join(base, value))
+
+    context = (review_evidence_context.file_ref(data["review_evidence_context"], base)
                if "review_evidence_context" in data else None)
     files, seen = [], set()
     for row in data["files"]:
         if not isinstance(row, dict) or not isinstance(row.get("path"), str) or not row["path"].strip():
             raise ValueError("输入路径无效")
-        target = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(path)), row["path"]))
+        target = resolve(row["path"])
         identity = os.path.normcase(target)
         if identity in seen:
             raise ValueError("输入清单含重复路径")
@@ -342,14 +351,14 @@ def _verify_inputs(path, data):
         actual = sha256_hex(raw)
         if actual != expected.lower():
             raise ValueError("输入 SHA256 漂移: %s" % target)
-        review_evidence_context.check_declaration(target, raw, context)
+        review_evidence_context.check_declaration(target, raw, context, supplied=row["path"])
         files.append({"path": target, "sha256": actual})
     result = {"review_id": data["review_id"], "files": sorted(files, key=lambda row: row["path"])}
     if "review_subject" in data:
         subject = data["review_subject"]
         if not isinstance(subject, str) or not subject.strip():
             raise ValueError("review_subject requires a primary input path")
-        subject = os.path.normcase(os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(path)), subject)))
+        subject = os.path.normcase(resolve(subject))
         if subject not in seen:
             raise ValueError("review_subject must be a bound input")
         result["review_subject"] = subject
@@ -367,7 +376,18 @@ def _verify_inputs(path, data):
     if "verifications" in result:
         if not isinstance(result["verifications"], list) or not all(isinstance(p, str) and p for p in result["verifications"]):
             raise ValueError("verifications必须是路径数组")
-        result["verifications"] = [os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(path)), p)) for p in result["verifications"]]
+        result["verifications"] = [resolve(p) for p in result["verifications"]]
+    if "remediation_progress" in result:
+        rows = result["remediation_progress"]
+        if not isinstance(rows, list):
+            raise ValueError("remediation_progress must be an array")
+        for row in rows:
+            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                    for k in ("path", "verification", "finding_id")):
+                raise ValueError("remediation progress requires finding_id, path and verification")
+            for key in ("path", "verification"):
+                if not os.path.isabs(row[key]):
+                    row[key] = resolve(row[key])
     review_evidence.validate_metadata(result, files)
     return result
 
@@ -632,11 +652,6 @@ def recover_format_baseline(path: str, receipt: dict[str, Any], checklist_count:
     return recovered, info
 
 
-def open_bytes(path):
-    with open(path, "rb") as fh:
-        return fh.read()
-
-
 def related_receipts(pack_path, binding, checklist_count):
     """同目录同对象的证据链；改包名不能重置主审次数。"""
     found = []
@@ -735,14 +750,18 @@ def review_result(receipt, path, reused=False):
             "error": receipt.get("error")}, (0 if passed else 2 if decision == "未完成" else 3)
 
 
+def _guard_path(directory, review_id, point):
+    key = sha256_hex(json.dumps([review_id, point], ensure_ascii=False).encode())
+    return os.path.join(directory, ".review-send-" + key + ".lock")
+
+
 def save_terminal_response(pack, binding, raw, saved, receipt):
     """Persist receipt of a full response before checking mutable current inputs."""
     intent_id, guard_id = receipt["intent_id"], receipt["guard_id"]
     if not isinstance(intent_id, str) or not intent_id:
         raise ValueError("terminal response requires the original send intent")
     path = review_continuity.response_record_path(pack, guard_id)
-    key = sha256_hex(json.dumps([binding["review_id"], binding["point"]], ensure_ascii=False).encode())
-    lock = os.path.join(os.path.dirname(os.path.abspath(pack)), ".review-send-" + key + ".lock")
+    lock = _guard_path(os.path.dirname(os.path.abspath(pack)), binding["review_id"], binding["point"])
     guard = review_ledger._read_json(lock)
     if (guard.get("guard_id") != guard_id or guard.get("pack_sha256") != binding["pack_sha256"]
             or guard.get("review_id") != binding["review_id"] or guard.get("point") != binding["point"]
@@ -763,19 +782,7 @@ def save_terminal_response(pack, binding, raw, saved, receipt):
                  receipt_draft=receipt,
                  gate_passed=False, review_completed=False, review_counted=False,
                  created_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
-    pending = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".review-response-",
-                                         suffix=".pending", dir=os.path.dirname(path), delete=False) as stream:
-            pending = stream.name
-            json.dump(value, stream, ensure_ascii=True, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(review_ledger._long_path(pending), review_ledger._long_path(path))
-    finally:
-        if pending is not None:
-            os.unlink(pending)
+    _publish_evidence(path, value, ".review-response-")
     return review_ledger._bound_file(path)
 
 
@@ -784,9 +791,13 @@ def save_failed_attempt(pack, binding, details, cap):
     value = dict(details, schema="research-session/review-attempt/v1", binding=binding,
                  max_output_tokens=cap, review_counted=False, review_completed=False, gate_passed=False,
                  created_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
-    fd, pending = tempfile.mkstemp(prefix=".review-attempt-", suffix=".pending",
-                                   dir=os.path.dirname(os.path.abspath(pack)))
     path = os.path.abspath(pack) + ".attempt-" + uuid.uuid4().hex + ".json"
+    _publish_evidence(path, value, ".review-attempt-")
+    return path
+
+
+def _publish_evidence(path, value, prefix):
+    fd, pending = tempfile.mkstemp(prefix=prefix, suffix=".pending", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(value, fh, ensure_ascii=True, indent=2)
@@ -796,7 +807,17 @@ def save_failed_attempt(pack, binding, details, cap):
         os.link(review_ledger._long_path(pending), review_ledger._long_path(path))
     finally:
         os.unlink(pending)
-    return path
+
+
+def _append_verified(pack, before, suffix, error):
+    with open(pack, "r+b") as stream:
+        info = os.fstat(stream.fileno())
+        if (not review_ledger._ordinary_unlinked_file(pack) or info.st_nlink != 1
+                or not os.path.samestat(info, os.stat(pack)) or stream.read() != before):
+            raise ValueError(error)
+        stream.write(suffix)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def finish_review(args, scope, binding, pack_bytes, checklist_count):
@@ -804,8 +825,7 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count):
     ledger = review_ledger
     pack = os.path.abspath(args.pack)
     receipt_path = pack + ".review.json"
-    key = sha256_hex(json.dumps([binding["review_id"], binding["point"]], ensure_ascii=False).encode())
-    guard_path = os.path.join(scope["canonical"], ".review-send-" + key + ".lock")
+    guard_path = _guard_path(scope["canonical"], binding["review_id"], binding["point"])
     with ledger.refreshed_history(args.ledger_dir, scope) as entries:
         if not os.path.isfile(guard_path):
             receipt = load_receipt(receipt_path, checklist_count)
@@ -883,12 +903,7 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count):
             if receipt["report"] is not None:
                 baseline = None
                 if args.previous and not args.version_review:
-                    baseline = load_receipt(args.previous, checklist_count)
-                    if args.corrected_previous:
-                        baseline, _ = recover_corrected_baseline(
-                            args.previous, baseline, checklist_count, args.corrected_previous, args.ledger_dir)
-                    elif args.recover_previous_format:
-                        baseline, _ = recover_format_baseline(args.previous, baseline, checklist_count)
+                    baseline, _ = _read_predecessor(args, binding, checklist_count)
                 report = parse_review(receipt["raw_report"], checklist_count, baseline, binding.get("disputes"),
                                       first_review=binding.get("first_review") if baseline is None else None)
                 if (report != receipt["report"] or receipt["review_counted"] is not True
@@ -904,13 +919,8 @@ def finish_review(args, scope, binding, pack_bytes, checklist_count):
                     or receipt["raw_report"].rstrip() not in appendix):
                 raise ValueError("saved package appendix is not an exact continuation of the current bytes")
             if expected != pack_bytes:
-                with open(ledger._long_path(pack), "r+b") as stream:
-                    if (not ledger._ordinary_unlinked_file(pack) or os.fstat(stream.fileno()).st_nlink != 1
-                            or not os.path.samestat(os.fstat(stream.fileno()), os.stat(pack)) or stream.read() != pack_bytes):
-                        raise ValueError("package changed during closeout")
-                    stream.write(expected[len(pack_bytes):])
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                _append_verified(ledger._long_path(pack), pack_bytes, expected[len(pack_bytes):],
+                                 "package changed during closeout")
         receipt = load_receipt(source, checklist_count, raw=raw)
         if not published:
             os.link(ledger._long_path(pending), ledger._long_path(receipt_path))
@@ -957,8 +967,7 @@ def parse_command():
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="显式本地测试端口；无默认")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="单次发送的整体截止时间（秒，默认1200）；超时不自动重发")
     ap.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
-    ap.add_argument("--retry-truncated-tokens", type=int,
-                    help="显式授权max_output_tokens截断后仅重试一次的更高cap；缺省不重试、不增预算")
+    ap.add_argument("--retry-truncated-tokens", type=int, help=argparse.SUPPRESS)
     for retired in ("--unattended-state", "--unattended-action"):
         ap.add_argument(retired, help=argparse.SUPPRESS)
     ap.add_argument("--reference", default=REFERENCE_MD, help="必查项真源 md")
@@ -1019,6 +1028,9 @@ def _dispatch_main():
     REQUEST_STARTED = RECEIPT_PUBLISHED = False
     GUARD_INSTANCE = None
     args = parse_command()
+    if args.retry_truncated_tokens is not None:
+        emit({"ok": False, "stage": "args", "local_only": True,
+              "error": "--retry-truncated-tokens 已停用；首发用 --max-output-tokens。截断后先核查原请求，确认故障解除并核验补发授权。"}, 2)
     if args.unattended_state is not None or args.unattended_action is not None:
         emit({"ok": False, "stage": "unattended", "error": "offline controller retired", "request_started": False}, 2)
     if args.new_cycle is not None:
@@ -1045,13 +1057,11 @@ def _dispatch_main():
             or args.validate_report or args.show_contract
             or args.verify_local_edits or args.expected_receipt_sha256):
         emit({"ok": False, "stage": "args", "error": "--finish-review requires original send arguments"}, 2)
-    if args.version_review and (not args.previous
-            or args.recover_previous_format or args.corrected_previous
-            or args.retry_truncated_tokens is not None):
+    if args.version_review and (not args.previous or args.recover_previous_format or args.corrected_previous):
         emit({"ok": False, "stage": "args", "error": "version review needs --previous and cannot mix recovery or retry"}, 2)
     if args.version_approval and not args.version_review:
         emit({"ok": False, "stage": "args", "error": "--version-approval is only for --version-review"}, 2)
-    if args.task_approval and (args.retry_truncated_tokens is not None or args.ledger_backfill):
+    if args.task_approval and args.ledger_backfill:
         emit({"ok": False, "stage": "args", "error": "task continuation cannot mix maintenance or retry operations"}, 2)
     if args.verify_local_edits is not None or args.expected_receipt_sha256 is not None:
         try:
@@ -1088,9 +1098,8 @@ def _dispatch_main():
         emit({"ok": False, "stage": "args", "error": "格式恢复仅用于带--previous的增量包/预检"}, 2)
     if args.timeout <= 0:
         emit({"ok": False, "stage": "args", "error": "timeout须为正"}, 2)
-    if args.max_output_tokens <= 0 or (args.retry_truncated_tokens is not None
-                                      and args.retry_truncated_tokens <= args.max_output_tokens):
-        emit({"ok": False, "stage": "args", "error": "输出cap须为正，截断重试cap须大于首次cap"}, 2)
+    if args.max_output_tokens <= 0:
+        emit({"ok": False, "stage": "args", "error": "输出cap须为正"}, 2)
 
     review_maintenance.dispatch_backfill(args, emit)
 
@@ -1178,7 +1187,7 @@ def _dispatch_main():
         emit({"ok": status == 200, "stage": "probe", "status": status, "models": ids},
              0 if status == 200 else 2)
 
-    if args.replace_unknown and (not args.task_approval or args.retry_truncated_tokens):
+    if args.replace_unknown and not args.task_approval:
         emit({"ok": False, "stage": "args", "error": "replacement needs the original task and permits one request"}, 2)
     if not args.pack or not args.point:
         emit({"ok": False, "stage": "args", "error": "--pack 与 --point 均为必填"}, 2)
@@ -1190,244 +1199,295 @@ def _dispatch_main():
     return _guarded_send(args)
 
 
-def _run_review(args):
-    import review_task
+class _ReviewPack(NamedTuple):
+    original: bytes
+    text: str
+    digest: str
+    title: str
+    items: list
 
-    global REQUEST_STARTED, RECEIPT_PUBLISHED
-    if args.dry_run:
-        try:
-            route = optional_responses_route(args, args.model)
-        except Exception as exc:
-            emit({"ok": False, "stage": "provider", "error": str(exc), "request_started": False}, 2)
-        model = route["wire_model"] if route else (
-            args.model or os.environ.get("RESEARCH_SESSION_MODEL") or POINT_MODEL[args.point])
-    else:
-        try:
-            route = _configured_route(args, args.model) if args.finish_review else responses_route(args, args.model)
-        except ProviderNotConfigured:
-            emit({"ok": False, "stage": "provider", "error": "provider_not_configured",
-                  "request_started": False}, 2)
-        model = route["wire_model"]
 
-    # ---- 1. 读包 + 正文 sha256 ----
+class _Predecessor(NamedTuple):
+    previous: dict | None = None
+    baseline: dict | None = None
+    recovery: dict | None = None
+    transition: dict | None = None
+
+
+def _review_model(args):
     try:
-        with open(args.pack, "rb") as fh:
-            original = fh.read()
+        if args.dry_run:
+            route = optional_responses_route(args, args.model)
+            return route["wire_model"] if route else (
+                args.model or os.environ.get("RESEARCH_SESSION_MODEL") or POINT_MODEL[args.point])
+        resolve = _configured_route if args.finish_review else responses_route
+        return resolve(args, args.model)["wire_model"]
+    except Exception as exc:
+        if not args.dry_run and not isinstance(exc, ProviderNotConfigured):
+            raise
+        emit({"ok": False, "stage": "provider", "request_started": False,
+              "error": str(exc) if args.dry_run else "provider_not_configured"}, 2)
+
+
+def _read_review_pack(args):
+    try:
+        original = open_bytes(args.pack)
         pack_text = original.decode("utf-8")
     except Exception as exc:
         emit({"ok": False, "stage": "read_pack", "error": "%s: %s" % (type(exc).__name__, exc)}, 2)
-    body_sha = sha256_hex(original)
-
-    # ---- 2. 必查项（单一真源）----
     try:
         title, items = load_checklist(args.point, args.reference)
     except Exception as exc:
         emit({"ok": False, "stage": "checklist", "error": str(exc)}, 2)
 
-    receipt_path = os.path.abspath(args.pack) + ".review.json"
-    previous = None
-    baseline = None
-    recovered_previous = None
+    return _ReviewPack(original, pack_text, sha256_hex(original), title, items)
 
-    def can_reuse(receipt):
-        try:
-            return same_review_binding(binding, receipt["binding"], action="reuse_receipt")
-        except ValueError:
-            return False
 
-    def reuse_receipt(receipt, path):
-        if args.replace_unknown:
-            if binding.get("task_approval", {}).get("mode") == "authorized":
-                emit({"ok": False, "stage": "replacement",
-                      "error": "replacement needs a new authorization event for an unresolved request"}, 2)
-            emit({"ok": False, "stage": "replacement", "error": "a review receipt already exists; use the receipt directly"}, 2)
-        if args.dry_run:
-            emit({"ok": False, "dry_run": True, "stage": "dry_run",
-                  "receipt": os.path.abspath(path), "reused": False}, 0)
-        summary = review_ledger.preflight(args.ledger_dir, scope, binding["review_id"], binding["point"])
-        blocked = review_ledger.blocking_reason(summary)
-        if blocked is not None:
-            stage, message, details = blocked
-            emit({"ok": False, "stage": stage, "error": message, **details}, 2)
-        receipt_raw = open_bytes(path)
-        if json.loads(receipt_raw) != receipt:
-            raise ValueError("review receipt changed before reuse")
-        digest = sha256_hex(receipt_raw)
-        if not any(row.get("receipt_sha256") == digest for row in summary["canonical_receipts"]):
-            raise ValueError("review receipt is not registered as canonical")
-        load_receipt(path, len(items), raw=receipt_raw)
-        current = make_binding(args, model, binding["pack_sha256"], for_send=False,
-                               sent_at=review_evidence.receipt_send_time(receipt))
-        if (not same_review_binding(current, receipt["binding"], action="reuse_receipt")
-                or review_ledger.validate_scope(args.pack, binding) != scope):
-            raise ValueError("current review binding changed during receipt reuse")
-        result, code = review_result(receipt, path, reused=True)
-        emit(result, code)
-
-    rules_transition = None
-    scope = None
-    ledger_summary = None
+def _review_scope(args, *, bind_inputs=None):
+    if not args.inputs:
+        return None
     try:
-        if args.inputs:
-            scope = review_ledger.validate_scope(args.pack, dispatch_inputs(args))
-            if review_ledger.is_offline_fixture_path(args.pack):
-                raise ValueError("v4 合成项目不得使用普通预检或发送入口")
-            review_ledger.verify_ledger_scope(args.ledger_dir, scope["project_root"])
+        scope = review_ledger.validate_scope(args.pack, bind_inputs if bind_inputs is not None else dispatch_inputs(args))
+        if review_ledger.is_offline_fixture_path(args.pack):
+            raise ValueError("v4 合成项目不得使用正式发送入口" if bind_inputs is not None else "v4 合成项目不得使用普通预检或发送入口")
+        review_ledger.verify_ledger_scope(args.ledger_dir, scope["project_root"])
+        if bind_inputs is not None:
+            review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
+        return scope
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "review_scope", "error": str(exc)}, 2)
+
+
+def _finish_saved(args, scope, model, pack, receipt_path) -> NoReturn:
+    inputs = dispatch_inputs(args)
+    guard_path = _guard_path(scope["canonical"], inputs["review_id"], args.point)
+    if os.path.isfile(guard_path):
+        guard = review_ledger._read_json(guard_path)
+        response_path = review_continuity.response_record_path(args.pack, guard["guard_id"])
+        binding = review_ledger._read_json(response_path)["binding"]
+        if guard["pack_sha256"] != binding["pack_sha256"]:
+            raise ValueError("saved response does not match the original object, point, model or package")
+    else:
+        binding = review_ledger._read_json(receipt_path)["binding"]
+    if (model, inputs["review_id"], args.point) != (binding["model"], binding["review_id"], binding["point"]):
+        raise ValueError("saved response does not match the original object, point, model or package")
+    review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
+    path = finish_review(args, scope, binding, pack.original, len(pack.items))
+    emit({"ok": False, "stage": "review_closeout", "local_only": True,
+          "receipt": path, "closeout_complete": True}, 0)
+
+
+def _reuse_receipt(args, scope, binding, pack, receipt, path, *, same_pack=False):
     try:
-        if not original.strip():
+        matches = same_review_binding(binding, receipt["binding"], action="reuse_receipt")
+    except ValueError:
+        if same_pack:
+            raise
+        return
+    if not matches:
+        if same_pack:
+            raise ValueError("审查对象/依赖/规则已变化；须出增量包，不得复用旧裁决")
+        return
+    body = pack.original[:receipt["pack"]["before_bytes"]] if same_pack else pack.original
+    review_evidence.lint_pack(body, binding, pack_path=args.pack)
+    if args.replace_unknown:
+        if binding.get("task_approval", {}).get("mode") == "authorized":
+            emit({"ok": False, "stage": "replacement",
+                  "error": "replacement needs a new authorization event for an unresolved request"}, 2)
+        emit({"ok": False, "stage": "replacement", "error": "a review receipt already exists; use the receipt directly"}, 2)
+    if args.dry_run:
+        emit({"ok": False, "dry_run": True, "stage": "dry_run",
+              "receipt": os.path.abspath(path), "reused": False}, 0)
+    summary = review_ledger.preflight(args.ledger_dir, scope, binding["review_id"], binding["point"])
+    _stop_if_blocked(review_ledger.blocking_reason(summary))
+    receipt_raw = open_bytes(path)
+    if json.loads(receipt_raw) != receipt:
+        raise ValueError("review receipt changed before reuse")
+    digest = sha256_hex(receipt_raw)
+    if not any(row.get("receipt_sha256") == digest for row in summary["canonical_receipts"]):
+        raise ValueError("review receipt is not registered as canonical")
+    load_receipt(path, len(pack.items), raw=receipt_raw)
+    current = make_binding(args, binding["model"], binding["pack_sha256"], for_send=False,
+                           sent_at=review_evidence.receipt_send_time(receipt))
+    if (not same_review_binding(current, receipt["binding"], action="reuse_receipt")
+            or review_ledger.validate_scope(args.pack, binding) != scope):
+        raise ValueError("current review binding changed during receipt reuse")
+    emit(*review_result(receipt, path, reused=True))
+
+
+def _stop_if_blocked(reason):
+    if reason is not None:
+        stage, message, details = reason
+        emit({"ok": False, "stage": stage, "error": message, **details}, 2)
+
+
+def _preview_history(args, scope, binding):
+    try:
+        entries = review_ledger.preview_history(args.ledger_dir, scope)
+        summary = review_ledger.summarize(
+            entries, scope["project_id"], binding["review_id"], binding["point"], scope["canonical"])
+    except review_ledger.HistoryReconciliationError as exc:
+        emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
+    if args.replace_unknown:
+        review_ledger.check_replacement(summary, args.replace_unknown, binding, args.pack,
+                                        args.task_approval, args.max_output_tokens)
+    _stop_if_blocked(review_ledger.blocking_reason(summary, replaces_unknown=args.replace_unknown))
+    return entries, summary
+
+
+def _run_review(args):
+    import review_task
+
+    model = _review_model(args)
+    pack = _read_review_pack(args)
+    scope = _review_scope(args)
+    receipt_path = os.path.abspath(args.pack) + ".review.json"
+    count = len(pack.items)
+    task_history = ledger_summary = None
+    try:
+        if not pack.original.strip():
             raise ValueError("复核包为空")
         if args.finish_review:
-            inputs = dispatch_inputs(args)
-            key = sha256_hex(json.dumps([inputs["review_id"], args.point], ensure_ascii=False).encode())
-            guard_path = os.path.join(scope["canonical"], ".review-send-" + key + ".lock")
-            source = guard_path if os.path.isfile(guard_path) else receipt_path
-            proof = review_ledger._read_json(source)
-            bound_pack_sha256 = (proof["pack_sha256"] if source == guard_path else proof["binding"]["pack_sha256"])
-            if source == guard_path:
-                response_path = review_continuity.response_record_path(args.pack, proof["guard_id"])
-                response = review_ledger._read_json(response_path)
-                binding = response["binding"]
-            else:
-                binding = proof["binding"]
-            if (model != binding["model"] or bound_pack_sha256 != binding["pack_sha256"]
-                    or (inputs["review_id"], args.point) != (binding["review_id"], binding["point"])):
-                raise ValueError("saved response does not match the original object, point, model or package")
-            review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
-            path = finish_review(args, scope, binding, original, len(items))
-            emit({"ok": False, "stage": "review_closeout", "local_only": True,
-                  "receipt": path, "closeout_complete": True}, 0)
+            return _finish_saved(args, scope, model, pack, receipt_path)
         if os.path.exists(receipt_path):
-            cached = load_receipt(receipt_path, len(items))
+            cached = load_receipt(receipt_path, count)
             if cached.get("unattended"):
                 raise ValueError("离线夹具回执不复用为普通或本轮复核结果")
             current = make_binding(args, model, cached["binding"]["pack_sha256"], for_send=False,
                                    sent_at=review_evidence.receipt_send_time(cached))
-            if not same_review_binding(current, cached["binding"], action="reuse_receipt"):
-                raise ValueError("审查对象/依赖/规则已变化；须出增量包，不得复用旧裁决")
-            review_evidence.lint_pack(original[:cached["pack"]["before_bytes"]], current, pack_path=args.pack)
-            binding = current
-            reuse_receipt(cached, receipt_path)
-        binding = make_binding(args, model, body_sha)
+            return _reuse_receipt(args, scope, current, pack, cached, receipt_path, same_pack=True)
+        binding = make_binding(args, model, pack.digest)
         if scope is None:
             raise ValueError("实际送审须 --inputs")
         # A dry run has no later claim. A send refreshes history at its atomic claim.
         if args.dry_run:
-            try:
-                task_history = review_ledger.preview_history(args.ledger_dir, scope)
-                ledger_summary = review_ledger.summarize(
-                    task_history, scope["project_id"], binding["review_id"], binding["point"], scope["canonical"])
-            except review_ledger.HistoryReconciliationError as exc:
-                emit({"ok": False, "stage": "review_history", "error": str(exc)}, 2)
-            if args.replace_unknown:
-                review_ledger.check_replacement(ledger_summary, args.replace_unknown, binding, args.pack,
-                                                args.task_approval, args.max_output_tokens)
-            blocked = review_ledger.blocking_reason(ledger_summary, replaces_unknown=args.replace_unknown)
-            if blocked is not None:
-                emit({"ok": False, "stage": blocked[0], "error": blocked[1], **blocked[2]}, 2)
-        related = related_receipts(args.pack, binding, len(items))
-        if not args.previous and re.search(
-                r"(?m)^## 5\. 复核结论（[^\r\n]*自动填写）", pack_text):
-            raise ValueError("已有审查意见但缺少有效回执；不得把旧包全文重新送审")
-        if args.previous:
-            if os.path.normcase(os.path.realpath(os.path.dirname(args.pack))) != os.path.normcase(
-                    os.path.realpath(os.path.dirname(args.previous))):
-                raise ValueError("复核包与上一轮回执须在同一目录")
-            previous = load_receipt(args.previous, len(items))
-            if args.corrected_previous:
-                corrected_path = os.path.abspath(args.corrected_previous)
-                bound_paths = {os.path.normcase(f["path"]) for f in binding["files"]}
-                if not {os.path.normcase(os.path.realpath(p)) for p in
-                        (args.previous, corrected_path)}.issubset(bound_paths):
-                    raise ValueError("原回执和格式纠正侧件必须列入本轮绑定")
-                previous, recovered_previous = recover_corrected_baseline(
-                    args.previous, previous, len(items), corrected_path, args.ledger_dir)
-                if not {os.path.normcase(os.path.realpath(row["path"])) for row in
-                        recovered_previous["artifact_files"]}.issubset(bound_paths):
-                    raise ValueError("格式纠正请求、原始返回和共享认领必须列入本轮绑定")
-            if args.recover_previous_format:
-                if os.path.normcase(os.path.realpath(os.path.dirname(args.pack))) != os.path.normcase(
-                        os.path.realpath(os.path.dirname(args.previous))):
-                    raise ValueError("格式恢复增量包须与原回执同目录，以核对已有轮次")
-                previous, recovered_previous = recover_format_baseline(args.previous, previous, len(items))
-            baseline = None if args.version_review else previous
-            if previous["schema"] == review_version.V2_SCHEMA and not args.version_review:
-                related = [(p, r) for p, r in related
-                           if r.get("revision", 1) == previous["revision"] and cycle_of(r) == cycle_of(previous)]
-            review_contract(len(items), baseline)
-            if "unattended" in previous:
-                raise ValueError("不得从无人值守回执切换到普通整改以重置轮次")
-            for key in ("review_id", "point", "model", "reasoning_effort_requested"):
-                if binding[key] != previous["binding"][key]:
-                    raise ValueError("整改复核与基线的 %s 不一致" % key)
-            if previous["binding"].get("review_subject") and binding.get("review_subject") != previous["binding"]["review_subject"]:
-                raise ValueError("continuation must retain the original review_subject")
-            rules_changed = binding["rules_sha256"] != previous["binding"]["rules_sha256"]
-            if rules_changed and (recovered_previous is None or args.corrected_previous):
-                rules_transition = compatible_rules_transition(previous["binding"]["rules_sha256"], binding,
-                    action="version_review" if args.version_review else "remediation")
-            if recovered_previous is not None:
-                recovered_previous.update(rules_changed=rules_changed,
-                                          previous_rules_sha256=previous["binding"]["rules_sha256"],
-                                          current_rules_sha256=binding["rules_sha256"])
-            if can_reuse(previous):
-                review_evidence.lint_pack(original, binding, pack_path=args.pack)
-                reuse_receipt(previous, args.previous)
-            consumed_recovery = previous.get("recovered_previous") or {}
-            if consumed_recovery:
-                if sha256_hex(open_bytes(consumed_recovery["source_receipt"])) != consumed_recovery["source_sha256"]:
-                    raise ValueError("已消费的格式恢复原回执发生变化")
-            if baseline and any(
-                    record.get("report") is None and os.path.normcase(os.path.realpath(path)) !=
-                    os.path.normcase(os.path.realpath(args.previous))
-                    and sha256_hex(open_bytes(path)) != consumed_recovery.get("source_sha256")
-                    for path, record in related):
-                raise ValueError("已有未完成的审查响应；先离线诊断，不得更换包重复送审")
-            if baseline and (baseline.get("report") or {}).get("decision") == "通过":
-                raise ValueError("changed material after a pass requires an authorized --version-review")
-        else:
-            if derived_cycle_root(binding["review_id"]):
-                raise ValueError("不得再创建派生 review_id；使用历史回执作为原链的基线")
-            if related:
-                for path, record in related:
-                    if can_reuse(record):
-                        review_evidence.lint_pack(original, binding, pack_path=args.pack)
-                        reuse_receipt(record, path)
-                raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
-        if args.task_approval and args.dry_run:
-            review_task.validate(args.task_approval, binding, scope, args.timeout, task_history)
-            review_task.claim_authority(args.task_approval, binding, scope, task_history,
-                                        version_review=args.version_review,
-                                        replaces_unknown=args.replace_unknown)
-        if args.dry_run and not previous:
-            review_ledger.validate_first_send(task_history, scope, binding)
-        if args.dry_run and baseline:
-            review_ledger.validate_continuation(
-                ledger_summary, binding, args.previous, baseline, cycle_of(previous),
-                recovered_previous=recovered_previous)
-        if args.dry_run and args.version_review:
-            review_ledger.validate_version_predecessor(
-                ledger_summary, binding, args.previous, previous, cycle_of(previous))
+            task_history, ledger_summary = _preview_history(args, scope, binding)
+        prior = _select_predecessor(args, scope, binding, pack)
+        _validate_before_prompt(args, scope, binding, prior, task_history, ledger_summary)
     except review_task.InactiveAuthorization as exc:
         emit({"ok": False, "stage": "binding", "error": str(exc), "authorization_state": exc.state}, 2)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "binding", "error": str(exc)}, 2)
 
     try:
-        expanded_materials = []
-        pack_lint = review_evidence.lint_pack(original, binding, pack_path=args.pack, expanded=expanded_materials)
-        if expanded_materials:
-            pack_text += "\n\n## Verified source material from prior packs\n\n" + "\n".join(expanded_materials)
-        if binding.get("disputes") and not baseline:
-            raise ValueError("disputes只用于带有效--previous的整改复核")
-        active = set(review_contract(len(items), baseline)["active_blocker_ids"])
-        if any(d["finding_id"] not in active for d in binding.get("disputes", [])):
-            raise ValueError("disputes须定位上一轮当前blocking ID")
-        context = review_evidence_context.load(binding, scope, previous_path=args.previous,
-                                               entries=task_history if args.dry_run else None)
+        prompt, pack_lint = _prepare_prompt(args, scope, binding, pack, prior.baseline, task_history)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         emit({"ok": False, "stage": "pack_lint", "error": str(exc), "local_only": True}, 2)
+    if args.dry_run:
+        return _emit_preview(args, scope, binding, prior, ledger_summary, count, prompt, pack_lint)
+    return _send_review(args, scope, binding, pack, prompt, pack_lint, prior)
+
+
+def _read_predecessor(args, binding, count):
+    identity = review_receipt.identity
+    if identity(os.path.dirname(args.pack)) != identity(os.path.dirname(args.previous)):
+        raise ValueError("复核包与上一轮回执须在同一目录")
+    previous = load_receipt(args.previous, count)
+    if args.corrected_previous:
+        corrected_path = os.path.abspath(args.corrected_previous)
+        bound_paths = {os.path.normcase(f["path"]) for f in binding["files"]}
+        if not {identity(args.previous), identity(corrected_path)} <= bound_paths:
+            raise ValueError("原回执和格式纠正侧件必须列入本轮绑定")
+        previous, proof = recover_corrected_baseline(
+            args.previous, previous, count, corrected_path, args.ledger_dir)
+        if not {identity(row["path"]) for row in proof["artifact_files"]} <= bound_paths:
+            raise ValueError("格式纠正请求、原始返回和共享认领必须列入本轮绑定")
+        return previous, proof
+    if args.recover_previous_format:
+        return recover_format_baseline(args.previous, previous, count)
+    return previous, None
+
+
+def _select_predecessor(args, scope, binding, pack):
+    count = len(pack.items)
+    related = related_receipts(args.pack, binding, count)
+    if not args.previous:
+        if re.search(r"(?m)^## 5\. 复核结论（[^\r\n]*自动填写）", pack.text):
+            raise ValueError("已有审查意见但缺少有效回执；不得把旧包全文重新送审")
+        if derived_cycle_root(binding["review_id"]):
+            raise ValueError("不得再创建派生 review_id；使用历史回执作为原链的基线")
+        for path, record in related:
+            _reuse_receipt(args, scope, binding, pack, record, path)
+        if related:
+            raise ValueError("该 review_id/复核点已有审查记录；修改后须 --previous，不得改名重开主审")
+        return _Predecessor()
+
+    previous, recovery = _read_predecessor(args, binding, count)
+    baseline = None if args.version_review else previous
+    if previous["schema"] == review_version.V2_SCHEMA and baseline:
+        related = [(p, r) for p, r in related
+                   if r.get("revision", 1) == previous["revision"] and cycle_of(r) == cycle_of(previous)]
+    review_contract(count, baseline)
+    if "unattended" in previous:
+        raise ValueError("不得从无人值守回执切换到普通整改以重置轮次")
+    old = previous["binding"]
+    for key in ("review_id", "point", "model", "reasoning_effort_requested"):
+        if binding[key] != old[key]:
+            raise ValueError("整改复核与基线的 %s 不一致" % key)
+    if old.get("review_subject") and binding.get("review_subject") != old["review_subject"]:
+        raise ValueError("continuation must retain the original review_subject")
+    transition = None
+    changed = binding["rules_sha256"] != old["rules_sha256"]
+    if changed and (recovery is None or args.corrected_previous):
+        transition = compatible_rules_transition(old["rules_sha256"], binding,
+            action="version_review" if args.version_review else "remediation")
+    if recovery is not None:
+        recovery.update(rules_changed=changed, previous_rules_sha256=old["rules_sha256"],
+                        current_rules_sha256=binding["rules_sha256"])
+    if getattr(args, "local_only", False):
+        if same_review_binding(binding, old, action="reuse_receipt"):
+            raise ValueError("existing receipt is not incremental progress")
+    else:
+        _reuse_receipt(args, scope, binding, pack, previous, args.previous)
+    consumed = previous.get("recovered_previous") or {}
+    if consumed and sha256_hex(open_bytes(consumed["source_receipt"])) != consumed["source_sha256"]:
+        raise ValueError("已消费的格式恢复原回执发生变化")
+    if baseline and any(record.get("report") is None and review_receipt.identity(path) != review_receipt.identity(args.previous)
+                        and sha256_hex(open_bytes(path)) != consumed.get("source_sha256")
+                        for path, record in related):
+        raise ValueError("已有未完成的审查响应；先离线诊断，不得更换包重复送审")
+    if baseline and (baseline.get("report") or {}).get("decision") == "通过":
+        raise ValueError("changed material after a pass requires an authorized --version-review")
+    return _Predecessor(previous, baseline, recovery, transition)
+
+
+def _validate_before_prompt(args, scope, binding, prior, entries, summary):
+    if args.task_approval and args.dry_run:
+        review_ledger.validate_task_authority(entries, scope, binding, args.task_approval, args.timeout,
+                                              args.version_review, args.replace_unknown)
+    # 带批准的真发在锁内先检查累计预算，再核对是否有整改基线。
+    if args.dry_run or not args.task_approval:
+        review_ledger.validate_progress_baseline(binding, has_baseline=prior.baseline is not None)
+    if not args.dry_run:
+        return
+    if not prior.previous:
+        review_ledger.validate_first_send(entries, scope, binding)
+    elif prior.baseline:
+        review_ledger.validate_continuation(summary, binding, args.previous, prior.baseline,
+                                            cycle_of(prior.previous), recovered_previous=prior.recovery)
+    elif args.version_review:
+        review_ledger.validate_version_predecessor(summary, binding, args.previous, prior.previous,
+                                                   cycle_of(prior.previous))
+
+
+def _validate_material(args, scope, binding, pack, baseline, task_history, expanded=None):
+    pack_lint = review_evidence.lint_pack(pack.original, binding, pack_path=args.pack, expanded=expanded)
+    if binding.get("disputes"):
+        if not baseline:
+            raise ValueError("disputes只用于带有效--previous的整改复核")
+        active = set(review_contract(len(pack.items), baseline)["active_blocker_ids"])
+        if any(d["finding_id"] not in active for d in binding["disputes"]):
+            raise ValueError("disputes须定位上一轮当前blocking ID")
+    context = review_evidence_context.load(binding, scope, previous_path=args.previous, entries=task_history)
+    return pack_lint, context
+
+
+def _prepare_prompt(args, scope, binding, pack, baseline, task_history):
+    expanded = []
+    pack_lint, context = _validate_material(args, scope, binding, pack, baseline, task_history, expanded)
+    pack_text = pack.text
+    if expanded:
+        pack_text += "\n\n## Verified source material from prior packs\n\n" + "\n".join(expanded)
     metadata = {key: binding[key] for key in ("timeline", "closures", "disputes", "task_approval", "remediation_progress") if key in binding}
     if context is not None:
         metadata["review_evidence_context"] = context
@@ -1447,180 +1507,163 @@ def _run_review(args):
             "instead of approving continuity. No prior closed blocker needs artificial reopening.\n"
             + json.dumps({"version": binding["version"], "version_changes": binding["version_changes"]},
                          ensure_ascii=False) + "\n\n" + pack_text)
-    provider = binding.get("route", {}).get("provider", "responses")
-    prompt = build_prompt(args.point, title, items, pack_text, baseline, metadata)
+    return build_prompt(args.point, pack.title, pack.items, pack_text, baseline, metadata), pack_lint
 
-    if args.dry_run:
-        contract = review_contract(len(items), baseline, binding.get("disputes"), first_review=first_review)
-        # 使用真正消费端验证生产模板；不依赖模型凭空猜必需字段/销项集合。
-        parse_review(json.dumps(contract["response_template"], ensure_ascii=False), len(items), baseline, binding.get("disputes"),
-                     first_review=first_review)
-        fd, path = tempfile.mkstemp(prefix="audit-prompt-", suffix=".txt")
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(prompt.encode("utf-8"))
-        emit(
-            {
-                "ok": False,
-                "dry_run": True,
-                "stage": "dry_run",
-                "reasoning_effort_requested": REVIEW_REASONING_EFFORT,
-                "model": model,
-                "provider": provider,
-                "point": args.point,
-                "cycle": cycle_of(previous) if previous else 1,
-                "checklist_count": len(items),
-                "pack_sha256": body_sha,
-                "prompt_chars": len(prompt),
-                "prompt_path": path,
-                "binding": binding,
-                **({"authorization_state": "active"} if binding.get("task_approval") else {}),
-                "schema_validated": True,
-                "pack_lint": pack_lint,
-                "output_budget": {"first_cap": args.max_output_tokens,
-                                  "truncation_retry_cap": args.retry_truncated_tokens,
-                                  "http_attempt_limit_per_send": RETRY_ATTEMPTS},
-                "contract": contract,
-                "recovered_previous": recovered_previous or (
-                    previous.get("recovered_previous") if previous else None),
-                "rules_transition": rules_transition,
-                "ledger": {"path": review_ledger.ledger_path(args.ledger_dir),
-                           "project_id": scope["project_id"], "project_root": scope["project_root"],
-                           "history_count": len(ledger_summary["group"]),
-                           "canonical_receipts": len(ledger_summary["canonical_receipts"]),
-                           "coverage_complete": ledger_summary["coverage_complete"],
-                           "coverage_review_complete": ledger_summary["coverage_review_complete"]},
-            },
-            0,
-        )
 
-    # ---- 3. 送审 ----
-    stream = not args.no_stream
-    log("point=%d model=%s provider=%s stream=%s" % (args.point, model, provider, stream))
-    attempt_paths = []
+def _emit_preview(args, scope, binding, prior, ledger_summary, count, prompt, pack_lint):
+    previous, baseline, recovered_previous, rules_transition = prior
+    first_review = binding.get("first_review") if not baseline else None
+    contract = review_contract(count, baseline, binding.get("disputes"), first_review=first_review)
+    parse_review(json.dumps(contract["response_template"], ensure_ascii=False), count, baseline,
+                 binding.get("disputes"), first_review=first_review)
+    fd, path = tempfile.mkstemp(prefix="audit-prompt-", suffix=".txt")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(prompt.encode("utf-8"))
+    result = {
+        "ok": False, "dry_run": True, "stage": "dry_run", "schema_validated": True,
+        "reasoning_effort_requested": REVIEW_REASONING_EFFORT, "model": binding["model"],
+        "provider": binding.get("route", {}).get("provider", "responses"),
+        "point": args.point, "cycle": cycle_of(previous) if previous else 1, "checklist_count": count,
+        "pack_sha256": binding["pack_sha256"], "prompt_chars": len(prompt), "prompt_path": path,
+        "binding": binding, "pack_lint": pack_lint, "contract": contract,
+        "output_budget": {"first_cap": args.max_output_tokens, "truncation_retry_cap": None,
+                          "http_attempt_limit_per_send": RETRY_ATTEMPTS},
+        "recovered_previous": recovered_previous or (previous or {}).get("recovered_previous"),
+        "rules_transition": rules_transition,
+        "ledger": {"path": review_ledger.ledger_path(args.ledger_dir),
+                   "project_id": scope["project_id"], "project_root": scope["project_root"],
+                   "history_count": len(ledger_summary["group"]),
+                   "canonical_receipts": len(ledger_summary["canonical_receipts"]),
+                   "coverage_complete": ledger_summary["coverage_complete"],
+                   "coverage_review_complete": ledger_summary["coverage_review_complete"]},
+    }
+    if binding.get("task_approval"):
+        result["authorization_state"] = "active"
+        if baseline and not recovered_previous and not args.replace_unknown:
+            result["continuation_inputs"] = {
+                "pack": os.path.abspath(args.pack), "previous": os.path.abspath(args.previous),
+                "inputs": os.path.abspath(args.inputs), "inputs_sha256": args.expected_inputs_sha256,
+                "timeout": args.timeout}
+    emit(result, 0)
+
+
+def _response_failure(status, raw, diagnostic, transport_info):
+    if status is None:
+        return {"stage": "transport", "failure_kind": "transport",
+                "error": "transport error: %s" % transport_info["error_type"], **transport_info}
+    if status != 200:
+        return {"stage": "upstream", "failure_kind": "http_error", "status": status, "error": "上游 HTTP 请求失败"}
+    if has_failed_response(raw):
+        truncated = diagnostic.get("reason") == "max_output_tokens"
+        return {"stage": "upstream", "failure_kind": "response_truncated" if truncated else "response_incomplete",
+                "error": "上游响应未形成完整裁决；不是科学否决"}
+    if not extract_text(raw):
+        return {"stage": "empty_text", "failure_kind": "empty_text",
+                "error": "上游返回中没有可提取的文本", "raw_bytes": len(raw.encode("utf-8"))}
+    return None
+
+
+def _record_failure(args, scope, binding, failure, raw, credential) -> NoReturn:
+    """Preserve the redacted attempt before recording its identity in the ledger."""
+    try:
+        attempt_details = dict(failure)
+        if raw:
+            saved = redact_response_body(raw, credential)
+            attempt_details["response_body"] = {"text": saved,
+                "sha256": sha256_hex(saved.encode("utf-8")), "encoding": "utf-8"}
+        path = save_failed_attempt(args.pack, binding, attempt_details, args.max_output_tokens)
+    except OSError as exc:
+        failure["attempt_save_error"] = str(exc)
+        emit(failure, 2)
+    try:
+        review_ledger.append_entries(args.ledger_dir, [review_ledger.attempt_entry(
+            scope, binding, path, failure["failure_kind"], failure["cycle"])])
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        failure["ledger_error"] = str(exc)
+    emit(dict(failure, attempt_receipts=[path]), 2)
+
+
+def _claim_review(args, scope, binding, pack, prior, cycle):
+    model = binding["model"]
+    try:
+        if make_binding(args, model, pack.digest) != binding:
+            raise ValueError("发送前输入/规则发生变化")
+        if open_bytes(args.pack) != pack.original:
+            raise ValueError("发送前复核包发生变化")
+        review_evidence.lint_pack(pack.original, binding, pack_path=args.pack)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        emit({"ok": False, "stage": "verify_binding", "error": str(exc), "attempt_receipts": []}, 2)
+    try:
+        claim = review_ledger.claim_send(
+            args.ledger_dir, scope, binding, args.pack, cycle, allow_existing_receipt=bool(args.previous),
+            previous_path=args.previous, replaces_unknown=args.replace_unknown, output_cap=args.max_output_tokens,
+            recovered_previous=prior.recovery is not None, effective_baseline=prior.baseline,
+            recovery_proof=prior.recovery, version_review=args.version_review, task_timeout=args.timeout,
+            task_approval=args.task_approval, task_round=prior.baseline["round"] + 1 if prior.baseline else 1)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        emit({"ok": False, "stage": "ledger", "error": "复核台账认领失败，未发送: %s" % exc}, 2)
+    if not claim["claimed"]:
+        _stop_if_blocked(claim["reason"])
+    entry = claim["entry"]
+    try:
+        sent_at = datetime.datetime.now(datetime.timezone.utc)
+        if make_binding(args, model, pack.digest, sent_at=sent_at) != binding or open_bytes(args.pack) != pack.original:
+            raise ValueError("review inputs changed after claim")
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        try:
+            review_ledger.append_entries(args.ledger_dir, [review_ledger._base(
+                "resolution", scope, binding["review_id"], binding["point"], resolves=entry["entry_id"],
+                resolution_type="claim_cancelled_before_transport", note="claim cancelled before transport")])
+        except (ValueError, OSError) as ledger_exc:
+            emit({"ok": False, "stage": "ledger", "error": str(ledger_exc)}, 2)
+        emit({"ok": False, "stage": "verify_binding", "error": str(exc)}, 2)
+    return entry, sent_at
+
+
+def _send_review(args, scope, binding, pack, prompt, pack_lint, prior):
+    global REQUEST_STARTED
+    previous, baseline, recovered_previous, rules_transition = prior
+    original, body_sha, checklist_count = pack.original, pack.digest, len(pack.items)
+    route = binding["route"]
+    model, provider = binding["model"], route.get("provider", "responses")
+    log("point=%d model=%s provider=%s stream=%s" % (args.point, model, provider, not args.no_stream))
     cycle_value = cycle_of(previous) if previous else 1
-    intent_recorded = False
-    claimed_intent_id = None
-    revision_value = previous.get("revision", 1) if previous else 1
-    ledger_error = None
-    caps = [args.max_output_tokens] + ([args.retry_truncated_tokens] if args.retry_truncated_tokens else [])
-    for send_index, cap in enumerate(caps):
-        try:
-            # Recheck before an optional retry; never send a stale or concurrently changed package.
-            if make_binding(args, model, body_sha) != binding:
-                raise ValueError("发送前输入/规则发生变化")
-            with open(args.pack, "rb") as fh:
-                if fh.read() != original:
-                    raise ValueError("发送前复核包发生变化")
-            review_evidence.lint_pack(original, binding, pack_path=args.pack)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            emit({"ok": False, "stage": "verify_binding", "error": str(exc),
-                  "attempt_receipts": attempt_paths}, 2)
-        if not intent_recorded:
-            try:
-                claim = review_ledger.claim_send(
-                    args.ledger_dir, scope, binding, args.pack, cycle_value,
-                    allow_existing_receipt=bool(args.previous),
-                    previous_path=args.previous,
-                    replaces_unknown=args.replace_unknown,
-                    output_cap=cap,
-                    recovered_previous=recovered_previous is not None,
-                    effective_baseline=baseline,
-                    recovery_proof=recovered_previous,
-                    version_review=args.version_review,
-                    task_timeout=args.timeout,
-                    **({"task_approval": args.task_approval,
-                        "task_round": baseline["round"] + 1 if baseline else 1} if args.task_approval else {}))
-            except (ValueError, OSError, KeyError, TypeError) as exc:
-                emit({"ok": False, "stage": "ledger",
-                      "error": "复核台账认领失败，未发送: %s" % exc}, 2)
-            if not claim["claimed"]:
-                stage, message, details = claim["reason"]
-                emit({"ok": False, "stage": stage, "error": message, **details}, 2)
-            claimed_intent_id = claim["entry"]["intent_id"]
-            revision_value = claim["entry"].get("revision", 1)
-            intent_recorded = True
-        transport_info = {}
-        response_credential = None
-        try:
-            sent_at = datetime.datetime.now(datetime.timezone.utc)
-            if make_binding(args, model, body_sha, sent_at=sent_at) != binding or open_bytes(args.pack) != original:
-                raise ValueError("review inputs changed after claim")
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            if not REQUEST_STARTED:
-                try:
-                    review_ledger.append_entries(args.ledger_dir, [review_ledger._base(
-                        "resolution", scope, binding["review_id"], binding["point"],
-                        resolves=claim["entry"]["entry_id"], resolution_type="claim_cancelled_before_transport",
-                        note="claim cancelled before transport")])
-                except (ValueError, OSError) as ledger_exc:
-                    emit({"ok": False, "stage": "ledger", "error": str(ledger_exc)}, 2)
-            emit({"ok": False, "stage": "verify_binding", "error": str(exc)}, 2)
-        try:
-            REQUEST_STARTED = True
-            response_credential = provider_api_key(binding["route"])
-            status, raw = responses_post(binding["route"], response_credential,
-                                         args.timeout, prompt, cap, stream, REVIEW_REASONING_EFFORT)
-        except Exception as exc:
-            status, raw = None, getattr(exc, "partial_response", "")
-            transport_info = {"error_type": getattr(exc, "error_type", type(exc).__name__),
-                              "received_bytes": getattr(exc, "received_bytes", 0)}
-        diagnostic = upstream_diagnostic(raw)
-        failure: dict[str, Any] | None = None
-        if status is None:
-            failure = {"stage": "transport", "failure_kind": "transport",
-                       "error": "transport error: %s" % transport_info["error_type"], **transport_info}
-        elif status != 200:
-            failure = {"stage": "upstream", "failure_kind": "http_error", "status": status, "error": "上游 HTTP 请求失败"}
-        elif has_failed_response(raw):
-            truncated = diagnostic.get("reason") == "max_output_tokens"
-            failure = {"stage": "upstream", "failure_kind": "response_truncated" if truncated else "response_incomplete",
-                       "error": "上游响应未形成完整裁决；不是科学否决"}
-        elif not extract_text(raw):
-            failure = {"stage": "empty_text", "failure_kind": "empty_text",
-                       "error": "上游返回中没有可提取的文本", "raw_bytes": len(raw.encode("utf-8"))}
-        if failure is None:
-            break
-        if (failure["failure_kind"] in {"transport", "response_incomplete"}
-                               or status in {408, 409, 499} or status is not None and 500 <= status <= 599):
-            recovered, lookup = retrieve_interrupted_response(binding["route"], response_credential, args.timeout, raw)
-            if recovered is not None:
-                raw = recovered
-                break
+    entry, sent_at = _claim_review(args, scope, binding, pack, prior, cycle_value)
+    claimed_intent_id, revision_value = entry["intent_id"], entry.get("revision", 1)
+    transport_info = {}
+    response_credential = None
+    try:
+        REQUEST_STARTED = True
+        response_credential = provider_api_key(route)
+        status, raw = responses_post(route, response_credential, args.timeout, prompt,
+                                     args.max_output_tokens, not args.no_stream, REVIEW_REASONING_EFFORT)
+    except Exception as exc:
+        status, raw = None, getattr(exc, "partial_response", "")
+        transport_info = {"error_type": getattr(exc, "error_type", type(exc).__name__),
+                          "received_bytes": getattr(exc, "received_bytes", 0)}
+    diagnostic = upstream_diagnostic(raw)
+    failure = _response_failure(status, raw, diagnostic, transport_info)
+    if failure and (failure["failure_kind"] in {"transport", "response_incomplete"}
+                    or status in {408, 409, 499} or status is not None and 500 <= status <= 599):
+        recovered, lookup = retrieve_interrupted_response(route, response_credential, args.timeout, raw)
+        if recovered is not None:
+            raw, failure = recovered, None
+        else:
             failure["delivery_lookup"] = lookup
+    if failure:
         failure.update({"ok": False, "upstream": diagnostic, "model": model, "provider": provider,
                         "intent_id": claimed_intent_id, "guard_id": GUARD_INSTANCE, "cycle": cycle_value,
                         "disposition": "response_incomplete" if failure["failure_kind"] == "response_truncated" else "incomplete_stop"})
         if "version" in binding:
             failure["revision"] = revision_value
-        try:
-            attempt_details = dict(failure)
-            if raw:
-                saved = redact_response_body(raw, response_credential)
-                attempt_details["response_body"] = {"text": saved,
-                    "sha256": sha256_hex(saved.encode("utf-8")), "encoding": "utf-8"}
-            attempt_paths.append(save_failed_attempt(args.pack, binding, attempt_details, cap))
-        except OSError as exc:
-            failure["attempt_save_error"] = str(exc)
-            emit(failure, 2)
-        try:
-            review_ledger.append_entries(args.ledger_dir, [review_ledger.attempt_entry(
-                scope, binding, attempt_paths[-1], failure["failure_kind"], cycle_value)])
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            failure["ledger_error"] = str(exc)
-        if ("ledger_error" not in failure and failure["failure_kind"] == "response_truncated"
-                and send_index == 0 and len(caps) == 2):
-            log("max_output_tokens truncation: one explicitly budgeted retry")
-            continue
-        failure["attempt_receipts"] = attempt_paths
-        emit(failure, 2)
-    else:
-        emit({"ok": False, "stage": "upstream", "error": "没有完成的审查响应"}, 2)
+        _record_failure(args, scope, binding, failure, raw, response_credential)
 
     saved_body = redact_response_body(raw, response_credential)
+    first_review = binding.get("first_review") if not baseline else None
     text = extract_text(saved_body)
     validation_error = None
     try:
-        report = parse_review(text, len(items), baseline, binding.get("disputes"), first_review=first_review)
+        report = parse_review(text, checklist_count, baseline, binding.get("disputes"), first_review=first_review)
     except (ValueError, KeyError, TypeError) as exc:
         report = None
         validation_error = "裁决合同未通过: %s" % exc
@@ -1629,28 +1672,15 @@ def _run_review(args):
     ts = now.strftime("%Y-%m-%d %H:%M:%S%z")
     block = (
         "\n\n---\n\n"
-        "## 5. 复核结论（%s 于 %s 自动填写）\n\n"
+        f"## 5. 复核结论（{model} 于 {ts} 自动填写）\n\n"
         "- 包内原有「## 5. 复核结论（Codex 填写）」占位段按纪律原样保留，实际结论见本节。\n"
-        "- 请求的审计模型：`%s`；复核用途：%s\n"
-        "- 请求的推理强度：`%s`（上游实际采用情况未由本脚本核验）\n"
-        "- 发送时本地通道/provider：`%s`\n"
-        "- 复核点：%d；包正文 sha256（本节追加前）：`%s`\n"
-        "- 通道：`%s`；路由模型：`%s`（请求值，不代表已核验上游实际身份）\n"
+        f"- 请求的审计模型：`{model}`；复核用途：{POINT_TIER[args.point]}\n"
+        f"- 请求的推理强度：`{REVIEW_REASONING_EFFORT}`（上游实际采用情况未由本脚本核验）\n"
+        f"- 发送时本地通道/provider：`{provider}`\n"
+        f"- 复核点：{args.point}；包正文 sha256（本节追加前）：`{body_sha}`\n"
+        f"- 通道：`{route.get('url', 'offline-fixture')}`；路由模型：`{route.get('wire_model', model)}`（请求值，不代表已核验上游实际身份）\n"
         "- 本次为**自动送审**：结论属审查意见，不是证据，不改变证据层级。\n\n"
-        "%s\n"
-        % (
-            model,
-            ts,
-            model,
-            POINT_TIER[args.point],
-            REVIEW_REASONING_EFFORT,
-            provider,
-            args.point,
-            body_sha,
-            binding.get("route", {}).get("url", "offline-fixture"),
-            binding.get("route", {}).get("wire_model", model),
-            text.rstrip(),
-        )
+        f"{text.rstrip()}\n"
     )
     expected_after = original + block.encode("utf-8")
     receipt = {
@@ -1661,9 +1691,9 @@ def _run_review(args):
         "round": (baseline["round"] if baseline else 0) + int(report is not None),
         "review_counted": report is not None,
         "raw_report": text,
-        "pack_lint": pack_lint, "attempt_receipts": attempt_paths,
-        "output_budget": {"first_cap": args.max_output_tokens, "truncation_retry_cap": args.retry_truncated_tokens,
-                          "effective_cap": cap, "http_attempt_limit_per_send": RETRY_ATTEMPTS},
+        "pack_lint": pack_lint, "attempt_receipts": [],
+        "output_budget": {"first_cap": args.max_output_tokens, "truncation_retry_cap": None,
+                          "effective_cap": args.max_output_tokens, "http_attempt_limit_per_send": RETRY_ATTEMPTS},
         "binding": binding, "report": report, "error": validation_error,
         "sent_at": sent_at.isoformat(),
         "created_at": now.isoformat() if args.task_approval else ts,
@@ -1678,13 +1708,24 @@ def _run_review(args):
     receipt["context"] = {
         "scope": "isolated_candidate" if binding.get("first_review") else "formal",
         "stage": "version_initial" if args.version_review else "remediation" if baseline else "initial",
-        "report_contract": review_contract(len(items), baseline, first_review=first_review)["version"],
+        "report_contract": review_contract(checklist_count, baseline, first_review=first_review)["version"],
         "plugin_version": run_manifest.component_versions().get("plugin", "unknown"),
         "revision": revision_value, "interpretation": "declared",
         **({"review_policy": "unified"} if not binding.get("first_review") else {}),
     }
     if "version" in binding:
         receipt.update(revision=revision_value, version_parent=binding["version"]["parent"])
+    return _publish_review(args, scope, receipt, original, expected_after, raw, saved_body, sent_at)
+
+
+def _publish_review(args, scope, receipt, original, expected_after, raw, saved_body, sent_at):
+    """Save the terminal response first, then append and publish under the receipt lock."""
+    global RECEIPT_PUBLISHED
+    binding = receipt["binding"]
+    body_sha, model = binding["pack_sha256"], binding["model"]
+    block = receipt["pack"]["appendix"]
+    receipt_path = receipt["pack"]["path"] + ".review.json"
+    ledger_error = None
     try:
         terminal_response = save_terminal_response(args.pack, binding, raw, saved_body, receipt)
         receipt["terminal_response"] = terminal_response
@@ -1714,16 +1755,8 @@ def _run_review(args):
                 raise FileExistsError("回执已存在，不覆盖")
             pending_path = os.path.join(os.path.dirname(receipt_path), ".audit-receipt-" + GUARD_INSTANCE + ".pending")
             stage_receipt(pending_path, receipt_bytes(receipt))
-            with open(args.pack, "r+b") as fh:
-                if (not review_ledger._ordinary_unlinked_file(args.pack) or os.fstat(fh.fileno()).st_nlink != 1
-                        or not os.path.samestat(os.fstat(fh.fileno()), os.stat(args.pack)) or fh.read() != original):
-                    raise ValueError("写回前复核包发生并行变化")
-                fh.write(block.encode("utf-8"))
-                fh.flush()
-                os.fsync(fh.fileno())
-            with open(args.pack, "rb") as fh:
-                after = fh.read()
-            if after != expected_after:
+            _append_verified(args.pack, original, block.encode("utf-8"), "写回前复核包发生并行变化")
+            if open_bytes(args.pack) != expected_after:
                 raise ValueError("写回后复核包与预期不一致")
             if make_binding(args, model, body_sha, for_send=False, sent_at=sent_at) != binding:
                 raise ValueError("current review inputs changed before receipt publication")
@@ -1732,7 +1765,7 @@ def _run_review(args):
             RECEIPT_PUBLISHED = True
             try:
                 review_ledger.append_entries(args.ledger_dir, [review_ledger.receipt_entry(
-                    scope, binding, receipt_path, receipt, cycle_value)])
+                    scope, binding, receipt_path, receipt, receipt["cycle"])])
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 ledger_error = str(exc)
             os.unlink(pending_path)
@@ -1745,19 +1778,10 @@ def _run_review(args):
         if lock_owned:
             os.unlink(lock_path)
 
-    # ---- 5. 复验：前缀字节逐位一致 ----
-    with open(args.pack, "rb") as fh:
-        after = fh.read()
-    if after[: len(original)] != original or sha256_hex(after[: len(original)]) != body_sha:
-        emit(
-            {
-                "ok": False,
-                "stage": "verify_prefix",
-                "error": "写回后包正文前缀与原文不一致（正文可能被改动）",
-                "pack_sha256_before": body_sha,
-            },
-            2,
-        )
+    prefix = open_bytes(args.pack)[:len(original)]
+    if prefix != original or sha256_hex(prefix) != body_sha:
+        emit({"ok": False, "stage": "verify_prefix", "pack_sha256_before": body_sha,
+              "error": "写回后包正文前缀与原文不一致（正文可能被改动）"}, 2)
 
     if ledger_error:
         pending = review_continuity.resolve_review_action(send_state={"state": "received_unreconciled"})
@@ -1773,40 +1797,33 @@ def _run_review(args):
               "receipt": receipt_path, "response_applies_to_current_inputs": False}, 2)
     result, code = review_result(receipt, receipt_path)
     result.update({"reasoning_effort_requested": REVIEW_REASONING_EFFORT, "model": model,
-                   "provider": provider, "point": args.point, "pack": args.pack,
+                   "provider": binding.get("route", {}).get("provider", "responses"),
+                   "point": args.point, "pack": args.pack,
                    "pack_sha256": body_sha, "appended_chars": len(block)})
     emit(result, code)
 
 
 def _guarded_send(args):
     global GUARD_INSTANCE
-    try:
-        responses_route(args, args.model)
-    except ProviderNotConfigured:
-        emit({"ok": False, "stage": "provider", "error": "provider_not_configured",
-              "request_started": False}, 2)
+    _review_model(args)
     try:
         inputs = dispatch_inputs(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         send_state = {"state": "not_checked"}
         try:
-            declared = json.loads(open_bytes(args.inputs))
-            if isinstance(declared, dict) and isinstance(declared.get("review_id"), str):
-                send_state = review_continuity.inspect_send_state(args.pack, declared["review_id"], args.point)
-        except (ValueError, OSError, KeyError, TypeError):
+            review_id = args.review_id
+            if review_id is None:
+                raw = open_bytes(args.inputs)
+                if sha256_hex(raw) == (args.expected_inputs_sha256 or "").lower():
+                    review_id = json.loads(raw).get("review_id")
+            if isinstance(review_id, str):
+                send_state = review_continuity.inspect_send_state(args.pack, review_id, args.point)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError):
             pass
         emit({"ok": False, "stage": "send_guard", "error": str(exc), "send_state": send_state}, 2)
-    try:
-        scope = review_ledger.validate_scope(args.pack, inputs)
-        if review_ledger.is_offline_fixture_path(args.pack):
-            raise ValueError("v4 合成项目不得使用正式发送入口")
-        review_ledger.verify_ledger_scope(args.ledger_dir, scope["project_root"])
-        review_ledger.bind_authoritative_ledger(args.ledger_dir, scope)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        emit({"ok": False, "stage": "review_scope", "error": str(exc)}, 2)
+    scope = _review_scope(args, bind_inputs=inputs)
     review_id = inputs["review_id"]
-    key = sha256_hex(json.dumps([review_id, args.point], ensure_ascii=False).encode("utf-8"))
-    lock_path = os.path.join(os.path.dirname(os.path.realpath(args.pack)), ".review-send-" + key + ".lock")
+    lock_path = _guard_path(os.path.dirname(os.path.realpath(args.pack)), review_id, args.point)
     guard_home = args.ledger_dir
     try:
         guard = review_ledger.create_send_guard(

@@ -486,11 +486,15 @@ def validate_continuation(summary, binding, previous_path, previous, cycle, *, r
     review_task.validate_progress(binding, previous, review_task.progress_history(summary, cycle, revision))
 
 
+def _cancelled_intents(entries):
+    return {row.get("resolves") for row in entries if row.get("resolution_type") in {
+        "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+
+
 def validate_first_send(entries, scope, binding):
     aliases = verified_cycle_aliases(entries, scope["project_id"], binding["point"])
     current = aliases.get(binding["review_id"], binding["review_id"])
-    cancelled = {row.get("resolves") for row in entries if row.get("resolution_type") in {
-        "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
+    cancelled = _cancelled_intents(entries)
     if any(row["kind"] in {"receipt", "send_intent"} and row.get("entry_id") not in cancelled
            and row.get("project_id") == scope["project_id"] and row.get("point") == binding["point"]
            and (row.get("pack_sha256") == binding["pack_sha256"]
@@ -525,6 +529,124 @@ def subject_key(scope, binding):
     return None
 
 
+def pack_reserved(entries, pack):
+    cancelled = _cancelled_intents(entries)
+    target = norm_path(pack)
+    return any(row.get("kind") in {"send_intent", "receipt"} and row["entry_id"] not in cancelled
+               and row.get("pack") and norm_path(row["pack"]) == target for row in entries)
+
+
+def validate_progress_baseline(binding, *, has_baseline):
+    if binding.get("remediation_progress") and not has_baseline:
+        raise ValueError("remediation_progress requires an unresolved predecessor")
+
+
+def validate_task_authority(entries, scope, binding, task_approval, task_timeout, version_review, replaces_unknown):
+    import review_task
+
+    if review_task.validate(task_approval, binding, scope, task_timeout, entries) != binding.get("task_approval"):
+        raise ValueError("task approval changed before claim")
+    return review_task.claim_authority(task_approval, binding, scope, entries,
+                                       version_review=version_review, replaces_unknown=replaces_unknown)
+
+
+def _claim_revision(binding, previous, version_review):
+    if previous is None:
+        if version_review or "version" in binding:
+            raise ValueError("previous receipt required")
+        return 1
+    import review_version
+    revision = review_version.revision(previous) + int(version_review)
+    if "version" in binding:
+        consumer = binding.get("consumer_check", {})
+        target = {"receipt_schema": review_version.V2_SCHEMA, "revision": revision,
+                  "round": 1 if version_review else previous["round"] + 1}
+        if review_version.validate_consumer(consumer.get("path"), binding, target) != consumer:
+            raise ValueError("consumer evidence changed before atomic claim")
+    return revision
+
+
+def _validate_version_claim(summary, binding, scope, pack, previous_path, cycle, task_timeout):
+    import audit_dispatch
+    import review_version
+
+    current_rules = audit_dispatch.rules_binding(audit_dispatch.REFERENCE_MD)
+    if any(binding.get(key) != value for key, value in current_rules.items()):
+        raise ValueError("review rules changed before atomic version claim")
+    for row in review_version.file_map(binding).values():
+        if _file_sha256(row["path"]) != row["sha256"]:
+            raise ValueError("version input changed before atomic claim")
+    _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
+    previous = audit_dispatch.load_receipt(previous_path, len(checks))
+    validate_version_predecessor(summary, binding, previous_path, previous, cycle)
+    old_rules = previous["binding"]["rules_sha256"]
+    if old_rules != binding["rules_sha256"]:
+        audit_dispatch.compatible_rules_transition(old_rules, binding, action="version_review")
+    permission = binding["version"]["authorization"]
+    if validate_scope(pack, binding) != scope:
+        raise ValueError("project configuration changed before atomic version claim")
+    marker = binding.get("project_config")
+    if marker and _file_sha256(marker["path"]) != marker["sha256"]:
+        raise ValueError("project marker bytes changed before atomic version claim")
+    prepared = review_version.prepare(previous_path, previous, binding, scope, permission.get("path"), task_timeout)
+    if prepared != binding["version"]:
+        raise ValueError("version content or authorization changed before atomic claim")
+
+
+def _round_conflict(entries, summary, scope, binding, cycle, revision, previous_path, previous, *,
+                    allow_existing_receipt, recovered_previous, unattended_round):
+    if not allow_existing_receipt:
+        validate_first_send(entries, scope, binding)
+        receipts = [row for row in summary["group"] if row["kind"] == "receipt"]
+        if receipts:
+            return ("review_history", "该对象已有审查回执；复用原回执或按 --previous 整改，不得重复首审",
+                    {"ledger_entries": summary["canonical_receipts"] or receipts})
+    if unattended_round is not None and (type(unattended_round) is not int or
+            unattended_round not in (1, 2, 3) or cycle != 1 or recovered_previous or
+            allow_existing_receipt != (unattended_round > 1)):
+        return "review_limit", "invalid unattended round transition", {}
+    if not allow_existing_receipt:
+        return None
+    if any(row.get("revision", 1) > revision for row in summary["canonical_receipts"]
+           if row.get("cycle", 1) == cycle):
+        raise ValueError("a newer material revision exists; previous receipt is stale")
+    if previous_path is None:
+        return "review_history", "previous receipt required", {}
+    receipts = [row for row in summary["group"] if row.get("kind") == "receipt"
+                and row.get("cycle", 1) == cycle and row.get("revision", 1) == revision]
+    digest = _file_sha256(previous_path)
+    expected = 0 if recovered_previous else (unattended_round - 1 if unattended_round else previous["round"])
+    if not any(row.get("receipt_sha256") == digest and row.get("round") == expected for row in receipts):
+        return "review_history", "previous receipt missing or stale", {}
+    source = (previous.get("recovered_previous") or {}).get("source_sha256")
+    for row in receipts:
+        number = row.get("round")
+        if type(number) is not int or number > expected:
+            return "review_history", "previous receipt is stale or another review round is unknown", {}
+        if number <= 0 and not (number == 0 and (
+                recovered_previous and row.get("receipt_sha256") == digest
+                or source and row.get("receipt_sha256") == source)):
+            return "review_history", "unfinished receipt requires investigation", {}
+    return None
+
+
+def _validate_claim_baseline(home, summary, binding, previous_path, cycle, effective_baseline, recovery_proof):
+    import audit_dispatch
+
+    _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
+    checked = audit_dispatch.load_receipt(previous_path, len(checks))
+    if recovery_proof:
+        correction = recovery_proof.get("correction_path")
+        checked, proof = (audit_dispatch.recover_corrected_baseline(
+            previous_path, checked, len(checks), correction, home) if correction else
+            audit_dispatch.recover_format_baseline(previous_path, checked, len(checks)))
+        if any(recovery_proof.get(key) != value for key, value in proof.items()):
+            raise ValueError("format recovery changed before atomic claim")
+    if effective_baseline is not None and effective_baseline != checked:
+        raise ValueError("previous receipt changed before atomic claim")
+    validate_continuation(summary, binding, previous_path, checked, cycle, recovered_previous=recovery_proof)
+
+
 def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
                pack: str, cycle: int, allow_existing_receipt: bool = False,
                previous_path: str | None = None,
@@ -539,147 +661,57 @@ def claim_send(home: str | None, scope: dict[str, str], binding: dict[str, Any],
     with refreshed_history(home, scope, claim=True) as entries:
         if isinstance(entries, str):
             return {"claimed": False, "reason": ("review_history", entries, {}), "summary": {}}
-        cancelled = {row.get("resolves") for row in entries
-                     if row.get("resolution_type") in {
-                         "claim_cancelled_before_transport", "intent_confirmed_not_sent"}}
         summary = summarize(entries, scope["project_id"], binding["review_id"],
                             binding["point"], scope["canonical"])
-        for row in entries:
-            if (row.get("kind") in {"send_intent", "receipt"}
-                    and row["entry_id"] not in cancelled
-                    and row.get("pack") and norm_path(row["pack"]) == norm_path(pack)):
-                return {"claimed": False, "summary": summary, "reason": (
-                    "review_history", "review package path is already reserved by review history", {})}
+        if pack_reserved(entries, pack):
+            reason = "review_history", "review package path is already reserved by review history", {}
+            return {"claimed": False, "reason": reason, "summary": summary}
         if replaces_unknown:
             check_replacement(summary, replaces_unknown, binding, pack, task_approval, output_cap)
         blocked = blocking_reason(summary, replaces_unknown=replaces_unknown)
         if blocked is not None:
             return {"claimed": False, "reason": blocked, "summary": summary}
-        task_authority = {}
+        authority = {}
         if task_approval:
-            import review_task
             if unattended_round is not None or type(task_round) is not int or task_round < 1:
                 raise ValueError("invalid task review round")
-            verified = review_task.validate(task_approval, binding, scope, task_timeout, entries)
-            if verified != binding.get("task_approval"):
-                raise ValueError("task approval changed before claim")
-            task_authority = review_task.claim_authority(task_approval, binding, scope, entries,
-                                                         version_review=version_review,
-                                                         replaces_unknown=replaces_unknown)
-            if output_cap is not None:
-                # 保留发送诊断落盘前发生进程中断时所需的请求绑定。
-                task_authority["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
+            authority = validate_task_authority(entries, scope, binding, task_approval, task_timeout,
+                                                version_review, replaces_unknown)
         if "review_evidence_context" in binding:
             import review_evidence_context
+            if not task_approval:
+                raise ValueError("review evidence context requires an active task approval at claim")
             review_evidence_context.load(binding, scope, previous_path=previous_path, entries=entries)
-        if replaces_unknown:
-            task_authority["replaces_unknown_intent"] = replaces_unknown
-        revision_value = 1
-        if previous_path:
-            import review_version
-            previous_data = _read_json(previous_path)
-            revision_value = review_version.revision(previous_data)
-        if "version" in binding:
-            consumer = binding.get("consumer_check", {})
-            target = {"receipt_schema": review_version.V2_SCHEMA,
-                      "revision": revision_value + int(version_review),
-                      "round": 1 if version_review else previous_data["round"] + 1}
-            if review_version.validate_consumer(consumer.get("path"), binding, target) != consumer:
-                raise ValueError("consumer evidence changed before atomic claim")
+        validate_progress_baseline(binding, has_baseline=bool(previous_path) and not version_review)
+        previous = _read_json(previous_path) if previous_path else None
+        revision_value = _claim_revision(binding, previous, version_review)
         if version_review:
-            import audit_dispatch
-            current_rules = audit_dispatch.rules_binding(audit_dispatch.REFERENCE_MD)
-            if any(binding.get(key) != value for key, value in current_rules.items()):
-                raise ValueError("review rules changed before atomic version claim")
-            files = review_version.file_map(binding)
-            for row in files.values():
-                review_evidence_raw = _file_sha256(row["path"])
-                if review_evidence_raw != row["sha256"]:
-                    raise ValueError("version input changed before atomic claim")
-            _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
-            checked_previous = audit_dispatch.load_receipt(previous_path, len(checks))
-            validate_version_predecessor(summary, binding, previous_path, checked_previous, cycle)
-            old_rules = checked_previous["binding"]["rules_sha256"]
-            if old_rules != binding["rules_sha256"]:
-                audit_dispatch.compatible_rules_transition(old_rules, binding, action="version_review")
-            permission = binding["version"]["authorization"]
-            scope_now = validate_scope(pack, binding)
-            if scope_now != scope:
-                raise ValueError("project configuration changed before atomic version claim")
-            if binding.get("project_config") and _file_sha256(binding["project_config"]["path"]) != binding["project_config"]["sha256"]:
-                raise ValueError("project marker bytes changed before atomic version claim")
-            prepared = review_version.prepare(previous_path, checked_previous, binding, scope,
-                permission.get("path"), task_timeout)
-            if prepared != binding["version"]:
-                raise ValueError("version content or authorization changed before atomic claim")
-            revision_value += 1
-            entry = send_intent(scope, binding, pack, cycle, revision=revision_value)
-            entry.update(task_authority)
-            added = _append_locked(home, path, [entry])
-            if not added:
-                raise ValueError("version send intent was not recorded")
-            return {"claimed": True, "entry": added[0], "summary": summary}
-        if not allow_existing_receipt:
-            validate_first_send(entries, scope, binding)
-            prior_receipts = [row for row in summary["group"] if row["kind"] == "receipt"]
-            if prior_receipts:
-                return {
-                    "claimed": False,
-                    "reason": ("review_history",
-                               "该对象已有审查回执；复用原回执或按 --previous 整改，不得重复首审",
-                               {"ledger_entries": summary["canonical_receipts"] or prior_receipts}),
-                    "summary": summary,
-                }
-        if unattended_round is not None and (type(unattended_round) is not int or
-                unattended_round not in (1, 2, 3) or cycle != 1 or recovered_previous or
-                allow_existing_receipt != (unattended_round > 1)):
-            return {"claimed": False, "reason": ("review_limit", "invalid unattended round transition", {}), "summary": summary}
-        if allow_existing_receipt:
-            receipts = [row for row in summary["group"] if row.get("kind") == "receipt"
-                        and row.get("cycle", 1) == cycle and row.get("revision", 1) == revision_value]
-            if any(row.get("revision", 1) > revision_value for row in summary["canonical_receipts"]
-                   if row.get("cycle", 1) == cycle):
-                raise ValueError("a newer material revision exists; previous receipt is stale")
-            if previous_path is None:
-                return {"claimed": False, "reason": ("review_history", "previous receipt required", {}), "summary": summary}
-            previous_sha = _file_sha256(previous_path)
-            accepted_previous_round = 0 if recovered_previous else (
-                unattended_round - 1 if unattended_round else previous_data["round"])
-            if not any(row.get("receipt_sha256") == previous_sha and row.get("round") == accepted_previous_round for row in receipts):
-                return {"claimed": False, "reason": ("review_history", "previous receipt missing or stale", {}), "summary": summary}
-            recovered_source = (previous_data.get("recovered_previous") or {}).get("source_sha256")
-            for row in receipts:
-                round_number = row.get("round")
-                if type(round_number) is not int or round_number > accepted_previous_round:
-                    return {"claimed": False, "reason": ("review_history", "previous receipt is stale or another review round is unknown", {}), "summary": summary}
-                if round_number <= 0 and not (round_number == 0 and (
-                        recovered_previous and row.get("receipt_sha256") == previous_sha
-                        or recovered_source and row.get("receipt_sha256") == recovered_source)):
-                    return {"claimed": False, "reason": ("review_history", "unfinished receipt requires investigation", {}), "summary": summary}
-            if unattended_round is None:
-                import audit_dispatch
-                _, checks = audit_dispatch.load_checklist(binding["point"], audit_dispatch.REFERENCE_MD)
-                checked = audit_dispatch.load_receipt(previous_path, len(checks))
-                if recovery_proof:
-                    correction = recovery_proof.get("correction_path")
-                    checked, proof = (audit_dispatch.recover_corrected_baseline(
-                        previous_path, checked, len(checks), correction, home) if correction else
-                        audit_dispatch.recover_format_baseline(previous_path, checked, len(checks)))
-                    if any(recovery_proof.get(key) != value for key, value in proof.items()):
-                        raise ValueError("format recovery changed before atomic claim")
-                if effective_baseline is not None and effective_baseline != checked:
-                    raise ValueError("previous receipt changed before atomic claim")
-                validate_continuation(summary, binding, previous_path, checked, cycle,
-                                      recovered_previous=recovery_proof)
-            if not recovered_previous and previous_data.get("binding", {}).get("task_approval") and not task_approval:
+            _validate_version_claim(summary, binding, scope, pack, previous_path, cycle, task_timeout)
+        else:
+            blocked = _round_conflict(
+                entries, summary, scope, binding, cycle, revision_value, previous_path, previous,
+                allow_existing_receipt=allow_existing_receipt, recovered_previous=recovered_previous,
+                unattended_round=unattended_round)
+            if blocked is not None:
+                return {"claimed": False, "reason": blocked, "summary": summary}
+            if allow_existing_receipt and unattended_round is None:
+                _validate_claim_baseline(home, summary, binding, previous_path, cycle, effective_baseline, recovery_proof)
+            if (allow_existing_receipt and not recovered_previous and not task_approval
+                    and previous.get("binding", {}).get("task_approval")):
                 raise ValueError("an approved task cannot continue through the manual remediation entry")
         entry = send_intent(scope, binding, pack, cycle,
                             revision=revision_value if "version" in binding else None)
-        entry.update(task_authority)
+        entry.update(authority)
+        if task_approval and output_cap is not None:
+            entry["recovery_request"] = {"binding": binding, "max_output_tokens": output_cap}
+        if replaces_unknown:
+            entry["replaces_unknown_intent"] = replaces_unknown
         added = _append_locked(home, path, [entry])
         if not added:
-            raise ValueError("发送意图未写入台账；不发送")
+            raise ValueError("version send intent was not recorded" if version_review else "发送意图未写入台账；不发送")
         return {"claimed": True, "entry": added[0], "summary": summary}
+
+
 def _base(kind: str, scope: dict[str, str], review_id: str | None = None,
           point: int | None = None, **extra: Any) -> dict[str, Any]:
     value: dict[str, Any] = {
