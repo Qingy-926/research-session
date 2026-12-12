@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.0** 源码候选支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.0** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
 
 ## What this project is
 

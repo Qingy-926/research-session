@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Do not paste API keys, private project paths, ledger contents,
-        or real research data. This repository is a 5.0.0 candidate and is not published yet;
+        or real research data. This repository tracks the current research-session release;
         reports are reviewed locally.
   - type: input
     id: version

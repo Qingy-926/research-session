@@ -8,7 +8,7 @@ record actual public publication dates; local-only entries label their source
 dates explicitly. Neither local acceptance nor public publication verifies real
 online calls through a host/provider.
 
-## [8.1.0] - local candidate: 2026-12-12
+## [8.1.0] - 2026-12-13
 
 - Verify evidence for every open blocker locally before dispatching a remediation review. Resuming authorization does not waive evidence checks.
 - Reject previously reviewed source bytes even when they are copied to another path. Use the validated closure list for repeated findings and avoid rescanning the receipt directory after dispatch.
