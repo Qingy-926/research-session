@@ -8,7 +8,13 @@ record actual public publication dates; local-only entries label their source
 dates explicitly. Neither local acceptance nor public publication verifies real
 online calls through a host/provider.
 
-## [10.0.0] - Unreleased
+## [10.0.1] - 2026-12-15
+
+- Fix the Windows CI false negative in the version-review regression: compare resolved paths when locating the previous binding row, so GitHub short temporary paths and long stored paths match.
+- Set `MPLBACKEND=Agg` for CI so headless Windows runners without Tcl data do not fail on a partially installed Tk backend.
+- Runtime contracts, receipts, ledger semantics and figure bytes are unchanged.
+
+## [10.0.0] - 2026-12-14
 
 - Reduce large-evidence memory: hash files as streams, reuse verified source bytes within one pack lint, and read a receipt package once while keeping the appendix for `raw_report` checks. A malformed legacy `.review-project.json` now fails with a clear `ValueError`.
 - Preview history scans the authoritative reviews directory instead of the whole project tree; full reconciliation remains available through `backfill`.

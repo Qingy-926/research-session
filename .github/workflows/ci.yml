@@ -10,6 +10,7 @@ permissions:
 env:
   PYTHONDONTWRITEBYTECODE: "1"
   PYTHONUTF8: "1"
+  MPLBACKEND: "Agg"
 
 jobs:
   offline:

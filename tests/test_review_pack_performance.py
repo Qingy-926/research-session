@@ -203,7 +203,7 @@ def test_inspect_receipt_does_not_copy_a_large_package_prefix(tmp_path):
                     "pack_sha256": hashlib.sha256(prefix).hexdigest()},
         "context": {"scope": "formal", "stage": "initial", "revision": 1,
                     "report_contract": "research-session/response-contract/v1.2",
-                    "plugin_version": "10.0.0"},
+                    "plugin_version": "10.0.1"},
         "report": report,
         "raw_report": raw_report,
         "pack": {"path": str(pack), "before_bytes": len(prefix),
@@ -237,7 +237,7 @@ def test_inspect_drifted_receipt_does_not_allocate_its_untrusted_tail(tmp_path):
         "binding": {"pack_sha256": hashlib.sha256(b"x").hexdigest(), "point": 2, "review_id": "drifted"},
         "pack": {"path": str(pack), "before_bytes": 1, "after_sha256": "0" * 64},
         "context": {"scope": "formal", "stage": "initial", "revision": 1,
-                    "report_contract": "research-session/response-contract/v1.2", "plugin_version": "10.0.0"},
+                    "report_contract": "research-session/response-contract/v1.2", "plugin_version": "10.0.1"},
     }), encoding="utf-8")
 
     tracemalloc.start()

@@ -274,7 +274,7 @@ def test_version_review_requires_previous_pass_and_declared_changes(client):
     client.update_manifest(extra=[event, approver, previous])
     manifest = json.loads(client.manifest.read_bytes())
     old_sha = next(row["sha256"] for row in first["binding"]["files"]
-                   if Path(row["path"]) == client.source)
+                   if Path(row["path"]).resolve() == client.source.resolve())
     manifest["version_changes"] = [{
         "kind": "modified",
         "old": {"path": str(client.source), "sha256": old_sha},

@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **10.0.0** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **10.0.1** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
 
 ## What this project is
 
@@ -20,7 +20,7 @@ See [domain packs](docs/domains.md).
 
 ## Status
 
-- Version **10.0.0** is the current release candidate. It replaces per-send recovery ceremony with one unresolved-intent rule and one-use replacements; see the [CHANGELOG](CHANGELOG.md). Legacy script paths stay available.
+- Version **10.0.1** is the current release candidate. It replaces per-send recovery ceremony with one unresolved-intent rule and one-use replacements; see the [CHANGELOG](CHANGELOG.md). Legacy script paths stay available.
 - Version **8.1.0** checks each blocker before resubmission, rejects reused evidence and binds the review object throughout dispatch. See the [migration and rollback guide](docs/migration-8.md).
 - Version **7.13.0** adds `research-copilot` for stage-by-stage research and `research-scout` for ranking research candidates and drafting their plans. Task approvals bind the user's decision and material scope, with append-only revocation and supersession. See the [authorization contracts](contracts/README.md) for plans and historical receipt compatibility.
 - Version **7.11.0** adds a single review-point command, incremental preparation, stable contract identity and request-bound confirmation before every technical-failure resend.
@@ -50,7 +50,7 @@ The repository includes `.claude-plugin/marketplace.json`. After publication:
 /plugin install research-session
 ```
 
-The current tree is the 10.0.0 release source. GitHub Releases record publication separately.
+The current tree is the 10.0.1 release source. GitHub Releases record publication separately.
 
 ### Claude
 
