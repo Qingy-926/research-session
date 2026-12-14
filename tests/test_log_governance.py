@@ -2,9 +2,8 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
-import log_governance as lg
+from research_session.governance import logs as lg
 
 
 def profile(tmp_path):
@@ -67,6 +66,38 @@ def test_audit_flags_mojibake_path_component(tmp_path, monkeypatch):
     })
     assert any(row["kind"] == "directory" and "鏃" in row["path"]
                for row in result["suspicious_paths"])
+
+
+def test_status_uses_one_process_and_log_snapshot(tmp_path, monkeypatch, capsys):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    src = logs / "run.log"
+    src.write_bytes(b"epoch 1")
+    reads = []
+    original_read = Path.read_bytes
+
+    def read(path):
+        if path == src:
+            reads.append(path)
+            return original_read(path) if len(reads) == 1 else b"epoch 22"
+        return original_read(path)
+
+    activity_calls = []
+
+    def activity(_profile):
+        activity_calls.append(None)
+        return [{"pid": len(activity_calls)}]
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(lg, "find_activity", activity)
+    monkeypatch.setattr(lg, "load_profile", lambda _: profile(tmp_path))
+    assert lg.main(["status", "--profile", "fixture"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["active_processes"] == status["audit"]["active_processes"] == [{"pid": 1}]
+    row, = status["audit"]["files"]
+    assert row["size"] == len(b"epoch 1")
+    assert row["summary"]["metrics"]["epoch"] == [1]
+    assert reads == [src]
 
 
 def test_archive_rejects_mojibake_archive_root(tmp_path, monkeypatch):

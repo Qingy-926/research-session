@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "session_guard.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "research_session" / "session_guard.py"
 
 
 def canonical(value):
@@ -83,8 +83,7 @@ def rewrite(record, mutate_plan=None, rehash=True, mutate_approval=None):
 
 
 def invoke(*arguments):
-    assert SCRIPT.is_file(), "session guard is not implemented"
-    process = subprocess.run([sys.executable, "-X", "utf8", "-B", str(SCRIPT), *map(str, arguments)],
+    process = subprocess.run([sys.executable, "-X", "utf8", "-B", "-m", "research_session", "guard", *map(str, arguments)],
                              capture_output=True, encoding="utf-8", timeout=20,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert process.stdout.strip().startswith("{"), process.stderr

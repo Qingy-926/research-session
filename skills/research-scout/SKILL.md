@@ -1,6 +1,10 @@
 ---
 name: research-scout
-description: Use when choosing a research direction, generating candidate ideas, checking novelty, or turning a direction into an experiment plan. Not for running experiments, single-paper reading, or formal review receipts.
+description: Use to explore a research area, generate candidate topics, and rank promising directions.
 ---
 
-Read [the canonical instructions](../../workflows/idea-to-prereg/WORKFLOW.md) relative to this installed skill file.
+# research-scout
+
+## Quick start
+
+Follow the [research-scout instructions](../../workflows/idea-to-prereg/WORKFLOW.md) for the procedure, evidence requirements and scope.

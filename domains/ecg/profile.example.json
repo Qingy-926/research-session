@@ -1,0 +1,9 @@
+{
+  "schema": "research-session/project/v1",
+  "project_id": "ecg-study",
+  "reviews_dir": ".research-session/reviews",
+  "domains_dir": "domains",
+  "archive_dir": "archive",
+  "validation_dir": "validation",
+  "domain": "ecg"
+}

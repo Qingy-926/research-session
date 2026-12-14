@@ -16,6 +16,14 @@ standard-library scripts, no runtime dependencies, no telemetry.
 From the repository root, offline:
 
 ```bash
+python tools/check.py --quick      # compile, domain audit, contract smoke set
+python tools/check.py              # everything except the slow rendering suite
+python tools/check.py --all        # include tests marked slow
+```
+
+Plain `pytest` still works and runs every test:
+
+```bash
 python -m pytest tests -p no:cacheprovider -q -ra
 ```
 
@@ -57,21 +65,49 @@ Any contribution must preserve:
 - The three independent review points (before execution, before registration, before final
   reporting).
 - Evidence binding and input hashes; `review_completed` stays separate from `gate_passed`.
-- The send lock and the rule that ambiguous failures are never automatically resent.
-- The two-round ceiling per `review_id`; a new cycle requires an explicit user decision.
+- Append-only send intents, single-use replacements and no automatic resend.
+- A changed source and fresh successful verification covering it for each open blocker.
 - Budget, authorization, and data boundaries; passing a gate grants no new permission.
-- Refusal of unknown rule digests; compatibility must be registered and evidence revalidated.
+- Verification of original receipt and package bytes, including the pre-review prefix.
 
 ## Adding a skill
 
 1. Create `skills/<skill-name>/SKILL.md` with `name` and `description` front matter; the
-   directory name must equal the front-matter `name`.
+   directory name must equal the front-matter `name`. Use one concise English sentence
+   in plain ASCII describing the distinguishing request. Link to the canonical procedure
+   in the body. Do not put paths or workflow instructions in the description.
 2. Add a routing row to [the canonical entry](references/entry/research-session.md) only if the skill is user-facing.
-   This changes the rules digest: recompute it and update
-   `references/review/review-rules-compatibility.json`, documenting why the
-   digest changed and whether continuation is allowed.
 3. Update the README capability matrix and the version in both manifests when releasing.
-4. Add or update an offline test so the structural checks stay green.
+4. Add one distinct natural-language `prompt` and a discriminating set of English
+   `triggers` to [the trigger cases](evals/cases/skill-triggers.json). Run `python evals/run.py`.
+   This offline check verifies coverage, uniqueness and front matter, not model behavior.
+   For a host replay, send only the prompt in a fresh read-only session with the candidate
+   skills, without naming the expected skill. Check the native selection event and a
+   successful read of the linked candidate document. Record extra skills separately.
+
+## Adding a domain pack
+
+A domain pack carries judgment, templates and checks that belong to one research
+domain rather than to the core. Start from the scaffold:
+
+```bash
+python tools/new_domain.py my-domain --description "What this domain reviews"
+python tools/new_domain.py my-domain --description "..." --with-renderer
+python tools/check_domains.py --run-checks
+```
+
+Rules:
+
+1. A pack must not contain project numbers, absolute paths, real results or
+   project conclusions; `tests/test_domain_packs.py` enforces this.
+2. The core must not name a pack's templates. Register them in the pack's
+   `render/RENDERERS` and declare them in `templates/index.json`.
+3. Set `requires` when the pack depends on newer core behavior, and bump
+   `version` for any behavior change.
+4. Declare mechanical checks under `checks/`; they run only when the caller asks
+   (`domain check --run-checks`), so keep them offline and deterministic.
+5. Keep the pack's review criteria in `review.md`; see
+   [domain packs](docs/domains.md) for the full contract.
 
 ## Changing a contract
 

@@ -82,22 +82,7 @@ python "$PLUGIN_ROOT/scripts/audit_dispatch.py" \
   --point 1 --validate-report "<原始报告JSON或旧回执>" --previous "<上一轮原报告或回执>"
 ```
 
-首审省略 `--previous`。读取 `schema_validated` 及诊断；按证据成立的意见先整改。`report=null` 按[受控格式纠正](independent-review.md#首审报告的受控格式纠正)处理。
-
-### 受控格式纠正旁证
-
-取得覆盖格式纠正请求的用户授权。沿用 v1 批准时，按原批准核对请求上限。固定原回执 SHA 后运行：
-
-```bash
-python "$PLUGIN_ROOT/scripts/review_format.py" \
-  --receipt "<原包.md.review.json>" --expected-receipt-sha256 "<首次核对值>" \
-  --output "<同目录新文件.format-correction.json>" \
-  --responses-url "<原responses URL>" --model "<原model>" --dry-run
-```
-
-正式调用在有效授权内移除 `--dry-run`，使用 `xhigh`、cap ≤32768 和一次 HTTP，传送已保存报告与合同。原判词必须为待整改、不通过或未完成。纠正只处理 coverage 状态与关联，以及无损 locator 归一。规则未知、输入漂移、未闭合发送、缺终态、原件缺失或纠正不合格时保存 marker 并停止。用 `--corrected-previous` 绑定旁证准备增量包，保留原 round0，以内存中的 effective round1 为整改基线。详见[独立复核](independent-review.md#首审报告的受控格式纠正)。
-
-原复核指定 `--ledger-dir` 时，格式纠正及收尾沿用同一目录。若已保存完整响应，但旁证发布或台账登记中断，使用相同原回执、摘要和输出路径运行 `review_format.py --finish-format`，可补完本地收尾。缺少完整响应时保留认领，停止重试。
+首审省略 `--previous`。读取 `schema_validated` 及诊断；按证据成立的意见先整改。`report=null` 表示响应未形成可解析裁决；核对保存的原始响应后，按未完成发送处理（解除原意图或补做一次），不得把旧包全文重复送审。
 
 **人工兜底**（脚本 exit 2 且用户要求时）：
 

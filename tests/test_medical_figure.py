@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/medical_figure.py"
 SVG = {"s": "http://www.w3.org/2000/svg"}
@@ -132,6 +133,13 @@ def test_explicit_approved_table_is_opt_in(tmp_path, agreement):
     assert result.returncode == 0, result.stderr
     assert (output / "panel-1.csv").read_bytes() == (tmp_path / "private-input.csv").read_bytes()
     assert "private-input.csv" not in (output / "sources.json").read_text(encoding="utf-8")
+    command = [sys.executable, str(SCRIPT.with_name('figure.py')), 'check', str(output), '--json']
+    assert subprocess.run(command, capture_output=True).returncode == 0
+    manifest = json.loads((output / 'sources.json').read_bytes())
+    manifest['outputs']['panel-9.csv'] = manifest['outputs']['panel-1.csv']
+    (output / 'sources.json').write_text(json.dumps(manifest), encoding='utf-8')
+    checked = subprocess.run(command, capture_output=True, text=True)
+    assert checked.returncode == 2 and 'sources.json.outputs' in checked.stderr
 
 
 @pytest.mark.parametrize("kind", ["roc", "pr", "calibration", "confusion"])

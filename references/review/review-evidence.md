@@ -40,20 +40,7 @@ python "$PLUGIN_ROOT/scripts/review_prepare.py" "jobs.json"
 
 ### 按差异准备下一轮材料
 
-单包调用可加 `--material-plan "<plan.json>"`，使用完整的现成 `--inputs`，在项目权威 reviews 目录输出包及 `<包名>.materials.json`。计划将本轮主张和直接来源显式列出。来源应是可发送的 UTF-8 文本或已按本轮范围选定的证据片段。各路径以输入清单所在目录为基准，须列在该清单中。
-
-```json
-{
-  "point": 2,
-  "target": "project-verdict-registration",
-  "claims": [{"id": "M1", "text": "The result uses the declared endpoint.", "sources": ["metrics.json"]}],
-  "toolchain": ["analysis-config.json"],
-  "authorization": ["task-approval.json"],
-  "consumer": ["consumer-check.json"]
-}
-```
-
-首轮留存 `material_snapshot_sha256`，下一轮传 `--reuse-from <上轮材料快照> --expected-reuse-sha256 <留存摘要>`。把新增或改写的主张与直接来源写入本轮计划。准备与送审使用同一 `--reference` 和材料范围，查看 `submitted_sources` 与 `reused_sources`。
+用 `--previous` 指定上轮回执。派发时自动附上原判词。在草稿中逐项写明实际差异、受影响依赖和验证结果，并将所用原件和验证结果列入清单。见[整改流程](independent-review.md#任务内连续整改)。
 
 ## 原文从文件生成
 
@@ -128,4 +115,4 @@ python "$PLUGIN_ROOT/scripts/review_evidence.py" \
 
 ## 未通过的终点
 
-按[授权和累计整改](independent-review.md#授权和累计整改)核对进展；发送失败与已存响应走[查验与恢复](independent-review.md#发送中断后的查验与恢复)。
+按[授权和累计整改](independent-review.md#授权和累计整改)核对进展。发送失败与已存响应按[请求失败与本地收尾](independent-review.md#请求失败与本地收尾)处理。

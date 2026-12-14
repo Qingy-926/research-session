@@ -1,6 +1,6 @@
 # 版本、发布与回滚
 
-本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **8.1.1**。本机部署、公开发布及真实宿主调用分别验收。
+本文件说明 research-session 的版本号、发布、回滚与契约同步流程。当前源树版本为 **10.0.0**。本机部署、公开发布及真实宿主调用分别验收。
 
 ## 1. 语义化版本
 
@@ -54,7 +54,7 @@ Windows PowerShell：
 Get-FileHash .\dist\research-session-6.3.0.zip -Algorithm SHA256
 ```
 
-运行 `python tools/package_release.py --check-only` 检查两份清单的版本、24 个技能、三份角色适配器、入口所指正文与解包内容。`verify_archive()` 执行解包验收。
+运行 `python tools/package_release.py --check-only` 检查两份清单与包版本、运行时文件、24 个技能、三份角色适配器、入口所指正文与解包内容。`verify_archive()` 执行解包验收。
 
 CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × Python 3.10 / 3.13，只安装 pytest，默认离线执行；`tests/conftest.py` 会阻止非回环网络连接，需要真实 provider 的用例须同时设置 `RESEARCH_SESSION_ALLOW_LIVE=1` 与显式 provider 配置。GitHub Actions 状态以对应提交的运行记录为准；本机离线通过不代表在线 CI 已运行。
 
@@ -64,7 +64,7 @@ CI 定义在 `.github/workflows/ci.yml`：`windows-latest` / `ubuntu-latest` × 
 - 已有新版记录时，先在隔离项目/台账测试旧客户端的缓存复用、整改、新周期和离线回放等相关入口是否在发送前安全停止。任一入口不能安全拒绝时禁止恢复旧客户端运行，保留新版诊断入口及所有历史。不能只因旧 parser 拒绝 v2 就宣称回退安全。
 
 - 保留上一版本的发布目录与 SHA-256，回滚即切回旧目录或旧标签；不就地改写历史台账、回执或已生成的运行清单。
-- 规则摘要未知时一律拒绝续接；回滚后也必须重新核验原证据，不把旧结论当作当前通过，不重置轮次。
+- 回滚后重新核验原证据和当前合同。规则摘要用于追溯，不能替代材料核验或重置轮次。
 - 台账为只追加结构；回滚不得删除或就地修改记录。
 
 示例（`<old>` 为上一版本号）：

@@ -1,6 +1,10 @@
 ---
 name: run-to-ledger
-description: Use when the user names 执行登记 or wants to advance an authorized research run through evidence registration.
+description: Use to take an authorized experiment from execution through evidence checks to formal ledger registration.
 ---
 
-Read [执行登记](../../workflows/run-to-ledger/WORKFLOW.md) relative to this installed skill file.
+# run-to-ledger
+
+## Quick start
+
+Follow the [run-to-ledger instructions](../../workflows/run-to-ledger/WORKFLOW.md) for the procedure, evidence requirements and scope.

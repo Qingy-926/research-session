@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {"skill": "research-session", "triggers": ["resume a research project", "restore context"], "prompt": "接续上次的科研项目，先恢复上下文并说明当前断点。"},
+    {"skill": "research-copilot", "triggers": ["multi-stage research project", "next authorized deliverable"], "prompt": "请主导从选题到成稿的推进，判断当前阶段并交付下一项已获准的产物。"},
+    {"skill": "research-mentor", "triggers": ["diagnosing a bottleneck"], "prompt": "从导师角度判断我的研究卡在哪里，只给下一步建议。"},
+    {"skill": "research-scout", "triggers": ["generate candidate topics"], "prompt": "帮我在这个研究方向发散出五个候选课题并排序，暂不定案。"},
+    {"skill": "idea-to-prereg", "triggers": ["preregistration draft"], "prompt": "选题定案：把研究问题一路收敛到可供评议的预注册草稿。"},
+    {"skill": "research-grill", "triggers": ["open protocol decisions"], "prompt": "协议冻结前，逐项追问尚未决定的验收判据和停止条件。"},
+    {"skill": "innovation-design", "triggers": ["falsifiable contribution"], "prompt": "把我粗略的想法打磨成创新方案，写出机制和可证伪的预测。"},
+    {"skill": "innovation-stress-test", "triggers": ["counterexamples"], "prompt": "请设法推翻这个具体假说，给出反例和跨数据集失效条件。"},
+    {"skill": "novelty-and-baseline-review", "triggers": ["closest literature", "baseline comparisons"], "prompt": "对照最近邻文献核查首创性，看看基线比较是否公平。"},
+    {"skill": "claim-driven-experiment-design", "triggers": ["controls and ablations"], "prompt": "为这条主张设计能区分两种竞争解释的最小对照和消融实验。"},
+    {"skill": "paper-deep-reading", "triggers": ["single paper in depth"], "prompt": "带我精读这篇论文，讲清方法假设、实验逻辑和局限。"},
+    {"skill": "paper-source-audit", "triggers": ["original paper"], "prompt": "定位论文原文中的指标公式，逐项对照代码实现是否一致。"},
+    {"skill": "reproduction-preflight", "triggers": ["before a reproduction run"], "prompt": "复现实验开跑前检查数据、代码、协议、测试和本机资源是否就绪。"},
+    {"skill": "repro-audit", "triggers": ["end-to-end reproduction audit", "result discrepancies"], "prompt": "复现审计：从论文核源、代码、实验记录一直查到结果差异归因。"},
+    {"skill": "research-code-audit", "triggers": ["suspect result", "evaluation code"], "prompt": "分数异常偏高，沿预处理、训练、选模和评估代码查出首次出错的位置。"},
+    {"skill": "research-run", "triggers": ["explicitly authorized run", "frozen protocol"], "prompt": "只为这一次已授权的冻结实验准备启动命令和产物目录，不做登记。"},
+    {"skill": "run-to-ledger", "triggers": ["formal ledger registration"], "prompt": "执行登记：从已批准实验的执行、证据核对一路推进到正式总账登记。"},
+    {"skill": "experiment-matrix-audit", "triggers": ["experiment matrix", "missing runs"], "prompt": "核对每种方法和随机种子的组合，找漏跑、重复和分配变更。"},
+    {"skill": "metric-verdict-audit", "triggers": ["recompute metrics", "preregistered thresholds"], "prompt": "从原始结果重新计算指标，再对照预注册阈值判定是否达标。"},
+    {"skill": "research-verify", "triggers": ["independent read-only verification"], "prompt": "登记前独立只读核验冻结协议、运行产物和拟登记数字，不改动原件。"},
+    {"skill": "research-reviewer", "triggers": ["mock peer review"], "prompt": "投稿前模拟同行审稿，按严重程度列出整篇稿件的质疑、证据缺口和补救。"},
+    {"skill": "research-introduction", "triggers": ["paper introduction"], "prompt": "只改论文引言，理顺研究空白、动机和贡献边界。"},
+    {"skill": "research-log-governance", "triggers": ["research logs"], "prompt": "检查训练日志和代码快照的归档条件，保留原件，只出计划。"},
+    {"skill": "task-perspectives", "triggers": ["project premortem"], "prompt": "做一次项目失败预演，从跨学科视角找盲点和未验证的关键依赖。"}
+  ]
+}

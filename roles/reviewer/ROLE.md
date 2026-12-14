@@ -8,4 +8,4 @@
 
 按[主张与证据](../../references/claim-evidence.md)核支持范围、替代解释及整篇结论的一致性；有具体缺证时用[检索参考](../../references/retrieval-evidence.md)补原文。复核应带来外部证据或可核计算，不能用重复自省、投票或置信度代替；保持既有授权和复核轮次。
 
-结尾给出：当前能否支持目标论文表述、最能改变判断的一项实验、应收窄的主张。需要 ECG 特定检查时读 [领域档案](../../references/ecg-biometric-review.md)。
+结尾给出：当前能否支持目标论文表述、最能改变判断的一项实验、应收窄的主张。需要领域特定检查时，读取项目 `.research-session.json` 的 `domain` 对应 [`domains/<name>/review.md`](../../domains/ecg/review.md)；不要默认加载某个领域。`references/ecg-biometric-review.md` 只是领域档案指针。

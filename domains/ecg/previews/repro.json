@@ -1,0 +1,15 @@
+{
+  "previews": {
+    "auth-flow.png": "a0ced78e56ef48e6e353dbc15378570c49d15ddd771f33e597e6d8cf3c0e2154",
+    "cnn-2d.png": "6e454a52484b5c2d61e58d17e2f896a1e75dd2ced523588117554277a245ea2a",
+    "ecg-baseline.png": "d0df7c6be4fad1df7e4b3415e4909a9f957f7363216aadf43a0918235646ce69",
+    "ecg-fiducials.png": "c672ab32c7b77bcbd40d3e53bfee87e47eaa10337c458b061788ab3da0c26bca",
+    "ecg-stacked.png": "dc923465240ee2a15b5406c03098ff23f4bd5c9c91a70f3f43cb48cb20afa35a",
+    "ecg-waveform.png": "3fb40306d1a6fd527e40a578f8a1ef19f44b9168b94f3a774e59575dd63b94e7",
+    "eer-bars.png": "75806c5f9feab218350e2b36487e7609a3d05e5bb1fc589caa6db09b1d8561a2",
+    "eer-series.png": "4966407de70c77d28b6349604c251e9111b19d7190165949922cba6b98acb5bc",
+    "matrix.png": "2595ef38dc8791e27f4aa42bb9c9f7ab43e61c07568671d4e150bb129d268ebd",
+    "threshold-sweep.png": "a4c92dcd41c882647f335365fe58bc47485ac3492880e545fe60458c08b1996c"
+  },
+  "schema": "research-session/gallery-repro/v1"
+}

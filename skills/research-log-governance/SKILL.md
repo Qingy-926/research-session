@@ -1,6 +1,10 @@
 ---
 name: research-log-governance
-description: Use when auditing, summarizing, encoding-repairing, or safely archiving research logs and code snapshots without losing original evidence.
+description: Use to audit, summarize, repair, or archive research logs and code snapshots while preserving originals.
 ---
 
-Read [the canonical instructions](../../references/methods/research-log-governance.md) relative to this installed skill file.
+# research-log-governance
+
+## Quick start
+
+Follow the [research-log-governance instructions](../../references/methods/research-log-governance.md) for the procedure, evidence requirements and scope.

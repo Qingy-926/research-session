@@ -1,8 +1,8 @@
 {
   "name": "journal-classic",
   "label": "Classic journal figures (Times-family text)",
-  "templates": ["ecg-waveform", "roc", "ecg-stacked", "ecg-fiducials", "ecg-baseline",
-                "threshold-sweep", "eer-series", "eer-bars", "matrix", "auth-flow", "cnn-2d"],
+  "templates": ["flow", "roc"],
+  "allow_domains": true,
   "canvas": {"width_in": 7.16, "height_in": 3.1},
   "font": {"family": "serif", "stack": ["Times New Roman", "Liberation Serif", "DejaVu Serif"],
            "size": 9, "small": 8, "title": 9, "panel": 9, "min": 8},

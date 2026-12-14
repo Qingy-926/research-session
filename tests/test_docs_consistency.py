@@ -16,9 +16,11 @@ MANIFESTS = {
 REPO_URL = "https://github.com/Qingy-926/research-session"
 CHECKED_DOCS = (
     ROOT / "README.md",
-    ROOT / "docs" / "install.md",
-    ROOT / "docs" / "versioning-release.md",
-    ROOT / "docs" / "continuity-version-review.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+    ROOT / "references/ecg-biometric-review.md",
+    ROOT / "references/scientific-figures.md",
+    ROOT / "references/templates/gallery.md",
+    *sorted(ROOT.glob("domains/*/templates/gallery.md")),
     ROOT / "contracts" / "README.md",
 )
 BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -51,8 +53,8 @@ FORBIDDEN_CLAIMS = (
 STATUS_MARKERS = ("尚未", "候选", "not yet", "candidate")
 # Same set as tests/test_public_core.py; no speculative additions.
 # Split literals keep the public artifact free of the private tokens themselves.
-FORBIDDEN_TOKENS = ("huawei" "-curated", "HUA" "WEI", "project-" "028", "Project-" "028",
-                    "project-" "029", ".cc-" "switch", "gpt-" "6.2-sol", "gpt-" "5.6-sol",
+FORBIDDEN_TOKENS = ("huawei" "-curated", "HUA" "WEI",
+                    ".cc-" "switch", "gpt-" "6.2-sol", "gpt-" "5.6-sol",
                     "573" "21", "157" "21", "kind-nibbling-" "ladybug")
 
 
@@ -78,8 +80,10 @@ def test_skill_inventory_matches_readme_capability_matrix():
 
 
 def test_manifests_and_skill_version_agree():
+    from research_session import __version__
     manifests = {host: json.loads(read(path)) for host, path in MANIFESTS.items()}
     version = manifests["codex"]["version"]
+    assert version == __version__
     for host, manifest in manifests.items():
         assert manifest["version"] == version, host
         assert manifest["license"] == "Apache-2.0", host
@@ -160,6 +164,8 @@ def test_local_links_and_repo_paths_exist():
                 continue
             assert (doc.parent / relative).resolve().exists(), (doc.name, target)
 
+        if doc.name == "migration-8.md":  # Includes historical paths from before the move.
+            continue
         for token in BACKTICK.findall(text):
             token = token.strip()
             if not token or any(char.isspace() for char in token):
@@ -203,9 +209,11 @@ def test_no_unverified_release_claims():
 
 
 def test_public_docs_have_no_private_tokens():
-    targets = sorted(ROOT.glob("*.md"))
+    targets = sorted(ROOT.glob("*.md")) + sorted((ROOT / "references").rglob("*.md"))
     for directory in ("docs", ".github", "contracts"):
         targets += [path for path in sorted((ROOT / directory).rglob("*")) if path.is_file()]
     hits = [(str(path.relative_to(ROOT)), token) for path in targets
             for token in FORBIDDEN_TOKENS if token in read(path)]
+    hits.extend((str(path.relative_to(ROOT)), token) for path in targets
+                for token in re.findall(r"(?i)project-0\d{2}", read(path)))
     assert hits == []

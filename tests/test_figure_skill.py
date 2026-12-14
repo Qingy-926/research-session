@@ -8,9 +8,12 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/figure.py"
 EXAMPLES = ROOT / "references/templates/examples"
+ECG_EXAMPLES = ROOT / "domains/ecg/examples"
 
 
 def run(*arguments):
@@ -25,7 +28,7 @@ def test_list_styles_and_templates():
         assert name in styles.stdout
     templates = run("list", "templates")
     assert templates.returncode == 0, templates.stderr
-    for name in ("flow", "ecg-waveform", "roc"):
+    for name in ("flow", "roc"):
         assert name in templates.stdout
 
 
@@ -115,7 +118,8 @@ def test_compact_workflow_exports_print_geometry_and_preserves_fixture(tmp_path)
 def test_compact_plot_exports_at_print_size(tmp_path, name, size, title, labels, inputs):
     pytest.importorskip("matplotlib")
     output = tmp_path / "figure"
-    source = EXAMPLES / f"{name}.json"
+    base = ECG_EXAMPLES if name == "ecg-waveform" else EXAMPLES
+    source = base / f"{name}.json"
     result = run("render", source, output, "--style", "compact")
     assert result.returncode == 0, result.stdout + result.stderr
     assert {p.name for p in output.iterdir()} == {
@@ -124,7 +128,7 @@ def test_compact_plot_exports_at_print_size(tmp_path, name, size, title, labels,
     meta = json.loads((output / "figure-spec.json").read_text(encoding="utf-8"))
     assert (meta["width_in"], meta["height_in"]) == pytest.approx(size)
     assert meta["spec_sha256"] == sha256(source.read_bytes()).hexdigest()
-    assert meta["input_sha256"] == {path: sha256((EXAMPLES / path).read_bytes()).hexdigest() for path in inputs}
+    assert meta["input_sha256"] == {path: sha256((base / path).read_bytes()).hexdigest() for path in inputs}
     svg = ET.parse(output / f"{name}.svg").getroot()
     ns = {"s": "http://www.w3.org/2000/svg"}
     assert float(svg.attrib["width"].removesuffix("pt")) == pytest.approx(size[0] * 72)
@@ -197,7 +201,8 @@ def test_ecg_and_roc_examples(tmp_path):
     pytest.importorskip("matplotlib")
     for name in ("ecg-waveform", "roc"):
         output = tmp_path / name
-        result = run("render", EXAMPLES / f"{name}.json", output, "--style", "ieee")
+        base = ECG_EXAMPLES if name == "ecg-waveform" else EXAMPLES
+        result = run("render", base / f"{name}.json", output, "--style", "ieee")
         assert result.returncode == 0, result.stderr
         report = json.loads((output / "figure-check.json").read_text(encoding="utf-8"))
         assert report["status"] == "pass", report
@@ -239,9 +244,9 @@ def test_check_reports_existing_exports(tmp_path):
 
 def test_ecg_requires_a_calibrated_unit(tmp_path):
     pytest.importorskip("matplotlib")
-    spec = json.loads((EXAMPLES / "ecg-waveform.json").read_text(encoding="utf-8"))
+    spec = json.loads((ECG_EXAMPLES / "ecg-waveform.json").read_text(encoding="utf-8"))
     spec.pop("unit")
-    spec["signal"]["csv"] = str(EXAMPLES / "ecg-signal.csv")
+    spec["signal"]["csv"] = str(ECG_EXAMPLES / "ecg-signal.csv")
     source = tmp_path / "ecg.json"
     source.write_text(json.dumps(spec), encoding="utf-8")
     output = tmp_path / "figure"

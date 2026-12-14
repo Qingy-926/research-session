@@ -9,6 +9,7 @@ timestamp and file mode are fixed, and deflate uses a fixed compression level.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import io
 import json
@@ -17,6 +18,11 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
+
+if __name__ == "__main__" and not __package__:
+    from gallery import gallery_dirs, gallery_rows, preview_files, repro_manifest
+else:
+    from tools.gallery import gallery_dirs, gallery_rows, preview_files, repro_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "dist"
@@ -28,11 +34,14 @@ ROLE_IDS = ("lead", "executor", "reviewer")
 EXPECTED_SKILLS = 24
 
 INCLUDE_DIRS = (".codex-plugin", ".claude-plugin", "skills", "workflows", "roles", "scripts",
-                "references", "contracts", "assets", "hooks", "docs", ".github",
-                "tests", "tools")
+                "research_session", "domains", "references", "contracts", "assets", "hooks", "docs", ".github",
+                "tests", "tools", "evals")
 INCLUDE_FILES = ("LICENSE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",
-                 "SECURITY.md", "THIRD_PARTY_NOTICES.md", ".gitignore", "pytest.ini")
-REQUIRED_PATHS = INCLUDE_DIRS + INCLUDE_FILES
+                 "SECURITY.md", "THIRD_PARTY_NOTICES.md", ".gitignore", "pytest.ini", "pyproject.toml")
+REQUIRED_PATHS = INCLUDE_DIRS + INCLUDE_FILES + (
+    ".claude-plugin/marketplace.json", "hooks/hooks.json", "evals/run.py", "evals/cases/skill-triggers.json",
+    "references/templates/gallery.md", "references/templates/examples/build_gallery_previews.py", "tools/gallery.py",
+)
 
 EXCLUDE_DIR_NAMES = {".git", "dist", "__pycache__", ".pytest_cache", ".venv", "venv",
                      "env", ".research-session-runs"}
@@ -54,6 +63,11 @@ def artifact_version(root):
     claude = read_json(root / ".claude-plugin" / "plugin.json")["version"]
     if codex != claude:
         raise PackageError("manifest versions disagree: codex=%s claude=%s" % (codex, claude))
+    tree = ast.parse((root / 'research_session/__init__.py').read_bytes())
+    versions = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == '__version__' for t in node.targets)]
+    if versions != [codex]:
+        raise PackageError("package and manifest versions disagree")
     return codex
 
 
@@ -158,6 +172,40 @@ def verify_layered_payload(root: Path) -> None:
             raise PackageError(f"missing entry target: {expected}")
 
 
+def verify_galleries(root: Path) -> None:
+    """Require gallery previews whose bytes match the shipped repro manifest."""
+    root = root.resolve()
+    try:
+        grouped: dict[Path, list[Path]] = {}
+        for _, _, image in gallery_rows(root):
+            if not image.is_file():
+                raise PackageError(f"missing gallery preview: {image.relative_to(root).as_posix()}")
+            grouped.setdefault(image.parent, []).append(image)
+    except (ValueError, OSError) as exc:
+        raise PackageError(f"invalid gallery: {exc}") from exc
+    directories = set(gallery_dirs(root))
+    if set(grouped) != directories:
+        unmatched = sorted(path.relative_to(root).as_posix() for path in directories.symmetric_difference(grouped))
+        raise PackageError(f"unmatched gallery preview directories: {unmatched}")
+    for directory, previews in grouped.items():
+        relative = directory.relative_to(root).as_posix()
+        try:
+            recorded = repro_manifest(directory)
+        except ValueError as exc:
+            raise PackageError(str(exc)) from exc
+        actual = {path.name for path in previews}
+        disk = set(preview_files(directory))
+        if disk != actual:
+            raise PackageError(f"{relative}: missing {sorted(actual - disk)}, extra {sorted(disk - actual)}")
+        if set(recorded) != actual:
+            raise PackageError(
+                "%s/repro.json does not match its previews: missing %s, extra %s"
+                % (relative, sorted(actual - set(recorded)), sorted(set(recorded) - actual)))
+        for path in previews:
+            if digest_bytes(path.read_bytes()) != recorded[path.name]:
+                raise PackageError(f"gallery preview hash mismatch: {path.relative_to(root).as_posix()}")
+
+
 def verify_archive(payload, version, expected_names):
     with tempfile.TemporaryDirectory(prefix="research-session-verify-") as tmp:
         target = Path(tmp)
@@ -168,6 +216,12 @@ def verify_archive(payload, version, expected_names):
             archive.extractall(target)
         if names != expected_names:
             raise PackageError("archive entries do not match the sorted source list")
+        runtime = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'research_session').rglob('*.py')}
+        if missing := runtime.difference(names):
+            raise PackageError(f"missing runtime files: {sorted(missing)}")
+        for source in ROOT.glob("domains/*/templates/gallery.md"):
+            if source.relative_to(ROOT).as_posix() not in names:
+                raise PackageError(f"missing domain gallery: {source.relative_to(ROOT)}")
         for name in names:
             relative = PurePosixPath(name)
             reason = exclusion_reason(relative)
@@ -181,6 +235,7 @@ def verify_archive(payload, version, expected_names):
             raise PackageError("extracted manifest version %s differs from %s"
                                % (extracted_version, version))
         verify_layered_payload(target)
+        verify_galleries(target)
         for relative in expected_names:
             extracted = target / relative
             if digest_bytes(extracted.read_bytes()) != digest_bytes(

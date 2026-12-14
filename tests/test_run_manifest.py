@@ -1,21 +1,15 @@
-import importlib.util
 import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from support import load_package
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 SENSITIVE_ENV = ("RESEARCH_SESSION_PROVIDER_CONFIG", "RESEARCH_SESSION_RESPONSES_URL",
                  "RESEARCH_SESSION_MODEL", "RESEARCH_SESSION_API_KEY", "RESEARCH_SESSION_API_KEY_ENV")
-
-
-def load_script(module_name, filename):
-    spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / filename)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def clear_provider_env(monkeypatch):
@@ -25,7 +19,7 @@ def clear_provider_env(monkeypatch):
 
 @pytest.fixture
 def manifest_module():
-    return load_script("run_manifest_under_test", "run_manifest.py")
+    return load_package("run_manifest")
 
 
 def test_redact_removes_bearer_and_secret_shaped_values(manifest_module, monkeypatch):
@@ -56,9 +50,9 @@ def test_manifest_is_written_only_when_the_env_var_is_set(manifest_module, tmp_p
 
 
 def test_audit_dispatch_writes_a_manifest_only_on_opt_in(tmp_path, monkeypatch):
-    dispatch = load_script("manifest_audit_dispatch", "audit_dispatch.py")
+    dispatch = load_package("audit_dispatch")
     clear_provider_env(monkeypatch)
-    monkeypatch.setattr(dispatch, "_request_with_deadline",
+    monkeypatch.setattr(dispatch, "request_with_deadline",
                         lambda *args, **kwargs: pytest.fail("network attempted"))
     monkeypatch.setattr(dispatch.sys, "argv", ["audit_dispatch.py", "--probe"])
     monkeypatch.delenv("RESEARCH_SESSION_RUN_MANIFEST_DIR", raising=False)

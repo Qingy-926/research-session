@@ -1,0 +1,5 @@
+{
+  "exit": 2,
+  "stderr": "",
+  "stdout": "{\"decision\": \"未完成\", \"disposition\": \"incomplete_stop\", \"error\": \"provider_not_configured\", \"gate_passed\": false, \"ok\": false, \"request_started\": false, \"review_completed\": false, \"review_counted\": false, \"stage\": \"probe\"}"
+}

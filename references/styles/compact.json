@@ -1,7 +1,8 @@
 {
   "name": "compact",
   "label": "Compact research figures (Georgia headings)",
-  "templates": ["flow", "ecg-waveform", "roc"],
+  "templates": ["flow", "roc"],
+  "allow_domains": true,
   "canvas": {"width_in": 7.16, "height_in": 1.909333333333333},
   "font": {
     "family": "sans-serif",
@@ -42,7 +43,6 @@
   "grayscale_min_delta": 0.10,
   "template_defaults": {
     "flow": {"layout": "compact"},
-    "ecg-waveform": {"layout": "compact"},
     "roc": {"layout": "compact"}
   }
 }

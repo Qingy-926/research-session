@@ -9,8 +9,16 @@ must also require an explicit provider configuration (see CONTRIBUTING.md).
 import ipaddress
 import os
 import socket
+import sys
+from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+for entry in (str(ROOT), str(TESTS)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
 ALLOW_LIVE_ENV = "RESEARCH_SESSION_ALLOW_LIVE"
 LOOPBACK_NAMES = {"localhost"}

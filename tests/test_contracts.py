@@ -1,28 +1,21 @@
 import argparse
 import ast
 import graphlib
-import importlib.util
 import json
 import re
-import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract_support
+from support import load_package
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"
-SCRIPTS = ROOT / "scripts"
+PACKAGE = ROOT / "research_session"
+REVIEW_DIR = PACKAGE / "review"
 CONTRACT_FILES = ("provider-adapter.v1.json", "run-manifest.v1.json", "recovery.v1.json")
-
-
-def load_script(module_name, filename):
-    spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / filename)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def contract(name):
@@ -31,12 +24,12 @@ def contract(name):
 
 @pytest.fixture(scope="module")
 def dispatch():
-    return load_script("contracts_audit_dispatch", "audit_dispatch.py")
+    return load_package("audit_dispatch")
 
 
 @pytest.fixture(scope="module")
 def manifest_module():
-    return load_script("contracts_run_manifest", "run_manifest.py")
+    return load_package("run_manifest")
 
 
 def test_contract_files_declare_their_version_and_id():
@@ -56,7 +49,7 @@ def test_provider_schema_matches_the_keys_the_script_accepts(dispatch, tmp_path)
                      encoding="utf-8")
     args = argparse.Namespace(provider_config=str(extra), responses_url=None, port=None, api_key_env=None)
     with pytest.raises(dispatch.ProviderNotConfigured):
-        dispatch._provider_config(args)
+        dispatch.provider_config(args)
     assert contract_support.validate(schema, {"url": "https://provider.example/v1/responses",
                                               "model": "fixture-model", "provider": "fixture-provider",
                                               "api_key_env": "FIXTURE_PROVIDER_TOKEN"}) == []
@@ -100,13 +93,25 @@ def test_run_manifest_build_validates_and_round_trips(manifest_module, tmp_path)
 
 
 def review_dependencies():
+    sources = {"research_session.audit_dispatch": PACKAGE / "audit_dispatch.py"}
+    for path in REVIEW_DIR.glob("*.py"):
+        name = "research_session.review" if path.stem == "__init__" else f"research_session.review.{path.stem}"
+        sources[name] = path
     graph = {}
-    for path in [SCRIPTS / "audit_dispatch.py", *SCRIPTS.glob("review_*.py")]:
-        tree = ast.parse(path.read_bytes())
-        imports = {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names}
-        imports.update(node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
-        assert "audit_dispatch" not in imports, path.name
-        graph[path.stem] = {name for name in imports if name and name.startswith("review_")}
+    for name, path in sources.items():
+        package = name if path.stem == "__init__" else name.rpartition(".")[0]
+        imports = set()
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                imports.update(item.name for item in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                base = resolve_name("." * node.level + (node.module or ""), package)
+                for item in node.names:
+                    target = f"{base}.{item.name}"
+                    imports.add(target if target in sources else base)
+        assert not {"audit_dispatch", "research_session.audit_dispatch"} & imports, path
+        assert not any(mod.startswith(("scripts", "review_")) for mod in imports), path
+        graph[name] = imports & sources.keys()
     return graph
 
 
@@ -114,23 +119,16 @@ def test_review_layers_are_acyclic_and_do_not_import_dispatch():
     graphlib.TopologicalSorter(review_dependencies()).prepare()
 
 
-def test_review_components_covered_by_both_inventories(dispatch):
-    import rule_sources
-    components = set(rule_sources.REVIEW_COMPONENTS)
-    graph = review_dependencies()
-    reachable = {"audit_dispatch", "review_format", "review_prepare"}
-    for module in reversed(list(graphlib.TopologicalSorter(graph).static_order())):
-        if module in reachable:
-            reachable.update(graph[module])
-    assert {name + ".py" for name in reachable} <= set(dispatch.review_evidence.MATERIAL_TOOLCHAIN)
-    assert {"scripts/" + name for name in components} <= set(rule_sources.RULE_FILES)
-    assert all((SCRIPTS / name).is_file() for name in components)
+def test_receipt_schemas_match_the_reader():
+    from research_session.review import SCHEMA, LEGACY_SCHEMAS
+
+    assert set(contract("review-context.v1.json")["receipt_schemas"]) == {SCHEMA, *LEGACY_SCHEMAS}
 
 
 def test_recovery_enums_match_the_scripts_real_output():
     recovery = contract("recovery.v1.json")
-    dispatch_text = "\n".join((SCRIPTS / filename).read_text(encoding="utf-8") for filename in (
-        "audit_dispatch.py", "review_maintenance.py", "review_transport.py", "review_local.py", "review_publication.py",
+    dispatch_text = "\n".join((PACKAGE / filename).read_text(encoding="utf-8") for filename in (
+        "audit_dispatch.py", "review/maintenance.py", "review/transport.py", "review/local.py", "review/publication.py",
     ))
     # Receipt context stages describe the review, not CLI/error stages.
     context_stages = set(contract("review-context.v1.json")["review_stages"])
@@ -138,8 +136,8 @@ def test_recovery_enums_match_the_scripts_real_output():
     stages |= set(re.findall(r'_(?:fail|validation)\(\s*"([a-z_]+)"', dispatch_text))
     stages -= context_stages
     assert stages == set(recovery["dispatch_stages"])
-    ledger_text = "\n".join((SCRIPTS / name).read_text(encoding="utf-8") for name in (
-        "review_ledger.py", "review_claim.py", "review_history.py",
+    ledger_text = "\n".join((REVIEW_DIR / name).read_text(encoding="utf-8") for name in (
+        "ledger.py", "claim.py", "history.py",
     ))
     ledger_stages = set(re.findall(r'return\s+\("([a-z_]+)",', ledger_text))
     assert ledger_stages == set(recovery["ledger_stages"])
@@ -148,7 +146,7 @@ def test_recovery_enums_match_the_scripts_real_output():
     assert set(recovery["fixture_stages"]) <= stages
     for code in recovery["provider_error_codes"]:
         assert '"%s"' % code in dispatch_text
-    continuity_text = (SCRIPTS / "review_continuity.py").read_text(encoding="utf-8")
+    continuity_text = (REVIEW_DIR / "continuity.py").read_text(encoding="utf-8")
     for disposition in recovery["receipt_dispositions"]:
         literal = '"%s"' % disposition
         assert literal in dispatch_text or literal in continuity_text, disposition

@@ -1,6 +1,10 @@
 ---
 name: innovation-stress-test
-description: Use when trying to falsify a specific research idea, challenge its novelty or transferability, or predict how reviewers might attack it.
+description: Use to challenge a specific hypothesis with counterexamples, alternative mechanisms, and limits on transfer.
 ---
 
-Read [the canonical instructions](../../references/methods/innovation-stress-test.md) relative to this installed skill file.
+# innovation-stress-test
+
+## Quick start
+
+Follow the [innovation-stress-test instructions](../../references/methods/innovation-stress-test.md) for the procedure, evidence requirements and scope.

@@ -1,7 +1,6 @@
 import argparse
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 import pathlib
@@ -11,9 +10,9 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("dispatch_provider_test", ROOT / "scripts" / "audit_dispatch.py")
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
+# Load the implementation module itself: monkeypatching the compatibility shim in
+# scripts/ would not reach the functions bound to the package module globals.
+import research_session.audit_dispatch as m
 
 
 class ResponsesProviderTest(unittest.TestCase):
@@ -78,7 +77,7 @@ class ResponsesProviderTest(unittest.TestCase):
             return 200, "secret-fixture"
 
         route = m.responses_route(self.args(), "fixture-review-model")
-        with patch.object(m, "_request_with_deadline", side_effect=request):
+        with patch.object(m, "request_with_deadline", side_effect=request):
             status, raw = m.responses_post(route, "secret-fixture", 5, "fixture", 512, True, "xhigh")
         self.assertEqual(status, 200)
         self.assertEqual(raw, "[redacted]")
@@ -119,10 +118,10 @@ class ResponsesProviderTest(unittest.TestCase):
             self.assertFalse(result["gate_passed"])
             self.assertEqual(result["failure_kind"], "response_incomplete")
             self.assertEqual(result["upstream"]["code"], "fixture_failure")
-            self.assertEqual(len(list(reviews.glob("*.attempt-*.json"))), 1)
+            self.assertEqual(len(list(reviews.glob("*.attempt-*.json"))), 0)
 
     def test_request_does_not_follow_redirect(self):
-        self.assertTrue(issubclass(m.NoRedirect, m.urllib.request.HTTPRedirectHandler))
+        self.assertTrue(issubclass(m.NoRedirect, m.review_transport.urllib.request.HTTPRedirectHandler))
         self.assertIsNone(m.NoRedirect().redirect_request(None, None, 302, "", {}, "http://example.com"))
 
 

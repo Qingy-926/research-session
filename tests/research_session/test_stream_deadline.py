@@ -2,7 +2,6 @@ import contextlib
 import hashlib
 import http.server
 import io
-import importlib.util
 import json
 import pathlib
 import ssl
@@ -14,9 +13,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('stream_deadline_dispatch', ROOT / 'scripts' / 'audit_dispatch.py')
-dispatch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(dispatch)
+import research_session.audit_dispatch as dispatch
 
 
 class StreamHandler(http.server.BaseHTTPRequestHandler):
@@ -97,7 +94,7 @@ class StreamDeadlineTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 1.2)
 
     def test_slow_dns_returns_at_deadline_without_sending_later(self):
-        getaddrinfo = dispatch.socket.getaddrinfo
+        getaddrinfo = dispatch.review_transport.socket.getaddrinfo
         entered = threading.Event()
         resume = threading.Event()
         before = StreamHandler.requests
@@ -107,7 +104,7 @@ class StreamDeadlineTest(unittest.TestCase):
             resume.wait(2)
             return getaddrinfo(*args, **kwargs)
 
-        with patch.object(dispatch.socket, "getaddrinfo", resolve):
+        with patch.object(dispatch.review_transport.socket, "getaddrinfo", resolve):
             try:
                 start = time.monotonic()
                 with self.assertRaises(TimeoutError):
@@ -187,7 +184,7 @@ class StreamDeadlineTest(unittest.TestCase):
 
             worker = threading.Thread(target=stall_tls)
             worker.start()
-            choose = dispatch.socket.getaddrinfo
+            choose = dispatch.review_transport.socket.getaddrinfo
             observed = []
             wrap = ssl.SSLContext.wrap_socket
 
@@ -201,7 +198,7 @@ class StreamDeadlineTest(unittest.TestCase):
 
             route = {"url": f"https://127.0.0.1:{port}/responses", "wire_model": "fixture"}
             try:
-                with (patch.object(dispatch.socket, "getaddrinfo", slow_dns),
+                with (patch.object(dispatch.review_transport.socket, "getaddrinfo", slow_dns),
                       patch.object(ssl.SSLContext, "wrap_socket", record_tls)):
                     start = time.monotonic()
                     with self.assertRaises(TimeoutError):
@@ -256,16 +253,10 @@ class StreamDeadlineTest(unittest.TestCase):
             self.assertFalse(data['gate_passed'])
             self.assertEqual(StreamHandler.requests, 1)
             self.assertEqual(pack.read_text(encoding='utf-8'), 'fixture')
-            self.assertEqual(len(list(reviews.glob('.review-send-*.lock'))), 1)
             self.assertFalse((reviews / 'pack.md.review.json').exists())
-            self.assertEqual(len(list(reviews.glob('*.attempt-*.json'))), 1)
+            self.assertEqual(len(list(reviews.glob('*.attempt-*.json'))), 0)
 
 class ResponseContractTest(unittest.TestCase):
-    def test_prior_transport_version_can_continue_only_with_explicit_binding(self):
-        binding = dispatch.rules_binding(str(ROOT / 'references/review' / 'codex-review-pack.md'))
-        old = 'bc3bc3a47b5de01aa2e459b85076cffbf15cdb3de8e6023cc9d14aa80852e901'
-        self.assertEqual(dispatch.compatible_rules_transition(old, binding)['previous_rules_sha256'], old)
-
     def test_completed_response_with_final_text_and_no_deltas_is_read(self):
         event = {'type': 'response.completed', 'response': {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'final review fixture'}]}]}}
         raw = 'event: response.completed\ndata: ' + json.dumps(event) + '\n\n'

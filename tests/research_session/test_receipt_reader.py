@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -12,9 +11,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("reader_dispatch", ROOT / "scripts/audit_dispatch.py")
-dispatch = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(dispatch)
+import research_session.audit_dispatch as dispatch
 
 
 class ReceiptReaderTest(unittest.TestCase):
@@ -161,15 +158,13 @@ class ReceiptReaderTest(unittest.TestCase):
         missing = self.directory / "scientific-source-must-not-be-opened.json"
         self.receipt["binding"]["files"] = [dict(path=str(missing), sha256="f" * 64)]
         self.save()
-        reader = ROOT / "scripts/review_receipt.py"
-        code = ("import sys,pathlib; p=pathlib.Path(sys.argv[1]); "
-                "ns={'__file__':str(p),'__name__':'isolated_reader'}; "
-                "exec(compile(p.read_bytes(),str(p),'exec'),ns); "
-                "r=ns['inspect_receipt'](sys.argv[2],7); "
+        code = ("import sys; sys.path.insert(0,sys.argv[1]); "
+                "from research_session.review.reader import inspect_receipt; "
+                "r=inspect_receipt(sys.argv[2],7); "
                 "assert r['receipt']['report']['decision']=='通过'; "
                 "assert 'approved' not in r and 'gate_passed' not in r")
         result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code,
-                                 str(reader), str(self.path)], capture_output=True, timeout=15)
+                                 str(ROOT), str(self.path)], capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(missing.exists())
 

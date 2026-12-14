@@ -1,6 +1,10 @@
 ---
 name: reproduction-preflight
-description: Use before a paper reproduction run to verify the actual code, data, protocol, tests, exclusions, and local resource evidence.
+description: Use before a reproduction run to check code, data, protocol, tests, exclusions, and available resources.
 ---
 
-Read [the canonical instructions](../../references/methods/reproduction-preflight.md) relative to this installed skill file.
+# reproduction-preflight
+
+## Quick start
+
+Follow the [reproduction-preflight instructions](../../references/methods/reproduction-preflight.md) for the procedure, evidence requirements and scope.

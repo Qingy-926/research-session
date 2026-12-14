@@ -1,5 +1,5 @@
-import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -12,9 +12,7 @@ DISPATCH = PLUGIN_ROOT / "scripts" / "audit_dispatch.py"
 
 
 def load_dispatch():
-    spec = importlib.util.spec_from_file_location("public_core_dispatch", DISPATCH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    import research_session.audit_dispatch as module
     return module
 
 
@@ -23,7 +21,7 @@ def test_online_review_requires_explicit_provider_without_network(tmp_path, monk
     monkeypatch.delenv("RESEARCH_SESSION_RESPONSES_URL", raising=False)
     monkeypatch.delenv("RESEARCH_SESSION_PROVIDER_CONFIG", raising=False)
     monkeypatch.delenv("RESEARCH_SESSION_MODEL", raising=False)
-    monkeypatch.setattr(dispatch, "_request_with_deadline", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("network attempted")))
+    monkeypatch.setattr(dispatch, "request_with_deadline", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("network attempted")))
     monkeypatch.setattr(dispatch.sys, "argv", ["audit_dispatch.py", "--probe"])
     with __import__("pytest").raises(SystemExit) as stopped:
         dispatch.main()
@@ -54,14 +52,17 @@ def test_provider_config_binds_public_route_and_reads_secret_only_from_env(tmp_p
 def test_public_runtime_has_no_private_machine_defaults():
     paths = [
         DISPATCH,
+        *(PLUGIN_ROOT / "research_session").rglob("*.py"),
         PLUGIN_ROOT / "references" / "plugin-invocation.md",
         PLUGIN_ROOT / "references" / "local-method-library.md",
     ]
-    forbidden = ("huawei" "-curated", "HUA" "WEI", "project-" "028", "Project-" "028",
-                 "project-" "029", ".cc-" "switch", "gpt-" "6.2-sol", "gpt-" "5.6-sol",
+    forbidden = ("huawei" "-curated", "HUA" "WEI",
+                 ".cc-" "switch", "gpt-" "6.2-sol", "gpt-" "5.6-sol",
                  "573" "21", "157" "21", "kind-nibbling-" "ladybug")
     hits = [(str(path.relative_to(PLUGIN_ROOT)), token) for path in paths
             for token in forbidden if token in path.read_text(encoding="utf-8")]
+    hits.extend((str(path.relative_to(PLUGIN_ROOT)), token) for path in paths
+                for token in re.findall(r"(?i)project-0\d{2}", path.read_text(encoding="utf-8")))
     assert hits == []
 
 

@@ -1,6 +1,10 @@
 ---
 name: novelty-and-baseline-review
-description: Use when checking whether a claimed research gap is genuinely supported by nearby literature or whether baselines and comparison conditions are fair.
+description: Use to check novelty against the closest literature and assess whether baseline comparisons are fair.
 ---
 
-Read [the canonical instructions](../../references/methods/novelty-and-baseline-review.md) relative to this installed skill file.
+# novelty-and-baseline-review
+
+## Quick start
+
+Follow the [novelty-and-baseline-review instructions](../../references/methods/novelty-and-baseline-review.md) for the procedure, evidence requirements and scope.

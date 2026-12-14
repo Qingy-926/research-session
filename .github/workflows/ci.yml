@@ -35,7 +35,13 @@ jobs:
       - name: Compile Python sources
         env:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
-        run: python -m compileall -q skills scripts tests tools
+        run: python -m compileall -q skills scripts research_session tests tools
+
+      - name: Static checks and CLI contracts
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: |
+          python -m pip install --disable-pip-version-check ruff==0.11.12 pyright==1.1.401
+          python tools/check.py --quick --lint
 
       - name: Skill discovery and contracts
         run: python -m pytest tests/test_dual_host.py tests/test_contracts.py tests/test_run_manifest.py -q

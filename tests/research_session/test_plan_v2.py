@@ -1,5 +1,6 @@
 """Exercise the v2 plan and its approval through the guard CLI."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -7,8 +8,18 @@ from pathlib import Path
 
 import pytest
 
-from test_authorization_v2 import pin, write_json
 from test_session_guard import default_actions, invoke, start
+
+
+def pin(path):
+    path = Path(path)
+    return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 def records(tmp_path, edit=None):

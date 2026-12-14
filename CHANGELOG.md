@@ -8,6 +8,36 @@ record actual public publication dates; local-only entries label their source
 dates explicitly. Neither local acceptance nor public publication verifies real
 online calls through a host/provider.
 
+## [10.0.0] - Unreleased
+
+- Reduce large-evidence memory: hash files as streams, reuse verified source bytes within one pack lint, and read a receipt package once while keeping the appendix for `raw_report` checks. A malformed legacy `.review-project.json` now fails with a clear `ValueError`.
+- Preview history scans the authoritative reviews directory instead of the whole project tree; full reconciliation remains available through `backfill`.
+- Add `python -m research_session --version` and list command purposes in the top-level help.
+- Breaking: failed requests report an error without writing to the review ledger or consuming a round. Remove `--resolve-ledger` and `--replaces`. Confirm that the fault has cleared before each retry. Concurrent requests can still incur duplicate billing.
+- An ordinary rerun recovers the saved valid response before issuing another request. New publication and local recovery share a write lock and accept one receipt per object, point, cycle, revision and round.
+- Breaking: material binding is per request. Authorization records carry scope only; version reviews need `version_changes` rows but no diffs, snapshots, consumer checks or exhaustive accounting of every controlled file.
+- Breaking: remove format-correction, deadlock/fixture correction, cycle aliases, project-copy reconciliation and coverage-completeness gating. Historical receipts remain readable; old recovery records are read-only history.
+- Keep the append-only ledger, receipt lineage, package prefix verification and exit-code/`gate_passed` semantics. Record remediation by finding ID in the review package and bind the actual evidence in the input manifest.
+- Ordinary approval covers the project, objects, points and any specified recipient. Only autonomous plans need a plan digest in `scope.materials`. Migrate v1 approvals before sending. Keep historical records intact.
+- Fix stale verdict reuse and version-parent replay. `--finish-review` remains an explicit local-only compatibility command.
+- Derive the rules digest from operative prompts, checklists and the two-gate check. Remove the compatibility registry and duplicate implementation inventory. The three report contracts are unchanged.
+
+## [9.0.0] - Unreleased
+
+- Allow a verified v2 replacement event to refresh both approval references on an interrupted initial version review. Preserve frozen remediation permissions and all material bindings. Recheck recovery revocation and saved responses before replacement transport, and isolate in-process dispatch state across concurrent calls.
+- Add the optional project profile `.research-session.json` (`project_id`, `reviews_dir`, `domains_dir`, `domain`). The core no longer assumes one project's directory layout; legacy layouts keep working.
+- Discover domain packs from the project's `domains_dir` first and the shipped `domains/` second. A project pack shadows a shipped pack of the same name, and `domain list` reports the resolved source. A manifest `requires` value refuses to load a pack that needs a newer core.
+- Move the six remaining domain figure templates and their definitions out of `references/templates/`. The core gallery now ships only `flow` and `roc`; `figure list templates --all` and `--domain <name>` show installed packs. Style template allowlists gain `allow_domains`.
+- Add `domain check`, `tools/check_domains.py` and `tools/new_domain.py`. The audit compares declared templates against `RENDERERS`; scaffolding starts as review criteria and can add a runnable example template.
+- Replace the duplicated `previews/repro/*.png` copies with `repro.json` SHA-256 manifests. The release verifier checks preview hashes and manifest coverage instead of comparing a second copy of the bytes.
+- Mark the rendering suites `slow`. `tools/check.py` excludes them by default, `--all` includes them, and the domain audit runs on every gate.
+
+- Move domain figure drawing into `domains/<name>/render/`, named by the pack manifest. The core figure registry loads that module on demand and no longer names a domain template; exported bytes are unchanged for the shipped ECG examples.
+
+- Move implementations into `research_session` with a unified module CLI. Retain `scripts/*.py` for one release cycle. Material reuse now pins repository-relative package paths; regenerate old proofs.
+
+- Read and write one review receipt schema: `research-session/review` with `format: 1`. Ordinary and version-chain receipts share the same layout; `lineage.parent` is optional. Existing v1/v2 receipts remain readable through a compatibility adapter. The material `revision` and its parent chain stay explicit; only the schema identity is unified.
+
 ## [8.1.1] - 2026-12-13
 
 - Normalize local preflight path comparisons and diagnostic paths for Windows 8.3 short names. Windows offline tests no longer fail when the temporary project path contains an 8.3 alias.

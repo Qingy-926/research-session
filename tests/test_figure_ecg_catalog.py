@@ -7,10 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from tools.gallery import gallery_rows
+
+pytestmark = pytest.mark.slow
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPT = SKILL / "scripts/figure.py"
-TEMPLATES = SKILL / "references/templates"
+GALLERY = SKILL / "domains/ecg/examples/ecg-gallery"
 SVG = {"s": "http://www.w3.org/2000/svg"}
 CATALOG = [
     ("ecg-stacked", "Repro record B", ("record-a.csv", "record-b.csv", "peaks.csv")),
@@ -26,8 +29,7 @@ CATALOG = [
 
 
 def test_grayscale_grid_text_fails_for_in_plot_legend_and_annotation(monkeypatch):
-    monkeypatch.syspath_prepend(str(SKILL / "scripts"))
-    from figure_kit import _grid_text_check, plt
+    from research_session.figures.kit import _grid_text_check, plt
 
     fig, ax = plt.subplots()
     try:
@@ -56,17 +58,71 @@ def cli(*args):
 
 
 def test_all_ecg_templates_are_listed_with_runnable_examples():
-    result = cli("list", "templates")
-    assert result.returncode == 0, result.stderr
-    names = {line.split()[0] for line in result.stdout.splitlines()[1:] if line.strip()}
-    assert {item[0] for item in CATALOG} <= names
-    for name, _, _ in CATALOG:
-        assert f"example: examples/ecg-gallery/{name}.json" in result.stdout
+    from references.templates.examples.build_gallery_previews import gallery_specs
+    from research_session import domains
+    from research_session.figures.bundle import list_templates, template_definition
+    from research_session.figures.kit import load_template_defaults
+
+    entries = {entry["name"]: entry for entry in list_templates(include_domains=True)}
+    specs = dict(gallery_specs())
+    ecg = {item[0] for item in CATALOG} | {"ecg-waveform"}
+    assert specs.keys() <= entries.keys()
+    assert {name for name, path in specs.items() if path.is_relative_to(GALLERY.parent)} == ecg
+    assert specs["ecg-waveform"] == GALLERY.parent / "ecg-waveform.json"
+    assert {specs[name] for name in ecg} == set(domains.load("ecg").examples)
+    for name, spec in specs.items():
+        assert template_definition(name).is_file()
+        entry = entries[name]
+        if entry["examples"]:
+            root = Path(entry.get("_root", SKILL / "references/templates"))
+            assert spec in {(root / example).resolve() for example in entry["examples"]}
+        load_template_defaults(name)
+
+
+def test_core_templates_do_not_require_domain_manifests(tmp_path, monkeypatch):
+    from research_session import domains
+    from research_session.figures import bundle
+
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken/manifest.json").write_text("invalid", encoding="utf-8")
+    monkeypatch.setattr(domains, "roots_from_cwd", lambda start=None: (tmp_path,))
+    assert bundle.template_definition("flow").is_file()
+    assert bundle.domain_template_names() == set()
+
+
+@pytest.mark.parametrize("example", ["workflow-digits", "roc"])
+def test_core_export_with_broken_optional_pack(tmp_path, monkeypatch, example):
+    from research_session.figures.kit import render
+
+    broken = tmp_path / "domains/broken"
+    broken.mkdir(parents=True)
+    (broken / "manifest.json").write_text("invalid", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "bundle"
+    report = render(SKILL / f"references/templates/examples/{example}.json", out, "compact")
+    assert report["status"] != "fail"
+    assert (out / "figure-spec.json").is_file()
+
+
+def test_gallery_ignores_other_json_and_rejects_duplicate_names(tmp_path):
+    core = tmp_path / "references/templates"
+    pack = tmp_path / "domains/demo"
+    core.mkdir(parents=True)
+    (pack / "examples").mkdir(parents=True)
+    (pack / "examples/other.json").write_text('[]', encoding="utf-8")
+    row = "| `flow` | ![Preview](flow.png) | [JSON](example.json) | Demo |"
+    (core / "gallery.md").write_text(row, encoding="utf-8")
+    (core / "example.json").write_text('{"template":"flow"}', encoding="utf-8")
+    assert [name for name, _, _ in gallery_rows(tmp_path)] == ["flow"]
+    (pack / "templates").mkdir()
+    (pack / "templates/gallery.md").write_text(row, encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate gallery output flow"):
+        list(gallery_rows(tmp_path))
 
 
 @pytest.mark.parametrize("name,label,inputs", CATALOG, ids=[item[0] for item in CATALOG])
 def test_catalog_example_exports_editable_svg_and_checked_bundle(tmp_path, name, label, inputs):
-    example = TEMPLATES / "examples/ecg-gallery" / f"{name}.json"
+    example = next(spec for template, spec, _ in gallery_rows(SKILL) if template == name)
     out = tmp_path / "export"
     result = cli("render", example, out)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -118,7 +174,7 @@ def test_eer_accepts_replacement_tables_and_identifies_input_units(tmp_path):
 
 
 def test_threshold_sweep_rejects_roc_only_eer_overlay(tmp_path):
-    example = TEMPLATES / "examples/ecg-gallery/threshold-sweep.json"
+    example = GALLERY / "threshold-sweep.json"
     spec = json.loads(example.read_text(encoding="utf-8"))
     for item in spec["series"]:
         item["csv"] = str(example.parent / item["csv"])

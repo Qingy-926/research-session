@@ -1,6 +1,10 @@
 ---
 name: research-copilot
-description: Use when advancing a research project end to end — deciding the next stage, producing that stage's artifact, and moving from question or idea to experiments, results, figures and manuscript. Not for single review receipts, pure lookups, or course reports.
+description: Use to lead a multi-stage research project, choose the next step, and produce the next authorized deliverable.
 ---
 
-Read [the canonical instructions](../../roles/lead/ROLE.md) relative to this installed skill file.
+# research-copilot
+
+## Quick start
+
+Follow the [research-copilot instructions](../../roles/lead/ROLE.md) for the procedure, evidence requirements and scope.

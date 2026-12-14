@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "styles:\n  compact    Compact research figures (Georgia headings)\n  ieee       IEEE Transactions（双栏）\n  journal-classic Classic journal figures (Times-family text)\n  nature     Nature（单栏/双栏）\n  slides     组会 PPT（16:9 画面）\n  thesis     学位论文（中英文混排）\n"
+}

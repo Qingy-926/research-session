@@ -1,5 +1,19 @@
 # repro_governance plugin invocation (cross-client, via Git Bash)
 
+## Unified entry
+
+Implementation lives in the `research_session` package. Prefer the package
+entry from the plugin root, or add that root to `PYTHONPATH` when the working directory matters. `scripts/*.py` remain compatibility shims for one release cycle:
+
+```bash
+python -m research_session review dispatch --probe
+python -m research_session review preflight --pack <pack> --point 2 --inputs <inputs.json>
+python -m research_session figure list templates
+```
+
+The legacy paths in this document still work and keep the same stdout, exit
+codes and JSON contracts.
+
 ## Location and invocation
 
 - Set `PLUGIN_ROOT` to the independently installed public plugin root; do not assume a marketplace or shared-skill location.
@@ -34,17 +48,15 @@ python "$PLUGIN_ROOT/scripts/repro_governance.py" <subcommand> --profile "<absol
 
 ## Independent review entry and read-only continuity check
 
-Version 6.7.0 adds independent `rules/files/receipt/authorization/consumer` facts,
-`requirements`, `blocked_conditions`, `unverified` and `next_action`. A stale hash
-does not suppress other facts. Read the action and all missing conditions; retain
-the old exit/ready/gate meanings. `blocked_steps` keeps its legacy action list.
-Optional `--consumer-check` verifies local, source-bound evidence for the exact
-contemplated receipt contract/revision/round. Details and version-review permissions
-are in [continuity and version reviews](review/continuity-version-review.md).
+The read-only check reports `files`, `authorization`, `send_state`,
+`blocked_conditions` and `domain`. A stale hash does not suppress other facts.
+Read the action and all missing conditions; retain the old exit/ready/gate
+meanings. `blocked_steps` keeps its legacy action list. Details are in
+[continuity and version reviews](review/continuity-version-review.md).
 
 Resolve the path of the `skills/research-session/SKILL.md` loaded by the host, then take its plugin root as `PLUGIN_ROOT`. If the loaded path cannot be established, report the missing path and pause dependent dispatch.
 
-Use the same root for `scripts/audit_dispatch.py`, `scripts/review_point.py`, `scripts/review_evidence.py` and `scripts/review_preflight.py`. Resolve paths from that root, not the project working directory. The read-only preflight never reads provider credentials/configuration, scans or writes the review ledger, probes the network, or sends a request:
+Use the same root for `scripts/audit_dispatch.py`, `scripts/review_point.py`, `scripts/review_evidence.py` and `scripts/review_preflight.py`. The read-only preflight reads local files and existing ledger entries without writing history, loading provider configuration or contacting a service.
 
 ```bash
 PLUGIN_ROOT="<absolute root of the plugin version loaded by this session>"
@@ -52,9 +64,7 @@ python -B "$PLUGIN_ROOT/scripts/review_preflight.py" \
   --pack "<original bound pack>" --point 2 --inputs "<inputs.json>" --receipt "<old receipt>"
 ```
 
-For a historical nondefault review model, give its original `--model` explicitly. Inspect the reported absolute dispatcher path, dispatcher SHA, skill version, actual rules SHA and exact compatibility pair. Exit 0 only means this local inspection is coherent; it never sets `gate_passed` or `review_completed`. Exact rule compatibility permits only the existing bounded continuation; it never inherits an old pass, resets attempts, creates a new review point, or authorizes sending. Changed results or dependencies stop registration/finalization and automatic reruns; authorized diagnosis, metric recomputation and clearly qualified drafts can continue. Ordinary `audit_dispatch.py --dry-run` is different: it may refresh ledger coverage and read managed provider state, so it is not this read-only check.
-
-For a Responses receipt or a registered legacy route, the check retains only its structurally valid historical `route` binding and reports `route_validation=historical_binding_only`, `current_route_verified=false`. Legacy recognition is read-only and does not configure a current transport. Neither `receipt_current` nor `ready` verifies the current service route, reviewer identity or availability. The listed research actions remain blocked by this check alone even when local materials match; their existing authorization and review gates still apply. Use `-B` as shown to suppress Python bytecode-cache writes.
+Inspect `files` and `receipt_current` separately from `ready`. Exit 0 only confirms local inspection. The reported paths, versions and hashes identify the loaded code and criteria. They cannot verify the live route or grant send permission. Registration, finalization and automatic reruns still require their own gates. Use `audit_dispatch.py --dry-run` to preview the request with its configured route and current review history.
 
 To preview a history import without touching the target ledger, use `python -B "$PLUGIN_ROOT/scripts/audit_dispatch.py" --ledger-backfill <project-root> --ledger-dir <target-directory> --dry-run`. Review `would_append` and coverage; only omit `--dry-run` for an authorized append. See [ledger history](review/independent-review.md) for the difference from review preflight.
 

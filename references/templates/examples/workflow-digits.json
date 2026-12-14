@@ -108,7 +108,7 @@
   ],
   "notes": [
     {"column": 0, "text": "Same 450 image indices\nin both views"},
-    {"column": 1, "text": "Observed drop: 51.56 pp"},
+    {"column": 1, "text": "Compare accuracy drop"},
     {"column": 2, "text": "Same model and settings"},
     {"column": 3, "text": "Both arms on both views"}
   ]

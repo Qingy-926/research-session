@@ -1,6 +1,10 @@
 ---
 name: innovation-design
-description: Use when turning a rough research idea into a falsifiable contribution, or when the user requests a complete innovation proposal rather than a single critique.
+description: Use to turn a rough idea into a falsifiable contribution with a proposed mechanism and testable predictions.
 ---
 
-Read [the canonical instructions](../../references/methods/innovation-design.md) relative to this installed skill file.
+# innovation-design
+
+## Quick start
+
+Follow the [innovation-design instructions](../../references/methods/innovation-design.md) for the procedure, evidence requirements and scope.

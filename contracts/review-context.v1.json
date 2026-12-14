@@ -7,8 +7,12 @@
     "research-session/response-contract/v1.2",
     "research-session/response-contract/v1.3-candidate"
   ],
-  "receipt_schemas": ["research-session/review/v1", "research-session/review/v2"],
-  "material_revision": "v1 is revision 1; v2 is revision >= 2, allocated under the ledger lock",
+  "receipt_schemas": [
+    "research-session/review",
+    "research-session/review/v1",
+    "research-session/review/v2"
+  ],
+  "material_revision": "The unified format carries review.revision; v1 is revision 1, v2 is revision >= 2, allocated under the ledger lock",
   "plugin_version": "Declared for new receipts; not_recorded for historical receipts without a verifiable version",
   "precedence": "review context never grants authorization or replaces project extension checks"
 }

@@ -53,7 +53,7 @@ Register each protocol accident, data-definition error, or script defect within 
 
 | Metric | Exact definition/formula | Dataset | Protocol | Seed structure | Must not call | Registration |
 |---|---|---|---|---|---|---|
-| Example open-set paper line | Under rule R, error = 1 − TPR@FPR=… (write formula exactly) | PTB 235 people | Paper random beats | 5 subject_seed × 10 beat_seed | Do not mix with deployment line | Preregistration §x / ledger Axx |
+| Example open-set paper line | Under rule R, error = 1 − TPR@FPR=… (write formula exactly) | Dataset and eligible population | Paper sampling protocol | Group and sample seeds | Do not mix with deployment line | Preregistration §x / ledger Axx |
 
 ## Noise floor / 噪声底 and resolution budget (two gates before improvement)
 

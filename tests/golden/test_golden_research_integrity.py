@@ -5,7 +5,6 @@ material, no model, no provider. Each test is independent.
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import subprocess
@@ -76,15 +75,13 @@ def test_golden_conclusion_without_bound_result_is_rejected(tmp_path):
 
 def test_golden_unconfigured_provider_rejects_without_request(tmp_path, monkeypatch):
     """Synthetic review pack: online dispatch without provider must not touch the network."""
-    spec = importlib.util.spec_from_file_location("golden_audit_dispatch", SCRIPTS / "audit_dispatch.py")
-    dispatch = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(dispatch)
+    import research_session.audit_dispatch as dispatch
     for name in ("RESEARCH_SESSION_PROVIDER_CONFIG", "RESEARCH_SESSION_RESPONSES_URL",
                  "RESEARCH_SESSION_MODEL", "RESEARCH_SESSION_API_KEY_ENV", "RESEARCH_SESSION_RUN_MANIFEST_DIR"):
         monkeypatch.delenv(name, raising=False)
     def no_network(*args, **kwargs):
         pytest.fail("network attempted without an explicit provider")
-    for name in ("_request_with_deadline", "responses_post", "http_get_models", "http_post_responses"):
+    for name in ("request_with_deadline", "responses_post", "http_get_models", "http_post_responses"):
         monkeypatch.setattr(dispatch, name, no_network)
     pack = tmp_path / "synthetic-pack.md"
     pack.write_text("# Synthetic review pack\n\n复核点1 的合成包正文。\n", encoding="utf-8")
@@ -98,9 +95,9 @@ def test_golden_unconfigured_provider_rejects_without_request(tmp_path, monkeypa
     with pytest.raises(SystemExit) as stopped:
         dispatch.main()
     assert stopped.value.code == 2
-    assert dispatch.LAST_EMITTED["stage"] == "provider"
-    assert dispatch.LAST_EMITTED["error"] == "provider_not_configured"
-    assert dispatch.LAST_EMITTED["request_started"] is False
+    assert stopped.value.result["stage"] == "provider"
+    assert stopped.value.result["error"] == "provider_not_configured"
+    assert stopped.value.result["request_started"] is False
     assert pack.read_text(encoding="utf-8") == "# Synthetic review pack\n\n复核点1 的合成包正文。\n"
 
 

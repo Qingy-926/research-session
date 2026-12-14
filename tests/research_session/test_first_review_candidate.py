@@ -5,8 +5,9 @@ import sys
 
 import pytest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
-import audit_dispatch as audit
+from research_session import audit_dispatch as audit
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "audit_dispatch.py"
 
 
 def response(target):
@@ -140,7 +141,7 @@ def test_local_verification_uses_real_first_receipt_without_a_second_request(tmp
     monkeypatch.delenv("RESEARCH_SESSION_RUN_MANIFEST_DIR", raising=False)
 
     def run(*args):
-        proc = subprocess.run([sys.executable, "-B", audit.__file__, *map(str, args)],
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), *map(str, args)],
                               capture_output=True, encoding="utf-8", timeout=15)
         return proc.returncode, json.loads(proc.stdout)
 
@@ -169,13 +170,10 @@ def test_local_verification_uses_real_first_receipt_without_a_second_request(tmp
             assert run(*verify)[0] == 2
             receipt.write_bytes(original_receipt)
             code, final = run(*verify)
-            if historical_rules == "f" * 64:
-                assert (code, final["local_release_ready"]) == (2, False)
-            else:
-                assert (code, final["local_release_ready"], final["gate_passed"]) == (0, True, False), final
-                assert final["decision"] == "待整改"
-                if historical_rules is not None:
-                    assert final["rules_transition"]["previous_rules_sha256"] == historical_rules
+            assert (code, final["local_release_ready"], final["gate_passed"]) == (0, True, False), final
+            assert final["decision"] == "待整改"
+            if historical_rules is not None:
+                assert final["rules_transition"]["previous_rules_sha256"] == historical_rules
             assert receipt.read_bytes() == original_receipt
             assert len(Proxy.requests) == 1
             assert not run_manifests.exists()

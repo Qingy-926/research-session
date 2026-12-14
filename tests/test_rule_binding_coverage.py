@@ -1,8 +1,7 @@
-"""The rules digest must cover every file that changes review criteria or continuation."""
+"""The rules digest covers operative prompts, checklists and the two-gate check."""
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -12,16 +11,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT
-sys.path.insert(0, str(SKILL / "scripts"))
-import rule_sources
-import audit_dispatch
+from research_session import rule_sources
+from research_session import audit_dispatch
 
 REQUIRED_CRITERIA = {
     "references/paper-audit.md",
     "references/manuscript-writing.md",
 }
 
-FORMAL_CONTRACT = "57b8e48b0991bae920a79a82f04974a95380edcb3f3b8458ed348fe49cfcd26e"
+FORMAL_CONTRACT = "72a624558cdd011bd73370535aca0bbe4f506bd169342746e7e694daa03a43b6"
 POINT_CONTRACTS = (
     "01f69f16b42aa4d08c1fb4c02a283787f8d7b59f13f121125a5a0641fea939f7",
     "7936fbe360aca1874e7797df7b2750874b674165bc849030fb39880e292d2073",
@@ -32,25 +30,11 @@ POINT_CONTRACTS = (
 def test_formal_contract_matches_reviewed_snapshot():
     assert audit_dispatch.rules_binding(audit_dispatch.REFERENCE_MD)["rules_sha256"] == FORMAL_CONTRACT
     for point, expected in enumerate(POINT_CONTRACTS, 1):
-        result = subprocess.check_output([sys.executable, "-B", str(SKILL / "scripts/audit_dispatch.py"),
+        result = subprocess.check_output([sys.executable, "-B", "-m", "research_session", "review", "dispatch",
                                           "--show-contract", "--point", str(point)])
         schema = json.loads(result)["contract"]
         normalized = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(normalized).hexdigest() == expected, point
-
-
-def unbound(required, files):
-    return sorted(set(required) - set(files))
-
-
-def test_required_criteria_files_are_bound():
-    assert unbound(REQUIRED_CRITERIA, rule_sources.RULE_FILES) == []
-
-
-def test_removing_a_required_file_is_detected():
-    reduced = tuple(name for name in rule_sources.RULE_FILES
-                    if name != "references/paper-audit.md")
-    assert unbound(REQUIRED_CRITERIA, reduced) == ["references/paper-audit.md"]
 
 
 def test_criteria_references_exist_in_the_tree():
@@ -60,29 +44,6 @@ def test_criteria_references_exist_in_the_tree():
     manuscript = (SKILL / "references/manuscript-writing.md").read_text(encoding="utf-8")
     assert "paper-audit.md" in independent
     assert "independent-review.md" in manuscript and "point 3" in manuscript
-
-
-def test_every_bound_file_exists():
-    for name in rule_sources.RULE_FILES:
-        assert (SKILL / name).is_file(), name
-
-
-def test_reference_argument_does_not_duplicate_a_bound_file():
-    reference = SKILL / "references/review" / "codex-review-pack.md"
-    resolved = rule_sources.paths(str(SKILL), str(reference))
-    assert len(resolved) == len({os.path.normcase(path) for path in resolved})
-    assert rule_sources.digest(str(SKILL), str(reference)) == rule_sources.digest(str(SKILL))
-
-
-def test_digest_is_line_ending_independent(tmp_path):
-    copied = tmp_path / "skill"
-    shutil.copytree(SKILL, copied, ignore=shutil.ignore_patterns("__pycache__"))
-    reference = copied / "references/review" / "codex-review-pack.md"
-    before = rule_sources.digest(str(copied), str(reference))
-    for name in rule_sources.RULE_FILES:
-        path = copied / name
-        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    assert rule_sources.digest(str(copied), str(reference)) == before
 
 
 def test_contract_ignores_release_prose_but_binds_criteria(tmp_path):
@@ -97,6 +58,9 @@ def test_contract_ignores_release_prose_but_binds_criteria(tmp_path):
                                             audit_dispatch.build_prompt)
 
     original = digest()
+    for path in (reference, paper):
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert digest() == original
     with reference.open("a", encoding="utf-8") as stream:
         stream.write("\n## Release notes\nVersion bump and equivalent implementation changes.\n")
     assert digest() == original

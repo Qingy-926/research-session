@@ -2,7 +2,6 @@
 
 import datetime
 import hashlib
-import importlib.util
 import json
 import os
 import pathlib
@@ -17,15 +16,13 @@ HELPER = ROOT / "scripts" / "review_evidence.py"
 DISPATCH = ROOT / "scripts" / "audit_dispatch.py"
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from support import sha_file as digest  # noqa: E402
 
 
 class EvidenceTest(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("review_evidence_fixture", HELPER)
-        self.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.module)
+        from research_session.review import evidence
+        self.module = evidence
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = pathlib.Path(self.temp.name)

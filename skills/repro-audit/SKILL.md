@@ -1,6 +1,10 @@
 ---
 name: repro-audit
-description: Use when the user names 复现审计 or wants to audit a reproduction from source evidence through attribution.
+description: Use for an end-to-end reproduction audit from paper and code evidence to attributing result discrepancies.
 ---
 
-Read [复现审计](../../workflows/repro-audit/WORKFLOW.md) relative to this installed skill file.
+# repro-audit
+
+## Quick start
+
+Follow the [repro-audit instructions](../../workflows/repro-audit/WORKFLOW.md) for the procedure, evidence requirements and scope.

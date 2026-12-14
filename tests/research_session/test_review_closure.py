@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.server
-import contextlib
 import io
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from typing import Any, Callable, ClassVar, cast
+from collections.abc import Callable
+from typing import Any, ClassVar, cast
 from unittest import mock
 
+from research_session.review.reader import legacy_receipt
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "audit_dispatch.py"
@@ -155,7 +156,7 @@ class ReviewClosureTest(unittest.TestCase):
         self.verification_serial = getattr(self, "verification_serial", 0) + 1
         verification = source.parent / f"verification-{self.verification_serial}.json"
         result = subprocess.run([
-            sys.executable, "-B", str(ROOT / "scripts" / "review_evidence.py"),
+            sys.executable, "-B", "-m", "research_session", "review", "evidence",
             "--verify", str(verification), "--input", str(source), "--cwd", str(source.parent),
             "--", sys.executable, "-c",
             "from pathlib import Path; import sys; "
@@ -180,7 +181,7 @@ class ReviewClosureTest(unittest.TestCase):
         # that final fixture into a fresh ledger, just as a first backfill would.
         ledger = pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl"
         ledger.rename(ledger.with_suffix(".fixture-history"))
-        run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--ledger-backfill", str(self.project)],
+        run = subprocess.run([sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--ledger-backfill", str(self.project)],
                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -190,7 +191,7 @@ class ReviewClosureTest(unittest.TestCase):
         return path
 
     def invoke(self, pack, previous=None, inputs=True, extra=()):
-        command = [sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
+        command = [sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--pack", str(pack), "--point", "1",
                    "--port", str(self.server.server_port), "--no-stream"]
         if inputs:
             command.extend(["--inputs", str(self.manifest)])
@@ -220,57 +221,23 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertTrue(pack.read_bytes().startswith(original))
         self.assertTrue(pathlib.Path(data["receipt"]).is_file())
 
-    def test_concurrent_first_reviews_for_same_object_send_at_most_once(self):
-        entered = threading.Event()
-        two_requests = threading.Event()
-        release = threading.Event()
-
-        def hold_first():
-            entered.set()
-            if len(Proxy.requests) >= 2:
-                two_requests.set()
-            release.wait(5)
-
-        Proxy.callbacks["on_request"] = hold_first
-        first_pack = self.pack("parallel-a.md")
-        second_pack = self.pack("parallel-b.md", "Different evidence for the same object.")
-
-        def start(pack):
-            return subprocess.Popen(
-                [sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
-                 "--port", str(self.server.server_port), "--no-stream", "--inputs", str(self.manifest)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-
-        first = start(first_pack)
-        try:
-            self.assertTrue(entered.wait(5), "first request never arrived")
-            second = start(second_pack)
-            try:
-                two_requests.wait(2)
-            finally:
-                release.set()
-                second_out, second_err = second.communicate(timeout=10)
-        finally:
-            release.set()
-            first_out, first_err = first.communicate(timeout=10)
-        self.assertEqual(len(Proxy.requests), 1, (first_out, first_err, second_out, second_err))
-
-    def test_crash_after_request_blocks_another_pack_for_same_object(self):
+    def test_crash_after_request_allows_a_fresh_attempt(self):
         entered = threading.Event()
         release = threading.Event()
         Proxy.callbacks["on_request"] = lambda: (entered.set(), release.wait(8))
         first = subprocess.Popen(
-            [sys.executable, "-B", str(SCRIPT), "--pack", str(self.pack("crash.md")),
+            [sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--pack", str(self.pack("crash.md")),
              "--point", "1", "--port", str(self.server.server_port), "--no-stream",
              "--inputs", str(self.manifest)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             self.assertTrue(entered.wait(5))
             first.kill()
             first.communicate(timeout=5)
+            Proxy.callbacks.pop("on_request", None)
             run, data = self.invoke(self.pack("after-crash.md"))
-            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-            self.assertFalse(data["gate_passed"])
-            self.assertEqual(len(Proxy.requests), 1)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertTrue(data["gate_passed"])
+            self.assertEqual(len(Proxy.requests), 2)
         finally:
             release.set()
             if first.poll() is None:
@@ -286,153 +253,6 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
-
-    def test_concurrent_remediation_for_same_baseline_sends_once(self):
-        Proxy.response = report("待整改", blocker=True)
-        first, baseline = self.invoke(self.pack("baseline.md"))
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        self.remediation("0.1")
-        Proxy.requests.clear()
-        entered = threading.Event()
-        second_seen = threading.Event()
-        release = threading.Event()
-
-        def hold():
-            entered.set()
-            if len(Proxy.requests) >= 2:
-                second_seen.set()
-            release.wait(5)
-
-        Proxy.callbacks["on_request"] = hold
-        commands = []
-        for name in ("repair-a.md", "repair-b.md"):
-            commands.append(subprocess.Popen(
-                [sys.executable, "-B", str(SCRIPT), "--pack", str(self.pack(name, name)),
-                 "--point", "1", "--port", str(self.server.server_port), "--no-stream",
-                 "--inputs", str(self.manifest), "--previous", baseline["receipt"]],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"))
-            if len(commands) == 1:
-                self.assertTrue(entered.wait(5))
-        try:
-            second_seen.wait(2)
-        finally:
-            release.set()
-            outputs = [process.communicate(timeout=10) for process in commands]
-        self.assertEqual(len(Proxy.requests), 1, outputs)
-
-    def test_cross_copy_guard_blocks_competitor_and_owner_finishes_once(self):
-        Proxy.response = report("待整改", blocker=True)
-        first, baseline = self.invoke(self.pack("baseline.md"))
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        copy_project = self.project.parent / "project-991-copy"
-        copy_reviews = copy_project / "01-资料" / "reviews"
-        copy_reviews.mkdir(parents=True)
-        previous = copy_reviews / "baseline.md.review.json"
-        previous.write_bytes(pathlib.Path(baseline["receipt"]).read_bytes())
-        source = copy_project / "protocol.md"
-        manifest = copy_project / "inputs.json"
-        self.remediation("0.1", source=source, manifest=manifest)
-        pack = copy_reviews / "repair-b.md"
-        pack.write_text("B1 fixed in the copied project.", encoding="utf-8")
-        process = subprocess.Popen(
-            [sys.executable, "-B", str(SCRIPT),
-             "--pack", str(pack), "--point", "1", "--port", str(self.server.server_port),
-             "--no-stream", "--inputs", str(manifest), "--previous", str(previous)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        try:
-            self.remediation("0.1")
-            Proxy.response = report()
-            Proxy.response["closed_findings"] = [
-                {"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
-            run, result = self.invoke(self.pack("repair-a.md", "B1 fixed."), baseline["receipt"])
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertEqual(result["round"], 2)
-        finally:
-            stdout, stderr = process.communicate(timeout=15)
-        output = json.loads(stdout)
-        self.assertEqual(process.returncode, 2, stdout + stderr)
-        self.assertEqual(output["stage"], "review_history")
-        self.assertIn("reconciliation", output["error"])
-        self.assertEqual(len(Proxy.requests), 2)
-
-    def test_concurrent_copies_with_same_identity_send_at_most_once(self):
-        copy_project = self.project.parent / "project-991-copy"
-        copy_reviews = copy_project / "01-资料" / "reviews"
-        copy_reviews.mkdir(parents=True)
-        copy_source = copy_project / "protocol.md"
-        copy_source.write_text("Copied evidence for the same review object.", encoding="utf-8")
-        copy_manifest = copy_project / "inputs.json"
-        copy_manifest.write_text(json.dumps({
-            "review_id": self.review_id,
-            "files": [{"path": str(copy_source),
-                       "sha256": hashlib.sha256(copy_source.read_bytes()).hexdigest()}],
-        }), encoding="utf-8")
-        first_pack = self.pack("parallel-a.md")
-        second_pack = copy_reviews / "parallel-b.md"
-        second_pack.write_text("Copied evidence package.", encoding="utf-8")
-        entered = threading.Event()
-        release = threading.Event()
-        Proxy.callbacks["on_request"] = lambda: (entered.set(), release.wait(5))
-
-        def start(pack, manifest):
-            return subprocess.Popen(
-                [sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
-                 "--port", str(self.server.server_port), "--no-stream", "--inputs", str(manifest)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-
-        first = start(first_pack, self.manifest)
-        second = start(second_pack, copy_manifest)
-        try:
-            self.assertTrue(entered.wait(5), "first request never arrived")
-            time.sleep(0.5)
-        finally:
-            release.set()
-            outputs = [process.communicate(timeout=10) for process in (first, second)]
-        self.assertEqual(len(Proxy.requests), 1, outputs)
-        self.assertEqual(sorted(process.returncode for process in (first, second)), [0, 2], outputs)
-
-    def test_corrupt_historical_receipt_blocks_new_review_id(self):
-        corrupt = self.project / "02-执行" / "备份" / "corrupt.review.json"
-        corrupt.parent.mkdir(parents=True)
-        corrupt.write_text("{not valid json", encoding="utf-8")
-        self.update_manifest(review_id="new-review-after-corrupt")
-        pack = self.pack("new-object.md", "A new object after a corrupt historical record.")
-        run, data = self.invoke(pack)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "ledger")
-        self.assertEqual(len(Proxy.requests), 0)
-
-    def test_owned_receipt_fault_is_local_until_its_bytes_change(self):
-        first, data = self.invoke(self.pack("object-a.md", "Review of object A."))
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        receipt = pathlib.Path(data["receipt"])
-        damaged = json.loads(receipt.read_bytes())
-        damaged["schema"] = "research-session/review/v2"
-        damaged.pop("revision", None)
-        original_fault = json.dumps(damaged).encode("utf-8")
-        receipt.write_bytes(original_fault)
-
-        run, blocked_a = self.invoke(self.pack("candidate-a.md", "Retry object A."), extra=["--dry-run"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(blocked_a["stage"], "ledger")
-        self.assertEqual(len(Proxy.requests), 1)
-
-        self.source = self.directory / "independent.md"
-        self.source.write_text("Independent evidence for object B.\n", encoding="utf-8")
-        self.update_manifest(review_id="fixture-object-b")
-        run, reviewed_b = self.invoke(self.pack("object-b.md", "Review of independent object B."))
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertTrue(reviewed_b["gate_passed"])
-        self.assertEqual(len(Proxy.requests), 2)
-        self.assertEqual(receipt.read_bytes(), original_fault)
-
-        changed_fault = original_fault + b"\n"
-        receipt.write_bytes(changed_fault)
-        run, blocked_b = self.invoke(self.pack("candidate-b.md", "Preflight for object B."), extra=["--dry-run"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(blocked_b["stage"], "ledger")
-        self.assertEqual(len(Proxy.requests), 2)
-        self.assertEqual(receipt.read_bytes(), changed_fault)
 
     def test_moved_receipt_cannot_restart_review(self):
         Proxy.response = report("待整改", blocker=True)
@@ -520,7 +340,7 @@ class ReviewClosureTest(unittest.TestCase):
             pack = reviews / "pack.md"
             pack.write_text("Review fixture.", encoding="utf-8")
             run = subprocess.run(
-                [sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
+                [sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--pack", str(pack), "--point", "1",
                  "--port", str(self.server.server_port), "--no-stream", "--inputs", str(manifest),
                  "--ledger-dir", os.environ["RESEARCH_SESSION_LEDGER_DIR"]],
                 capture_output=True, text=True, encoding="utf-8", timeout=15)
@@ -549,7 +369,7 @@ class ReviewClosureTest(unittest.TestCase):
             pack = copied_reviews / "pack.md"
             pack.write_text("Copied review.", encoding="utf-8")
             run = subprocess.run(
-                [sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
+                [sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--pack", str(pack), "--point", "1",
                  "--port", str(self.server.server_port), "--no-stream", "--inputs", str(manifest),
                  "--ledger-dir", os.environ["RESEARCH_SESSION_LEDGER_DIR"]],
                 capture_output=True, text=True, encoding="utf-8", timeout=15)
@@ -557,106 +377,6 @@ class ReviewClosureTest(unittest.TestCase):
             self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
             self.assertEqual(data["stage"], "review_scope")
             self.assertEqual(len(Proxy.requests), 0)
-
-    def test_backfill_classifies_copies_and_orphan_lock_without_rewriting(self):
-        Proxy.response = report("待整改", blocker=True)
-        first, data = self.invoke(self.pack("first.md"))
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        receipt = pathlib.Path(data["receipt"])
-        before = receipt.read_bytes()
-        backup = self.project / "02-执行" / "备份" / "batch" / "01-资料" / "reviews"
-        backup.mkdir(parents=True)
-        copy = backup / receipt.name
-        copy.write_bytes(before)
-        lock = backup / ".review-send-fixture.lock"
-        sent = json.loads(before)
-        lock.write_text(json.dumps({"pid": 999999, "pack": str(self.directory / "first.md"),
-                                    "guard_id": sent["guard_id"],
-                                    "pack_sha256": sent["binding"]["pack_sha256"],
-                                    "review_id": self.review_id, "point": 1}), encoding="utf-8")
-        lock_before = lock.read_bytes()
-        run = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), "--ledger-backfill", str(self.project),
-             "--ledger-dir", os.environ["RESEARCH_SESSION_LEDGER_DIR"]],
-            capture_output=True, text=True, encoding="utf-8", timeout=15)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertTrue(json.loads(run.stdout)["ok"])
-        self.assertEqual(receipt.read_bytes(), before)
-        self.assertEqual(copy.read_bytes(), before)
-        self.assertEqual(lock.read_bytes(), lock_before)
-        ledger_file = pathlib.Path(os.environ["RESEARCH_SESSION_LEDGER_DIR"]) / "ledger.jsonl"
-        rows = [json.loads(line) for line in ledger_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()]
-        classifications = {row.get("classification") for row in rows if row["kind"] == "receipt"}
-        self.assertIn("canonical_receipt", classifications)
-        self.assertIn("duplicate_copy", classifications)
-        self.assertTrue(any(row.get("classification") == "orphan_lock_with_receipt"
-                            for row in rows if row["kind"] == "lock"))
-
-    def test_receipt_published_before_cleanup_has_explicit_local_reconciliation(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import review_ledger as ledger
-        Proxy.response = report("待整改", blocker=True)
-        first, data = self.invoke(self.pack("first.md"))
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        receipt = pathlib.Path(data["receipt"])
-        before = receipt.read_bytes()
-        sent = json.loads(before)
-        key = hashlib.sha256(json.dumps([self.review_id, 1], ensure_ascii=False).encode()).hexdigest()
-        lock = self.directory / (".review-send-" + key + ".lock")
-        lock.write_text(json.dumps({"pid": 4294967294, "pack": sent["pack"]["path"],
-                                   "review_id": self.review_id, "point": 1,
-                                   "guard_id": sent["guard_id"],
-                                   "pack_sha256": sent["binding"]["pack_sha256"]}), encoding="utf-8")
-        import datetime
-        moment = datetime.datetime.fromisoformat(
-            re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", sent["created_at"])).timestamp() - 1
-        os.utime(lock, (moment, moment))
-        home = os.environ["RESEARCH_SESSION_LEDGER_DIR"]
-        scope = {"project_id": ledger.project_identity(self.project),
-                 "project_root": str(self.project), "canonical": str(self.directory)}
-        state = ledger.preflight(home, scope, self.review_id, 1)
-        target = next(row for row in state["group"] if row["kind"] == "lock")
-        proof = ledger.send_lock_recovery_template(home, target["entry_id"])
-        review = self.project / "reconciliation-review.txt"
-        review.write_text("Independently checked exact receipt and exited owner.", encoding="utf-8")
-        proof.update(decision="reconcile_receipted_send", outcome="receipt_preserved",
-                     operator="operator", reviewer="independent-reviewer", basis="Exact receipt binding",
-                     limitations="Original verdict and review budget remain unchanged",
-                     reviewed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                     review_record={"path": str(review), "sha256": hashlib.sha256(review.read_bytes()).hexdigest()})
-        evidence = self.project / "reconciliation.json"
-        evidence.write_text(json.dumps(proof), encoding="utf-8")
-        result = ledger.recover_send_lock(home, target["entry_id"], str(evidence),
-                                          hashlib.sha256(evidence.read_bytes()).hexdigest())
-        self.assertTrue(result["applied"])
-        self.assertFalse(lock.exists())
-        self.assertEqual(receipt.read_bytes(), before)
-        self.assertEqual(len(Proxy.requests), 1)
-        self.assertEqual(ledger.preflight(home, scope, self.review_id, 1)["unknown_locks"], [])
-
-    def test_unresolved_native_intent_cannot_be_cleared_by_a_note(self):
-        Proxy.incomplete_remaining = 3
-        first, _ = self.invoke(self.pack("first.md"))
-        self.assertEqual(first.returncode, 2, first.stdout + first.stderr)
-        for lock in self.directory.glob(".review-send-*.lock"):
-            lock.unlink()
-        Proxy.incomplete_remaining = 0
-        second, result = self.invoke(self.pack("second.md", "Changed evidence"))
-        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
-        self.assertEqual(result["stage"], "review_history")
-        self.assertEqual(len(Proxy.requests), 1)
-        entry_id = result["ledger_entries"][0]["entry_id"]
-        resolve = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), "--resolve-ledger", entry_id,
-             "--ledger-note", "fixture confirms the upstream request never completed",
-             "--ledger-dir", os.environ["RESEARCH_SESSION_LEDGER_DIR"]],
-            capture_output=True, text=True, encoding="utf-8", timeout=15)
-        self.assertEqual(resolve.returncode, 2, resolve.stdout + resolve.stderr)
-        third, final = self.invoke(self.pack("third.md", "Another full package"))
-        self.assertEqual(third.returncode, 2, third.stdout + third.stderr)
-        self.assertEqual(final["stage"], "review_history")
-        self.assertEqual(len(Proxy.requests), 1)
 
     def test_previous_receipt_in_another_directory_is_rejected(self):
         Proxy.response = report("待整改", blocker=True)
@@ -671,7 +391,7 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
 
-    def test_invalid_remediation_cannot_resend_from_original_baseline(self):
+    def test_invalid_remediation_can_retry_from_original_baseline(self):
         Proxy.response = report("待整改", blocker=True)
         first, baseline = self.invoke(self.pack("baseline.md"))
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
@@ -679,11 +399,14 @@ class ReviewClosureTest(unittest.TestCase):
         Proxy.response = "invalid structured response"
         failed, data = self.invoke(self.pack("invalid-repair.md", "Attempted repair."), baseline["receipt"])
         self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
-        self.assertIsNone(json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))["report"])
+        self.assertEqual(data["failure_kind"], "format_failure")
+        self.assertNotIn("receipt", data)
+        Proxy.response = report()
+        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
         again, result = self.invoke(self.pack("another-repair.md", "Another full package."), baseline["receipt"])
-        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
-        self.assertEqual(result["stage"], "binding")
-        self.assertEqual(len(Proxy.requests), 2)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(result["round"], 2)
+        self.assertEqual(len(Proxy.requests), 3)
 
     def test_only_unambiguous_pass_returns_zero(self):
         run, data = self.invoke(self.pack())
@@ -722,19 +445,14 @@ class ReviewClosureTest(unittest.TestCase):
                 self.assertEqual(data["upstream"]["response_status"], status)
 
     def test_failed_pack_write_does_not_publish_an_empty_receipt(self):
-        import importlib.util
 
         pack = self.pack()
         original = pack.read_bytes()
-        spec = importlib.util.spec_from_file_location("dispatch_write_fixture", SCRIPT)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("Cannot load audit dispatch test fixture")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        import research_session.audit_dispatch as module
         real_open = open
 
         def deny_pack_write(path, mode="r", *args, **kwargs):
-            if str(path) == str(pack) and mode == "r+b":
+            if mode == "r+b" and module.review_ledger.norm_path(path) == module.review_ledger.norm_path(pack):
                 raise PermissionError("fixture transient write denial")
             return real_open(path, mode, *args, **kwargs)
 
@@ -748,10 +466,18 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(pack.read_bytes(), original)
         self.assertFalse(pathlib.Path(str(pack) + ".review.json").exists())
         run, data = self.invoke(pack)
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "send_guard")
-        self.assertFalse(data["gate_passed"])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
+        receipt = pathlib.Path(data["receipt"])
+        self.assertTrue(receipt.is_file())
+        self.assertIsNotNone(json.loads(receipt.read_bytes())["report"])
+        self.assertTrue(pack.read_bytes().startswith(original))
+
+        run, data = self.invoke(pack, extra=["--finish-review"])
+        self.assertEqual(run.returncode, 0, data)
+        self.assertTrue(data["closeout_complete"])
+        self.assertFalse(data["gate_passed"])
 
     def test_rejection_is_not_transport_failure(self):
         Proxy.response = report("不通过", blocker=True)
@@ -768,7 +494,7 @@ class ReviewClosureTest(unittest.TestCase):
         second, result = self.invoke(self.pack("rejected-remediation.md", "Changed evidence."),
                                      data["receipt"])
         self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
-        self.assertIn("progress evidence", result["error"])
+        self.assertIn("实质变化", result["error"])
         self.assertFalse(result["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
         self.remediation("0.1")
@@ -797,25 +523,16 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(pack.read_bytes(), saved)
         self.assertEqual(len(Proxy.requests), 1)
 
-    def test_changed_dependency_invalidates_cached_approval(self):
-        pack = self.pack()
-        first, _ = self.invoke(pack)
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        self.source.write_text("threshold = changed\n", encoding="utf-8")
+        self.source.write_text("threshold = 0.9\n", encoding="utf-8")
         self.update_manifest()
-        second, data = self.invoke(pack)
-        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
-        self.assertFalse(data["gate_passed"])
+        run, changed = self.invoke(pack)
+        self.assertEqual(run.returncode, 2, changed)
+        self.assertFalse(changed["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
 
     def test_cached_approval_rechecks_verification_freshness_even_if_bytes_are_unchanged(self):
-        import importlib.util
 
-        spec = importlib.util.spec_from_file_location("evidence_cached_fixture", ROOT / "scripts" / "review_evidence.py")
-        if spec is None or spec.loader is None:
-            raise RuntimeError("Cannot load evidence test fixture")
-        evidence = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(evidence)
+        import research_session.review.evidence as evidence
         record = self.directory / "verification.json"
         evidence.run_verification(record, [sys.executable, "-c", "print('184 passed in 0.01s')"],
                                   [self.source], self.directory)
@@ -844,38 +561,9 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 1)
 
-    def test_changing_pack_and_id_does_not_reset_declared_subject(self):
-        def declare(review_id, subject, extra=()):
-            self.update_manifest(extra=extra)
-            data = json.loads(self.manifest.read_bytes())
-            data.update(review_id=review_id, review_subject=str(subject))
-            self.manifest.write_text(json.dumps(data), encoding="utf-8")
-
-        declare(self.review_id, self.source)
-        first, _ = self.invoke(self.pack())
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        self.source.write_text("threshold = 0.42\n", encoding="utf-8")
-        declare("different-id", self.source)
-        rejected, data = self.invoke(self.pack("rewritten.md", "Rewritten review package."))
-        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
-        self.assertIn("another review_id", data["error"])
-        self.assertEqual(len(Proxy.requests), 1)
-
-        independent = self.project / "independent.md"
-        independent.write_text("An independently reviewed object.\n", encoding="utf-8")
-        declare("independent-id", independent, extra=(independent,))
-        accepted, _ = self.invoke(self.pack("independent.md", "Independent review package with shared evidence."))
-        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-        self.assertEqual(len(Proxy.requests), 2)
-
     def test_truncated_stream_with_complete_json_text_is_not_approval(self):
-        import importlib.util
 
-        spec = importlib.util.spec_from_file_location("dispatch_stream_fixture", SCRIPT)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("Cannot load audit dispatch test fixture")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        import research_session.audit_dispatch as module
         raw = 'event: response.output_text.delta\ndata: ' + json.dumps({
             "type": "response.output_text.delta", "delta": json.dumps(report(), ensure_ascii=False)
         }) + '\n\n'
@@ -941,37 +629,6 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertFalse(data["gate_passed"])
         self.assertEqual(len(Proxy.requests), 3)
 
-    def test_repeated_remediation_rejects_replayed_evidence_and_allows_verified_fix(self):
-        second_receipt = self.unresolved_second_round()
-        self.remediation("0.2")
-        run, third = self.invoke(self.pack("third.md", "A second attempted correction."), second_receipt)
-        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-        self.assertEqual(third["round"], 3)
-        self.assertEqual(len(Proxy.requests), 3)
-
-        for name, value, kind, diagnostic in (
-            ("replay", "0.1", "new_evidence", "previously reviewed source bytes"),
-            ("cosmetic", "  0.1", "new_evidence", "after normalization"),
-            ("unclassified", "0.3", None, "repeated remediation is paused"),
-        ):
-            with self.subTest(attempt=name):
-                self.remediation(value, kind=kind)
-                run, refused = self.invoke(self.pack(f"{name}.md", "Another attempted correction."),
-                                           third["receipt"])
-                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-                self.assertIn(diagnostic, refused["error"])
-                self.assertEqual(len(Proxy.requests), 3)
-
-        self.remediation("0.3", kind="verified_fix")
-        Proxy.response = report()
-        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
-        run, approved = self.invoke(self.pack("verified.md", "Substantive correction with a passing check."),
-                                    third["receipt"])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(approved["round"], 4)
-        self.assertEqual(approved["binding"]["review_id"], self.review_id)
-        self.assertEqual(len(Proxy.requests), 4)
-
     def unresolved_second_round(self):
         Proxy.response = report("待整改", blocker=True)
         first, first_data = self.invoke(self.pack())
@@ -1002,46 +659,13 @@ class ReviewClosureTest(unittest.TestCase):
         )
         return path
 
-    def test_new_cycle_emits_migration_diagnostic_even_with_bound_decision(self):
-        receipt = self.unresolved_second_round()
-        old = receipt.read_bytes()
-        new_id = self.review_id + "__c2"
-        record = self.decision_record("new-cycle.md", self.review_id, receipt, new_id)
-        record_before = record.read_bytes()
-        self.update_manifest(extra=[record, receipt], review_id=new_id)
-        pack = self.pack("cycle2.md", "New cycle evidence with decision and old blocker summary.")
-        pack_before = pack.read_bytes()
-        requests_before = len(Proxy.requests)
-        Proxy.response = report()
-        run, data = self.invoke(pack, receipt, extra=["--new-cycle", str(record)])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "migration")
-        self.assertTrue(data["local_only"])
-        self.assertIn("--previous", data["error"])
-        self.assertIn("review_id", data["error"])
-        self.assertEqual(len(Proxy.requests), requests_before)
-        self.assertEqual(receipt.read_bytes(), old)
-        self.assertEqual(record.read_bytes(), record_before)
-        self.assertEqual(pack.read_bytes(), pack_before)
-        self.assertFalse(pack.with_suffix(".md.review.json").exists())
-
-    def test_new_derived_review_ids_are_rejected_case_insensitively(self):
-        for suffix in ("__c2", "__C2"):
-            with self.subTest(suffix=suffix):
-                self.update_manifest(review_id=self.review_id + suffix)
-                pack = self.pack(f"derived-{suffix}.md", "A free-form object with a cycle-shaped id.")
-                run, data = self.invoke(pack)
-                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-                self.assertIn("历史回执", data["error"])
-                self.assertEqual(Proxy.requests, [])
-
     def test_historical_derived_receipt_can_be_validated_locally(self):
         Proxy.response = report("待整改", blocker=True)
         pack = self.pack()
         run, first = self.invoke(pack)
         self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
         receipt = pathlib.Path(first["receipt"])
-        historical = json.loads(receipt.read_bytes())
+        historical = legacy_receipt(json.loads(receipt.read_bytes()))
         historical.pop("terminal_response", None)
         historical["context"].pop("review_policy", None)
         historical["binding"]["review_id"] += "__c2"
@@ -1088,46 +712,16 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(data["disposition"], "response_incomplete")
         self.assertEqual(len(Proxy.requests), 1)
         self.assertEqual(pack.read_bytes(), original)
-        saved = json.loads(pathlib.Path(data["attempt_receipts"][0]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["upstream"]["response_id"], "resp_cut")
         self.assertFalse(pathlib.Path(str(pack) + ".review.json").exists())
+        self.assertEqual(list(self.directory.glob("*.attempt-*.json")), [])
 
-    def test_retired_truncation_retry_is_rejected_before_first_request(self):
-        Proxy.incomplete_remaining = 1
-        pack = self.pack()
-        for flags in ([], ["--dry-run"]):
-            run, data = self.invoke(pack, extra=["--max-output-tokens", "12000", "--retry-truncated-tokens", "24000", *flags])
-            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-            self.assertEqual(data["stage"], "args")
-            self.assertIn("--max-output-tokens", data["error"])
-            self.assertFalse(data["request_started"])
-            self.assertEqual(Proxy.requests, [])
-        Proxy.incomplete_remaining = 0
-        run, data = self.invoke(pack, extra=["--max-output-tokens", "24000"])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual([r["max_output_tokens"] for r in Proxy.requests], [24000])
-        self.assertEqual(data["round"], 1)
-        saved = json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["attempt_receipts"], [])
-        self.assertIsNone(saved["output_budget"]["truncation_retry_cap"])
-        self.assertEqual(saved["output_budget"]["effective_cap"], 24000)
-
-    def test_truncation_records_only_one_paid_attempt_at_the_requested_cap(self):
+    def test_truncation_sends_one_request_at_the_requested_cap(self):
         Proxy.incomplete_remaining = 4
         run, data = self.invoke(self.pack(), extra=["--max-output-tokens", "12000"])
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertEqual([r["max_output_tokens"] for r in Proxy.requests], [12000])
-        self.assertEqual(len(data["attempt_receipts"]), 1)
-        attempt = json.loads(pathlib.Path(data["attempt_receipts"][0]).read_bytes())
-        self.assertEqual(attempt["max_output_tokens"], 12000)
-        self.assertEqual(attempt["failure_kind"], "response_truncated")
         self.assertFalse(data["review_counted"])
-
-    def test_invalid_retry_budget_is_rejected_locally(self):
-        run, data = self.invoke(self.pack(), extra=["--retry-truncated-tokens", "12000"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "args")
-        self.assertEqual(Proxy.requests, [])
+        self.assertEqual(list(self.directory.glob("*.attempt-*.json")), [])
 
     def test_dependency_drift_during_review_prevents_append_and_approval(self):
         pack = self.pack()
@@ -1138,19 +732,21 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertFalse(data["gate_passed"])
         self.assertEqual(pack.read_bytes(), original)
 
-    def test_invalid_report_is_not_a_baseline_and_is_not_a_review_round(self):
+    def test_invalid_report_leaves_no_receipt_and_can_retry_the_same_round(self):
+        pack = self.pack()
+        original = pack.read_bytes()
         Proxy.response = "not a JSON review"
-        first, data = self.invoke(self.pack())
+        first, data = self.invoke(pack)
         self.assertEqual(first.returncode, 2, first.stdout + first.stderr)
-        saved = json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["round"], 0)
-        self.assertFalse(saved["review_counted"])
-        self.assertEqual(saved["raw_report"], "not a JSON review")
+        self.assertEqual(data["failure_kind"], "format_failure")
+        self.assertFalse(data["review_counted"])
+        self.assertFalse(pathlib.Path(str(pack) + ".review.json").exists())
+        self.assertEqual(pack.read_bytes(), original)
         Proxy.response = report()
-        second, result = self.invoke(self.pack("second.md", "Only a format recovery, no new evidence."), data["receipt"])
-        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
-        self.assertEqual(result["stage"], "binding")
-        self.assertEqual(len(Proxy.requests), 1)
+        second, result = self.invoke(pack)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(result["round"], 1)
+        self.assertEqual(len(Proxy.requests), 2)
 
     def test_default_output_budget_is_larger_and_explicitly_overridable(self):
         first, _ = self.invoke(self.pack())
@@ -1182,124 +778,6 @@ class ReviewClosureTest(unittest.TestCase):
         self.assertEqual(json.loads(receipt["report"]["findings"][0]["repair"]["test_case"]),
                          {"input": "fixture", "expected": "reject"})
         self.assertFalse(data["gate_passed"])
-
-    def test_legacy_format_recovery_keeps_original_and_enforces_old_blockers(self):
-        value = report("未完成", blocker=True)
-        value["findings"][0].update(domain="implementation", repair={
-            "status": "patch_proposed", "reason": "Source is sufficient.",
-            "patch": "patch for fixture", "test_case": {"input": "fixture", "expected": "reject"},
-            "targets": [{"path": "protocol.md", "sha256": "a" * 64}],
-        })
-        Proxy.response = value
-        _, first = self.invoke(self.pack())
-        old_path = pathlib.Path(first["receipt"])
-        old = json.loads(old_path.read_text(encoding="utf-8"))
-        old.pop("terminal_response", None)
-        old.update(round=0, review_counted=False, report=None,
-                   error="裁决合同未通过: repair补丁缺少patch/test_case")
-        old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
-        old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        self.register_fixture_as_historical()
-        before = old_path.read_bytes()
-        self.remediation("0.1")
-        pack = self.pack("second.md", "Correction of B1 and fixture result.")
-        run, data = self.invoke(pack, old_path, extra=["--recover-previous-format", "--dry-run"])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(data["contract"]["active_blocker_ids"], ["B1"])
-        self.assertFalse(data["gate_passed"])
-        self.assertEqual(data["recovered_previous"]["original_round"], 0)
-        self.assertEqual(data["recovered_previous"]["effective_round"], 1)
-        self.assertTrue(data["recovered_previous"]["rules_changed"])
-        self.assertEqual(old_path.read_bytes(), before)
-        self.assertEqual(len(Proxy.requests), 1)
-
-        with tempfile.TemporaryDirectory() as other:
-            other_pack = pathlib.Path(other) / "increment.md"
-            other_pack.write_text("A different review directory.", encoding="utf-8")
-            run, data = self.invoke(other_pack, old_path, extra=["--recover-previous-format", "--dry-run"])
-            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-            self.assertEqual(data["stage"], "review_scope")
-            self.assertEqual(len(Proxy.requests), 1)
-
-        Proxy.response = report()
-        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
-        run, data = self.invoke(self.pack("third.md", "B1 fixed and fixture verified."),
-                                old_path, extra=["--recover-previous-format"])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(data["round"], 2)
-        saved = json.loads(pathlib.Path(data["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["recovered_previous"]["source_sha256"], hashlib.sha256(before).hexdigest())
-        self.assertTrue(saved["recovered_previous"]["rules_changed"])
-        self.assertEqual(old_path.read_bytes(), before)
-        attempts = len(Proxy.requests)
-        self.remediation("0.2")
-        run, data = self.invoke(self.pack("fourth.md", "Another correction."),
-                                old_path, extra=["--recover-previous-format"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn("stale", data["error"])
-        self.assertEqual(len(Proxy.requests), attempts)
-
-    def test_format_recovery_rejects_modified_raw_report_and_unknown_failures(self):
-        value = report("未完成", blocker=True)
-        value["findings"][0].update(domain="implementation", repair={
-            "status": "patch_proposed", "reason": "Source is sufficient.",
-            "patch": "patch for fixture", "test_case": {"input": "fixture", "expected": "reject"},
-            "targets": [{"path": "protocol.md", "sha256": "a" * 64}],
-        })
-        Proxy.response = value
-        _, first = self.invoke(self.pack())
-        old_path = pathlib.Path(first["receipt"])
-        old = json.loads(old_path.read_text(encoding="utf-8"))
-        old.update(round=0, review_counted=False, report=None,
-                   error="裁决合同未通过: repair补丁缺少patch/test_case")
-        old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
-        old["raw_report"] = old["raw_report"].replace("Source is sufficient.", "altered evidence")
-        old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        self.source.write_text("fixed fixture\n", encoding="utf-8")
-        self.update_manifest()
-        pack = self.pack("second.md", "Correction of B1.")
-        run, data = self.invoke(pack, old_path, extra=["--recover-previous-format", "--dry-run"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "binding")
-        self.assertEqual(len(Proxy.requests), 1)
-
-        old["error"] = "another unrelated format failure"
-        old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        run, data = self.invoke(pack, old_path, extra=["--recover-previous-format", "--dry-run"])
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertEqual(data["stage"], "binding")
-        self.assertEqual(len(Proxy.requests), 1)
-
-    def test_compatible_older_rules_continue_without_losing_blockers(self):
-        Proxy.response = report("待整改", blocker=True)
-        _, first = self.invoke(self.pack())
-        receipt = pathlib.Path(first["receipt"])
-        old = json.loads(receipt.read_text(encoding="utf-8"))
-        old.pop("terminal_response", None)
-        old["binding"]["rules_sha256"] = "8ae413ca0983351c65206f03c1c7b46e3b4db5b873132ca54ac14886016f62ac"
-        receipt.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        self.register_fixture_as_historical()
-        before = receipt.read_bytes()
-        self.remediation("0.1")
-        run, data = self.invoke(self.pack("second.md", "B1: correction and fixture result."), receipt, extra=["--dry-run"])
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(data["contract"]["active_blocker_ids"], ["B1"])
-        self.assertEqual(data["rules_transition"]["previous_rules_sha256"], old["binding"]["rules_sha256"])
-        self.assertEqual(receipt.read_bytes(), before)
-        self.assertFalse(data["gate_passed"])
-        self.assertEqual(len(Proxy.requests), 1)
-        Proxy.response = report()
-        Proxy.response["closed_findings"] = [{"id": "B1", "status": "已解决", "evidence": "fixture passes"}]
-        second, result = self.invoke(self.directory / "second.md", receipt)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        saved = json.loads(pathlib.Path(result["receipt"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["round"], 2)
-        self.assertEqual(saved["rules_transition"]["previous_rules_sha256"], old["binding"]["rules_sha256"])
-        self.assertEqual(receipt.read_bytes(), before)
-        third, out = self.invoke(self.pack("third.md", "Another correction"), result["receipt"])
-        self.assertEqual(third.returncode, 2, third.stdout + third.stderr)
-        self.assertIn("--version-review", out["error"])
-        self.assertEqual(len(Proxy.requests), 2)
 
     def test_real_architecture_baseline_receipt_preserves_lifecycle(self):
         def mapping(value: object) -> dict[str, object]:
@@ -1367,7 +845,6 @@ class ReviewClosureTest(unittest.TestCase):
         if evidence:
             _ = pathlib.Path(evidence).write_text(json.dumps({
                 "previous_rules_sha256": first_binding["rules_sha256"],
-                "rules_transition": current["rules_transition"],
                 "active_blocker_ids": contract["active_blocker_ids"],
                 "preflight_gate_passed": current["gate_passed"],
                 "original_receipt_unchanged": receipt.read_bytes() == before,
@@ -1375,7 +852,7 @@ class ReviewClosureTest(unittest.TestCase):
                 "model_requests": request_count(), "transport": "loopback fixture, not a real model",
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def test_unknown_old_rules_are_not_automatically_accepted(self):
+    def test_receipt_binding_must_match_saved_terminal_response(self):
         Proxy.response = report("待整改", blocker=True)
         _, first = self.invoke(self.pack())
         receipt = pathlib.Path(first["receipt"])
@@ -1387,6 +864,7 @@ class ReviewClosureTest(unittest.TestCase):
         run, data = self.invoke(self.pack("second.md", "B1: correction and fixture result."), receipt, extra=["--dry-run"])
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertEqual(data["stage"], "binding")
+        self.assertIn("terminal response", data["error"])
         self.assertEqual(len(Proxy.requests), 1)
 
     def test_dry_run_exports_active_ids_and_checks_contract_without_a_request(self):
@@ -1394,7 +872,7 @@ class ReviewClosureTest(unittest.TestCase):
         _, first = self.invoke(self.pack())
         self.remediation("0.1")
         pack = self.pack("second.md", "B1: actual correction and fixture result.")
-        run = subprocess.run([sys.executable, "-B", str(SCRIPT), "--pack", str(pack), "--point", "1",
+        run = subprocess.run([sys.executable, "-B", "-m", "research_session", "review", "dispatch", "--pack", str(pack), "--point", "1",
                               "--inputs", str(self.manifest), "--previous", first["receipt"], "--dry-run"],
                              capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

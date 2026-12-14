@@ -1,6 +1,10 @@
 ---
 name: research-mentor
-description: Use when assessing whether a research project's question is clear, identifying its present bottleneck, or choosing the next research step from available evidence.
+description: Use for advice on clarifying a research question, diagnosing a bottleneck, or choosing what to do next.
 ---
 
-Read [the canonical instructions](../../references/methods/research-mentor.md) relative to this installed skill file.
+# research-mentor
+
+## Quick start
+
+Follow the [research-mentor instructions](../../references/methods/research-mentor.md) for the procedure, evidence requirements and scope.

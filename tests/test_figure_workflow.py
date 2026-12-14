@@ -5,10 +5,13 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/figure.py"
 EXAMPLES = SCRIPT.parent.parent / "references/templates/examples"
+ECG_EXAMPLES = SCRIPT.parent.parent / "domains/ecg/examples"
 
 
 def run(*arguments):
@@ -80,7 +83,7 @@ def test_template_preview_uses_selected_style_without_writing_delivery_files(tmp
 def test_catalog_template_panels_do_not_route_as_medical(tmp_path):
     pytest.importorskip("matplotlib")
     output = tmp_path / "preview"
-    result = run("preview", EXAMPLES / "ecg-gallery/ecg-stacked.json", output)
+    result = run("preview", ECG_EXAMPLES / "ecg-gallery/ecg-stacked.json", output)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (output / "preview.png").is_file()
 

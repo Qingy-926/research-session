@@ -35,9 +35,9 @@ fi
 
 # 远端登记：ALLOWED_REMOTES 支持三种写法
 #   - 远端名（origin）
-#   - 仓库名/路径末段（ecg-identity-ptb）
+#   - 仓库名/路径末段（example-study）
 #   - URL 或路径前缀（https://github.com/Qingy-926/）
-# 匹配按路径边界，避免 `ecg-identity-ptb-malicious` 命中 `ecg-identity-ptb`。
+# 匹配按路径边界，避免 `example-study-malicious` 命中 `example-study`。
 if [ -n "$ALLOWED_REMOTES" ]; then
   ok=0
   remote_url_norm=$(printf '%s' "$remote_url" | sed 's|\\|/|g')

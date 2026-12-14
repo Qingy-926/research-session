@@ -10,8 +10,7 @@ import urllib.error
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import audit_dispatch as dispatch
+from research_session import audit_dispatch as dispatch
 
 
 class MemoryResponse:
@@ -68,7 +67,7 @@ def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, lookup=None,
         opener.open.side_effect = [response, lookup]
     else:
         opener.open.return_value = response
-    with mock.patch.object(dispatch.urllib.request, "build_opener", return_value=opener):
+    with mock.patch.object(dispatch.review_transport.urllib.request, "build_opener", return_value=opener):
         with pytest.raises(SystemExit) as stopped:
             dispatch.main()
     output = capsys.readouterr()
@@ -85,15 +84,9 @@ def invoke(tmp_path, monkeypatch, capsys, pieces, *, response=None, lookup=None,
         return json.loads(output.out), None
     assert pack.read_text(encoding="utf-8") == "Synthetic review evidence."
     assert not Path(str(pack) + ".review.json").exists()
-    assert len(list(reviews.glob(".review-send-*.lock"))) == 1
-    attempts = list(reviews.glob("*.attempt-*.json"))
-    assert len(attempts) == 1
-    raw_attempt = attempts[0].read_text(encoding="utf-8")
-    assert "fixture-private-token" not in raw_attempt
-    attempt = json.loads(raw_attempt)
-    assert attempt["gate_passed"] is False
-    assert attempt["review_completed"] is False
-    return json.loads(output.out), attempt
+    assert list(reviews.glob("*.attempt-*.json")) == []
+    result = json.loads(output.out)
+    return result, result
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -272,7 +265,7 @@ def test_http_error_chunked_body_retained_without_protocol_cr(wrapped):
         )
     else:
         opener.open.return_value = native
-    with mock.patch.object(dispatch.urllib.request, "build_opener", return_value=opener):
+    with mock.patch.object(dispatch.review_transport.urllib.request, "build_opener", return_value=opener):
         with pytest.raises(dispatch.ResponseReadError) as stopped:
             dispatch.responses_post(
                 {"url": "http://127.0.0.1:1/v1/responses", "wire_model": "offline"},

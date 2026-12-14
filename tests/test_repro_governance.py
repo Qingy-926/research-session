@@ -9,13 +9,11 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from repro_governance import (audit_metrics, audit_paper, freeze_protocol, init_profile,
+from research_session.governance.repro import (audit_metrics, audit_paper, freeze_protocol, init_profile,
                               preflight, verify_matrix, verdict)
 
 
-def digest(p):
-    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+from support import sha_file as digest  # noqa: E402
 
 
 def save(p, value):
@@ -280,6 +278,27 @@ def test_metrics_reject_source_context_mismatch(case):
     assert not audit_metrics(rows, case[2], case[0])["passed"]
 
 
+def test_metric_recomputation_uses_the_verified_source_snapshot(case, monkeypatch):
+    root, _, profile, _, rows = case
+    row = rows[0]
+    source = root / row["source_json"]
+    original = Path.read_bytes
+    reads = []
+
+    def read(path):
+        raw = original(path)
+        if path == source:
+            reads.append(path)
+            if len(reads) > 1:
+                return b'{"correct": 999}'
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    result = audit_metrics([row], profile, root)
+    assert result["passed"], result["failures"]
+    assert reads == [source]
+
+
 def test_numerator_cannot_be_cherry_picked(case):
     rows = copy.deepcopy(case[4]); p = case[0] / rows[0]["source_json"]
     d = json.loads(p.read_text()); d["best_count"] = 99; save(p, d)
@@ -307,7 +326,7 @@ def test_malformed_rows_are_structured_failures(case):
 
 @pytest.mark.parametrize("x,y,expected", [([0.0, 1.0], [1.0, 0.0], 50.0), ([0.0, 0.2, 1.0], [1.0, 0.2, 0.0], 20.0)])
 def test_eer_curve_crossing_arithmetic(x, y, expected):
-    from repro_governance import recompute
+    from research_session.governance.repro import recompute
     definition = {"adapter": "curve_crossing_linear", "unit": "percent", "false_accept_key": "fpir", "false_reject_key": "fnir_union"}
     row = {**definition, "metric": "open_identification_eer"}
     assert recompute(row, {"fpir": x, "fnir_union": y}, definition) == pytest.approx(expected)
@@ -315,12 +334,12 @@ def test_eer_curve_crossing_arithmetic(x, y, expected):
 
 @pytest.mark.parametrize("x,y", [([0.0, 0.1], [0.9, 0.8]), ([0.3, 0.1], [0.9, 0.0]), ([0.0, float("nan")], [1.0, 0.0])])
 def test_invalid_curve_cannot_be_called_eer(x, y):
-    from repro_governance import recompute
+    from research_session.governance.repro import recompute
     definition = {"adapter": "curve_crossing_linear", "unit": "percent", "false_accept_key": "fpir", "false_reject_key": "fnir_union"}
     with pytest.raises(ValueError): recompute({**definition, "metric": "eer"}, {"fpir": x, "fnir_union": y}, definition)
 
 
 def test_classifier_error_mean_not_eer():
-    from repro_governance import recompute
+    from research_session.governance.repro import recompute
     definition = {"adapter": "count_rate", "unit": "percent", "numerator_key": "errors", "denominator_key": "trials"}
     with pytest.raises(ValueError): recompute({**definition, "metric": "eer"}, {"errors": 4, "trials": 100}, definition)

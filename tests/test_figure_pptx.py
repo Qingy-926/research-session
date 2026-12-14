@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/figure.py"
 EXAMPLES = ROOT / "references/templates/examples"
-GALLERY = EXAMPLES / "ecg-gallery"
+ECG_EXAMPLES = ROOT / "domains/ecg/examples"
+GALLERY = ECG_EXAMPLES / "ecg-gallery"
 
 
 def run(*arguments):
@@ -26,7 +29,7 @@ def check(output):
 def test_pptx_delivery_requires_visual_signoff_bound_to_four_outputs(tmp_path):
     pytest.importorskip("pptx")
     output = tmp_path / "waveform"
-    result = run("render", EXAMPLES / "ecg-waveform.json", output, "--pptx")
+    result = run("render", ECG_EXAMPLES / "ecg-waveform.json", output, "--pptx")
     assert result.returncode == 0, result.stdout + result.stderr
     assert run("check", output).returncode == 0
     review = tmp_path / "review.json"
@@ -161,7 +164,7 @@ def test_matrix_kernel_exports_heatmap_cells_and_native_response(tmp_path):
 ])
 def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_count):
     pptx = pytest.importorskip("pptx")
-    source = EXAMPLES if name in ("ecg-waveform", "roc") else GALLERY
+    source = ECG_EXAMPLES if name == "ecg-waveform" else EXAMPLES if name == "roc" else GALLERY
     output = tmp_path / name
     result = run("render", source / f"{name}.json", output, "--pptx")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -184,7 +187,7 @@ def test_ecg_and_metrics_export_native_charts_with_parity(tmp_path, name, chart_
     if name == "ecg-waveform":
         import csv
 
-        with (EXAMPLES / "ecg-signal.csv").open(encoding="utf-8", newline="") as source_csv:
+        with (ECG_EXAMPLES / "ecg-signal.csv").open(encoding="utf-8", newline="") as source_csv:
             rows = list(csv.DictReader(source_csv))
         times = [float(row["time_s"]) for row in rows]
         values = [float(row["amplitude_mV"]) for row in rows]
@@ -311,7 +314,7 @@ def test_compact_flow_rejects_pptx(tmp_path):
     result = run("render", EXAMPLES / "workflow-digits.json", tmp_path / "compact",
                  "--style", "compact", "--pptx")
     assert result.returncode == 2
-    assert "not supported" in result.stderr
+    assert "omit --pptx" in result.stderr
     assert not (tmp_path / "compact").exists()
 
 
@@ -326,7 +329,7 @@ def test_legacy_mask_keeps_vector_export_but_rejects_pptx(tmp_path):
     output = tmp_path / "mask"
     result = run("render", spec, output, "--pptx")
     assert result.returncode == 2
-    assert "matrix" in result.stderr and "kernel" in result.stderr
+    assert "matrix" in result.stderr and "omit --pptx" in result.stderr
     assert not output.exists()
 
 
@@ -351,3 +354,22 @@ def test_auth_flow_preserves_amplitude_range_and_right_anchors(tmp_path):
         shape = labels[key]
         assert shape.text_frame.paragraphs[0].alignment == PP_ALIGN.RIGHT
         assert shape.left + shape.width == pytest.approx(unit.left + unit.width, abs=2)
+
+
+def test_stage_deck_uses_the_unit_declared_by_the_renderer():
+    import io
+
+    pptx = pytest.importorskip("pptx")
+    from research_session.figures import domain_render, kit
+    from research_session.figures.pptx import stages_deck
+
+    style = kit.load_style("journal-classic")
+    spec = {"template": "auth-flow", "_base": str(GALLERY), "height_in": 1.5,
+            "normalize": False, "ylim": [-1.2, 1.5],
+            "stages": [{"title": "Trace", "csv": "raw.csv"}, {"title": "Output", "text": "Decision"}]}
+    figure, meta = domain_render.call("auth-flow", spec, style, kit._render_context())
+    kit.plt.close(figure)
+    layout = meta["catalog_layout"]
+    layout["stages"][0]["trace"]["unit_label"] = "custom-unit"
+    deck = pptx.Presentation(io.BytesIO(stages_deck(layout, style)))
+    assert "custom-unit" in texts(deck)

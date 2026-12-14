@@ -1,6 +1,10 @@
 ---
 name: metric-verdict-audit
-description: Use when recomputing reported research metrics or judging a complete frozen experiment against preregistered gates and source JSON.
+description: Use to recompute metrics from raw results and apply preregistered thresholds to a complete experiment.
 ---
 
-Read [the canonical instructions](../../references/methods/metric-verdict-audit.md) relative to this installed skill file.
+# metric-verdict-audit
+
+## Quick start
+
+Follow the [metric-verdict-audit instructions](../../references/methods/metric-verdict-audit.md) for the procedure, evidence requirements and scope.

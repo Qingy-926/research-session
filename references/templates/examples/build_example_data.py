@@ -33,7 +33,7 @@ def write_ecg():
     for index in range(samples + 1):
         t = index / FS
         rows.append((t, ecg_amplitude(t), int(index in peak_indices)))
-    path = ROOT / "ecg-signal.csv"
+    path = ROOT.parents[2] / "domains/ecg/examples/ecg-signal.csv"
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(("time_s", "amplitude_mV", "r_peak"))

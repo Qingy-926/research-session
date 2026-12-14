@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/research_diagram.py"
 SVG = {"s": "http://www.w3.org/2000/svg"}

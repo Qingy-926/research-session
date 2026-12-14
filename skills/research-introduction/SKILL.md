@@ -1,6 +1,10 @@
 ---
 name: research-introduction
-description: Use when drafting or auditing a paper Introduction, especially its motivation, gap, challenge, approach, contribution, and boundary statements.
+description: Use to draft or review a paper introduction, linking the research gap to evidence and bounded claims.
 ---
 
-Read [the canonical instructions](../../references/methods/research-introduction.md) relative to this installed skill file.
+# research-introduction
+
+## Quick start
+
+Follow the [research-introduction instructions](../../references/methods/research-introduction.md) for the procedure, evidence requirements and scope.

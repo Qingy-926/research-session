@@ -1,26 +1,18 @@
-"""Run a fixed child process while preserving UTF-8 stdout/stderr."""
+"""Compatibility shim for research_session.core.process."""
 from __future__ import annotations
 
-import os
-import subprocess
+import sys
 from pathlib import Path
 
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-def run_utf8_process(argv: list[str], log_path: Path, cwd: Path,
-                     env: dict[str, str] | None = None) -> int:
-    log_path = Path(log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    child_env = os.environ.copy()
-    child_env.update(env or {})
-    child_env["PYTHONIOENCODING"] = "utf-8"
-    child_env["PYTHONUTF8"] = "1"
-    with log_path.open("w", encoding="utf-8", buffering=1, newline="") as out:
-        proc = subprocess.Popen(argv, cwd=str(cwd), env=child_env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert proc.stdout is not None
-        for raw in iter(proc.stdout.readline, b""):
-            text = raw.decode("utf-8", errors="replace")
-            out.write(text)
-            out.flush()
-            print(text, end="", flush=True)
-        return proc.wait()
+from research_session.core import process as _impl  # noqa: E402
+
+globals().update({name: value for name, value in vars(_impl).items() if not name.startswith("__")})
+
+# Serve the implementation module itself from this name so module-level state and
+# monkeypatching stay shared with the package module.
+if __name__ != "__main__":
+    sys.modules[__name__] = _impl

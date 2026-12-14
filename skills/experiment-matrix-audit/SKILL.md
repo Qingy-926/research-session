@@ -1,6 +1,10 @@
 ---
 name: experiment-matrix-audit
-description: Use when checking whether an executed or preregistered experiment matrix covers every declared method and random axis without changed assignments or selectively omitted runs.
+description: Use to check an experiment matrix for missing runs, duplicate seeds, or changed assignments across methods.
 ---
 
-Read [the canonical instructions](../../references/methods/experiment-matrix-audit.md) relative to this installed skill file.
+# experiment-matrix-audit
+
+## Quick start
+
+Follow the [experiment-matrix-audit instructions](../../references/methods/experiment-matrix-audit.md) for the procedure, evidence requirements and scope.

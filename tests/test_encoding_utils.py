@@ -1,9 +1,8 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
-from encoding_utils import clean_bytes, detect_encoding, mojibake_score
+from research_session.core.encoding import clean_bytes, detect_encoding, mojibake_score
 
 
 def test_detects_utf8_and_gb18030():

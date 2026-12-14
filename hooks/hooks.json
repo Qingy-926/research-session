@@ -1,0 +1,16 @@
+{
+  "description": "Research-session host hook. The commit-msg/pre-commit/pre-push files in this directory are repository development guards, not host hooks.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo research-session: read the project README status board and current authorization before acting"
+          }
+        ]
+      }
+    ]
+  }
+}

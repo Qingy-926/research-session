@@ -2,6 +2,8 @@
 
 全部 JSON 为 UTF-8。profile 的 `project_root` 相对 profile 所在目录解析，也可用绝对路径；其余证据路径只能相对 project_root，拒绝越界与向外的符号链接。可以把 profile 放在项目外的验证目录，审计仍只读目标项目。
 
+本文件描述的是**复现治理 profile**（`rigorous-paper-reproduction/v1`，起点 `assets/profile.template.json`），用于 `repro` 命令校验冻结协议、数据与测试证据。它不同于**项目 profile**（`research-session/project/v1`，起点 `assets/project-profile.example.json`），后者只声明 `project_id`、`reviews_dir`、`domains_dir` 与可选 `domain`，不参与复现判据。
+
 ## 1. profile
 
 起点是插件根目录 `assets/profile.template.json`。空模板只用于补全输入，不是就绪声明。

@@ -1,0 +1,9 @@
+{
+  "schema": "research-session/domain/v1",
+  "name": "medical",
+  "version": "1.0.0",
+  "requires": ">=9.0.0",
+  "description": "Render source-bound panels from precomputed medical results.",
+  "review": "review.md",
+  "panel_renderer": "panels.py"
+}

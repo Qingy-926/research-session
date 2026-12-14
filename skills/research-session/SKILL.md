@@ -1,6 +1,10 @@
 ---
 name: research-session
-description: Use when starting or resuming a research project, reading papers, designing or running experiments, interpreting results, reproducing findings, or preparing research figures and manuscripts.
+description: Use to start or resume a research project, restore context, or route a task without a clear specialist.
 ---
 
-Read [the canonical instructions](../../references/entry/research-session.md) relative to this installed skill file.
+# research-session
+
+## Quick start
+
+Follow the [research-session instructions](../../references/entry/research-session.md) for the procedure, evidence requirements and scope.

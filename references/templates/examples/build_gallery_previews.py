@@ -1,15 +1,21 @@
-"""Render the example specs and copy full-resolution PNGs for the repro gallery."""
+"""Render the example specs, copy full-resolution PNGs, and record their hashes."""
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-TEMPLATES = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(TEMPLATES.parents[1] / "scripts"))
-from figure_kit import list_templates, render
+from research_session.figures.kit import render
+from tools.gallery import gallery_rows, write_repro_manifest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def gallery_specs():
+    """Yield the template name and example spec behind each gallery preview."""
+    for name, spec, _ in gallery_rows(ROOT):
+        yield name, spec
 
 
 def main():
@@ -21,9 +27,7 @@ def main():
     with TemporaryDirectory() as root:
         work = Path(root)
         images = {}
-        for item in list_templates():
-            name = item["name"]
-            example = TEMPLATES / item["examples"][0]
+        for name, example in gallery_specs():
             bundle = work / name
             report = render(example, bundle, "compact" if name == "flow" else None)
             if report["status"] != "pass":
@@ -32,7 +36,8 @@ def main():
         target.mkdir(parents=True)
         for name, image in images.items():
             copyfile(image, target / f"{name}.png")
-        print(f"{target} ({len(images)} previews)")
+        manifest = write_repro_manifest(target)
+        print(f"{target} ({len(images)} previews; hashes in {manifest.name})")
 
 
 if __name__ == "__main__":

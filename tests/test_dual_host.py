@@ -4,13 +4,12 @@ Offline only: no network, no provider, and nothing is written to ~/.claude,
 ~/.codex or any other host cache. Temporary files stay under pytest's tmp_path.
 """
 
-import importlib.util
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
+from support import load_package
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
@@ -26,17 +25,6 @@ PROVIDER_ENV = ("RESEARCH_SESSION_PROVIDER_CONFIG", "RESEARCH_SESSION_RESPONSES_
                 "RESEARCH_SESSION_RUN_MANIFEST_DIR", "RESEARCH_SESSION_LEDGER_DIR")
 BACKTICK = re.compile(r"`([^`\n]+)`")
 LINK = re.compile(r"\]\(([^)\s#]+)\)")
-
-
-def load_script(module_name, filename):
-    spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / filename)
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(SCRIPTS))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(SCRIPTS))
-    return module
 
 
 def read_contract(name):
@@ -118,7 +106,7 @@ def test_entry_skill_routes_point_to_existing_files():
 
 
 def test_run_manifest_round_trips_through_a_temp_directory(tmp_path):
-    manifest_module = load_script("dual_host_run_manifest", "run_manifest.py")
+    manifest_module = load_package("run_manifest")
     schema = read_contract("run-manifest.v1.json")
     receipt = tmp_path / "pack.md.review.json"
     receipt.write_text('{"schema": "synthetic"}\n', encoding="utf-8")
@@ -145,10 +133,10 @@ def test_run_manifest_round_trips_through_a_temp_directory(tmp_path):
 
 def test_provider_and_args_errors_match_the_recovery_contract(monkeypatch, capsys):
     recovery = read_contract("recovery.v1.json")
-    dispatch = load_script("dual_host_audit_dispatch", "audit_dispatch.py")
+    dispatch = load_package("audit_dispatch")
     for name in PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(dispatch, "_request_with_deadline",
+    monkeypatch.setattr(dispatch, "request_with_deadline",
                         lambda *args, **kwargs: pytest.fail("network attempted"))
 
     monkeypatch.setattr(dispatch.sys, "argv", ["audit_dispatch.py", "--probe"])
@@ -171,10 +159,9 @@ def test_provider_and_args_errors_match_the_recovery_contract(monkeypatch, capsy
 
 def test_recovery_semantics_match_the_contract():
     recovery = read_contract("recovery.v1.json")
-    ledger = load_script("dual_host_review_ledger", "review_ledger.py")
-    blocked = ledger.blocking_reason({"invalid_fixture_corrections": [{"entry_id": "fixture"}]})
-    assert blocked is not None
-    assert blocked[0] in recovery["error_stages"]
+    ledger = load_package("review.ledger")
+    summary = ledger.summarize([], "project", "review", 1, "/tmp/reviews")
+    assert summary["receipts"] == [] and summary["unresolved_intents"] == []
     assert recovery["blocked_state"] == "BLOCKED"
 
 

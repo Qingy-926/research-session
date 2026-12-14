@@ -1,0 +1,25 @@
+{
+  "schema": "research-session/domain/v1",
+  "name": "ecg",
+  "version": "1.1.0",
+  "requires": ">=9.0.0",
+  "description": "ECG biometric identification: leakage, grouping, operating points and claim levels.",
+  "codeowners": ["Qingy-926"],
+  "documentation": "review.md",
+  "review": "review.md",
+  "renderer": "render/__init__.py",
+  "templates": ["templates/index.json"],
+  "examples": [
+    "examples/ecg-waveform.json",
+    "examples/ecg-gallery/ecg-stacked.json",
+    "examples/ecg-gallery/ecg-fiducials.json",
+    "examples/ecg-gallery/ecg-baseline.json",
+    "examples/ecg-gallery/threshold-sweep.json",
+    "examples/ecg-gallery/eer-series.json",
+    "examples/ecg-gallery/eer-bars.json",
+    "examples/ecg-gallery/matrix.json",
+    "examples/ecg-gallery/auth-flow.json",
+    "examples/ecg-gallery/cnn-2d.json"
+  ],
+  "checks": ["checks/check_baseline.py"]
+}

@@ -2,6 +2,7 @@
 tests/research_session/fixtures/review_ledger_v218.py -text
 
 hooks/* text eol=lf
+skills/*/SKILL.md text eol=lf
 
 # Preserve the upstream Git blob bytes in Windows checkouts and release bundles.
 skills/research-session/upstream/ecg-interpbench/** -text

@@ -1,6 +1,10 @@
 ---
 name: paper-deep-reading
-description: Use when a user requests a deep, accessible analysis of a research paper, its methods, experiments, assumptions, or subsequent research.
+description: Use to explain a single paper in depth, including its methods, assumptions, experiments, and limitations.
 ---
 
-Read [the canonical instructions](../../references/methods/paper-deep-reading.md) relative to this installed skill file.
+# paper-deep-reading
+
+## Quick start
+
+Follow the [paper-deep-reading instructions](../../references/methods/paper-deep-reading.md) for the procedure, evidence requirements and scope.

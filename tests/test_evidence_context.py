@@ -1,4 +1,3 @@
-import importlib.util
 import json
 from pathlib import Path
 
@@ -9,9 +8,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/evidence_context.py"
 
 def module():
     assert SCRIPT.is_file(), "bounded evidence context builder is missing"
-    spec = importlib.util.spec_from_file_location("evidence_context_under_test", SCRIPT)
-    result = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(result)
+    import research_session.governance.evidence_context as result
     return result
 
 
@@ -94,9 +91,6 @@ def test_valid_unicode_id_round_trips_through_existing_citation_guard(tmp_path):
     rows[0]["id"] = "论文-a"
     path.write_text(json.dumps(rows), encoding="utf-8")
     result = module().build_context(path, ["论文-a"], 1000)
-    spec = importlib.util.spec_from_file_location(
-        "context_roundtrip_guard", SCRIPT.with_name("claim_citation_guard.py"))
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
+    import research_session.governance.citation_guard as guard
     assert guard.CITE.findall(result["context"]) == ["论文-a"]
     assert guard.check_sources(result["context"], path) is None

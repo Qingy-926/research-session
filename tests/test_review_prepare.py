@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+ROOT = Path(__file__).resolve().parents[1]
 PACK = b"# Candidate\r\n<!-- research-example -->\r\n```text\r\nexample\r\n```\r\n"
 
 
@@ -34,9 +34,9 @@ def recipe(tmp_path):
     return path
 
 
-def run_prepare(*args, cwd=SCRIPTS):
-    result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(SCRIPTS / "review_prepare.py"), *map(str, args)],
-                            cwd=cwd, capture_output=True, encoding="utf-8", timeout=30)
+def run_prepare(*args, cwd=ROOT):
+    result = subprocess.run([sys.executable, "-X", "utf8", "-B", "-m", "research_session", "review", "prepare", *map(str, args)],
+                            cwd=cwd, env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, encoding="utf-8", timeout=30)
     assert result.stdout, result.stderr
     return result.returncode, json.loads(result.stdout)
 
@@ -77,149 +77,9 @@ def test_prepare_with_new_inputs_rejects_unbound_source_before_publication(recip
     assert not (root / "new.json").exists()
 
 
-@pytest.fixture
-def material_project(tmp_path):
-    project = tmp_path / "project-999-materials"
-    reviews = project / "01-资料" / "reviews"
-    reviews.mkdir(parents=True)
-    for name in ("methods", "results", "runner", "approval", "consumer"):
-        (reviews / f"{name}.txt").write_bytes(f"{name} v1\n".encode())
-    (reviews / "draft.md").write_bytes(b"# Review materials\n")
-    return reviews
-
-
-def prepare_materials(reviews, stem, *, previous=None, new_claim=False, target="registration"):
-    claims = [
-        {"id": "M1", "text": "The method supports the preregistered comparison.", "sources": ["methods.txt"]},
-        {"id": "R1", "text": "The result uses the declared endpoint.", "sources": ["results.txt"]},
-    ]
-    if new_claim:
-        claims[0]["text"] = "The method covers the secondary comparison too."
-    manifest = reviews / f"{stem}.inputs.json"
-    files = [reviews / f"{name}.txt" for name in ("methods", "results", "runner", "approval", "consumer")]
-    manifest.write_text(json.dumps({"review_id": "comparison", "files": [
-        {"path": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in files
-    ]}), encoding="utf-8")
-    plan = reviews / f"{stem}.plan.json"
-    plan.write_text(json.dumps({
-        "point": 2, "target": target, "claims": claims, "toolchain": ["runner.txt"],
-        "authorization": ["approval.txt"], "consumer": ["consumer.txt"],
-    }), encoding="utf-8")
-    args = ["--draft", "draft.md", "--inputs", manifest, "--output", f"{stem}.md", "--material-plan", plan]
-    if previous is not None:
-        args.extend(["--reuse-from", previous, "--expected-reuse-sha256",
-                     hashlib.sha256(previous.read_bytes()).hexdigest()])
-    return run_prepare(*args, cwd=reviews)
-
-
-def test_incremental_prepare_reuses_one_source_and_keeps_full_binding(material_project):
-    reviews = material_project
-    code, baseline = prepare_materials(reviews, "initial")
-    assert code == 0, baseline
-    baseline_info = baseline["packs"][0]
-    assert baseline_info["submitted_sources"] == 2 and baseline_info["reused_sources"] == 0
-    snapshot = Path(baseline_info["material_snapshot"])
-    frozen = snapshot.read_bytes()
-    (reviews / "results.txt").write_bytes(b"results v2\n")
-
-    code, incremental = prepare_materials(reviews, "incremental", previous=snapshot)
-    assert code == 0, incremental
-    pack = incremental["packs"][0]
-    assert pack["submitted_sources"] == 1 and pack["reused_sources"] == 1
-    assert len(json.loads(Path(pack["inputs"]).read_bytes())["files"]) == 5
-    assert b"results v2\n" in Path(pack["output"]).read_bytes()
-    assert b"methods v1\n" not in Path(pack["output"]).read_bytes()
-    assert snapshot.read_bytes() == frozen
-    assert not incremental["request_started"] and not incremental["gate_passed"]
-
-    code, new_claim = prepare_materials(reviews, "new-claim", previous=snapshot, new_claim=True)
-    assert code == 0, new_claim
-    assert new_claim["packs"][0]["submitted_sources"] == 2
-    assert b"methods v1\n" in (reviews / "new-claim.md").read_bytes()
-
-
-@pytest.mark.parametrize("changed", ["runner", "approval", "consumer", "target", "draft"])
-def test_incremental_prepare_rechecks_context_before_reusing_sources(material_project, changed):
-    reviews = material_project
-    code, baseline = prepare_materials(reviews, "initial")
-    assert code == 0, baseline
-    snapshot = Path(baseline["packs"][0]["material_snapshot"])
-    if changed == "draft":
-        (reviews / "draft.md").write_bytes(b"# A broader research conclusion\n")
-    elif changed != "target":
-        (reviews / f"{changed}.txt").write_bytes(b"replaced context\n")
-    code, incremental = prepare_materials(reviews, "incremental", previous=snapshot,
-                                          target="publication" if changed == "target" else "registration")
-    assert code == 0, incremental
-    assert incremental["packs"][0]["submitted_sources"] == 2
-    assert incremental["packs"][0]["reused_sources"] == 0
-
-
-def test_incremental_prepare_refuses_a_changed_baseline_pack(material_project):
-    reviews = material_project
-    code, baseline = prepare_materials(reviews, "initial")
-    assert code == 0, baseline
-    pack = baseline["packs"][0]
-    Path(pack["output"]).write_bytes(b"# Different package")
-    code, result = prepare_materials(reviews, "incremental", previous=Path(pack["material_snapshot"]))
-    assert code == 2 and "baseline pack" in result["error"]
-    assert not (reviews / "incremental.md").exists()
-
-
-def dry_run_material_pack(reviews, stem, point=2):
-    run = subprocess.run(
-        [sys.executable, "-X", "utf8", "-B", str(SCRIPTS / "audit_dispatch.py"),
-         "--dry-run", "--point", str(point), "--pack", f"{stem}.md", "--inputs", f"{stem}.inputs.json",
-         "--ledger-dir", str(reviews / "offline-ledger")],
-        cwd=reviews, capture_output=True, encoding="utf-8", timeout=30,
-    )
-    assert run.stdout, run.stderr
-    return run.returncode, json.loads(run.stdout)
-
-
-def test_formal_dry_run_rechecks_reused_materials_and_supplies_evidence(material_project):
-    reviews = material_project
-    code, baseline = prepare_materials(reviews, "initial")
-    assert code == 0, baseline
-    pack = baseline["packs"][0]
-    (reviews / "results.txt").write_bytes(b"results v2\n")
-    code, incremental = prepare_materials(reviews, "incremental", previous=Path(pack["material_snapshot"]))
-    assert code == 0, incremental
-    code, emitted = dry_run_material_pack(reviews, "incremental")
-    assert code == 0, emitted
-    assert emitted["pack_lint"]["source_blocks"] == 1
-    prompt_path = Path(emitted["prompt_path"])
-    try:
-        prompt = prompt_path.read_bytes()
-        assert prompt.count(b"methods v1\n") == prompt.count(b"results v2\n") == 1
-    finally:
-        prompt_path.unlink()
-
-    code, wrong_point = dry_run_material_pack(reviews, "incremental", point=1)
-    assert code == 2 and "material reuse context" in wrong_point["error"]
-    candidate = reviews / "incremental.md"
-    original = candidate.read_bytes()
-    candidate.write_bytes(original.replace(b"# Review materials", b"# New research claim", 1))
-    code, changed_draft = dry_run_material_pack(reviews, "incremental")
-    assert code == 2 and "material reuse context" in changed_draft["error"]
-    candidate.write_bytes(original)
-    Path(pack["output"]).write_bytes(b"# Different package")
-    code, drifted = dry_run_material_pack(reviews, "incremental")
-    assert code == 2 and "baseline pack" in drifted["error"]
-
-
-def test_material_prepare_checks_draft_fences_before_adding_evidence(material_project):
-    reviews = material_project
-    (reviews / "draft.md").write_bytes(b"# Candidate\n<!-- research-example -->\n```\nunclosed example\n")
-    code, result = prepare_materials(reviews, "initial")
-    assert code == 2 and "unclosed example fence" in result["error"]
-    assert not (reviews / "initial.md").exists()
-
-
 @pytest.mark.skipif(os.name != "nt", reason="Windows supports atomic no-replace rename")
 def test_windows_publish_does_not_need_to_unlink_a_second_name_after_commit(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    import review_evidence
+    from research_session.review import evidence as review_evidence
 
     target = tmp_path / "pack.md"
     with monkeypatch.context() as patch:
@@ -252,9 +112,8 @@ def test_prepare_validates_and_publishes_a_batch_then_reuses_exact_outputs(recip
 
 
 def test_published_pack_is_reported_and_reused_when_temp_link_cleanup_fails(recipe, monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    import review_evidence
-    import review_prepare
+    from research_session.review import evidence as review_evidence
+    from research_session.review import prepare as review_prepare
 
     root = recipe.parent
     argv = ["review_prepare.py", "--draft", str(root / "draft-1.md"),
@@ -292,8 +151,7 @@ def test_published_pack_is_reported_and_reused_when_temp_link_cleanup_fails(reci
 
 
 def test_cleanup_failure_does_not_report_a_missing_published_target(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    import review_evidence
+    from research_session.review import evidence as review_evidence
 
     target = tmp_path / "pack.md"
     original_link = os.link

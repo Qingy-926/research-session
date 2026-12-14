@@ -2,15 +2,16 @@
 
 ## Choose a style and template
 
-Start with the shared entry instead of copying font sizes, colors or coordinates into a new script.
+Run these commands from the plugin root:
 
 ```bash
-python figure.py list styles
-python figure.py list templates
-python figure.py preview workflow.json preview-v1 --style nature
-python figure.py render workflow-r2.json export-v2 --style nature
-python figure.py render workflow-r2.json export-v2 --style nature --pptx
-python figure.py check export-v2
+python -m research_session figure list styles
+python -m research_session figure list templates
+python -m research_session figure list templates --all
+python -m research_session figure preview workflow.json preview-v1 --style nature
+python -m research_session figure render workflow-r2.json export-v2 --style nature
+python -m research_session figure render workflow-r2.json export-v2 --style nature --pptx
+python -m research_session figure check export-v2
 ```
 
 Start from the user's one-sentence brief and available sources. Recommend a format and final size: an existing template for a matching graphic, the medical panel contract for analyzed medical data, or a custom diagram layout for native PowerPoint editing. Draft the structured spec for the user. Show the local `preview.png`, take feedback in plain language, update the spec, and preview in a new directory. Use that same revised spec for export. Do not ask the user to edit JSON for routine layout or label changes. Keep the spec and permitted sources with the handoff; do not copy restricted inputs into a shared folder.
@@ -27,13 +28,14 @@ Start from the user's one-sentence brief and available sources. Recommend a form
 | Template | Use |
 |---|---|
 | `flow` | Staged workflow, architecture, decisions, image grids, orthogonal arrows |
-| `ecg-waveform` / `ecg-stacked` / `ecg-fiducials` / `ecg-baseline` | ECG traces, stacked records, P/QRS/T marks, baseline panels |
-| `roc` / `threshold-sweep` / `eer-series` / `eer-bars` | ROC or open-set tradeoff, threshold sweeps, EER series/bars |
-| `matrix` / `auth-flow` / `cnn-2d` | Kernel or mask heatmap, authentication flow, CNN schematic |
+| `roc` | ROC or EER curve with optional operating points |
+| `ecg-waveform` / `ecg-stacked` / `ecg-fiducials` / `ecg-baseline` | ECG traces, stacked records, P/QRS/T marks, baseline panels (ecg pack) |
+| `threshold-sweep` / `eer-series` / `eer-bars` | Open-set tradeoff, threshold sweeps, EER series/bars (ecg pack) |
+| `matrix` / `auth-flow` / `cnn-2d` | Kernel or mask heatmap, authentication flow, CNN schematic (ecg pack) |
 
-The [template gallery](templates/gallery.md) registers 12 templates with previews and runnable examples.
+The [core gallery](templates/gallery.md) shows `flow` and `roc` only. Every other template above is owned by the [`ecg` domain pack](../domains/ecg/templates/gallery.md); the core holds no definition for it. `list templates` shows the core set, `--all` merges installed packs, and `--domain ecg` shows one pack.
 
-A template spec names the template, style, columns or data, and nodes or series. Example specs live in `templates/examples/`. The renderer writes PDF, SVG and PNG plus `figure-spec.json` (style, spec and input hashes, rebuild command) and `figure-check.json` (font size, text bounds and overlap, embedded PDF fonts, effective DPI, grayscale palette). An output directory is never overwritten; `check` re-runs the static checks, and `check --write` refreshes only `figure-check.json`.
+A template spec names the template, style, columns or data, and nodes or series. Example specs live in `templates/examples/`, and ECG examples in `domains/ecg/examples/`. Templates owned by a domain pack are drawn by that pack's `render/` module, named in its manifest; the core only dispatches and writes the export. The renderer writes PDF, SVG and PNG plus `figure-spec.json` (style, spec and input hashes, rebuild command) and `figure-check.json` (font size, text bounds and overlap, embedded PDF fonts, effective DPI, grayscale palette). An output directory is never overwritten; `check` re-runs the static checks, and `check --write` refreshes only `figure-check.json`.
 
 `--pptx` adds a one-slide `<stem>.pptx` for every template in the gallery, except the fixed `compact` flow and legacy mask `matrix`. Curves, reference lines and point markers use native XY charts; `eer-bars` uses native clustered columns. The threshold sweep writes horizontal and vertical step vertices explicitly. ECG baseline panels retain the same sample times, horizontal scale and plot width. Boxes, connectors, axis labels, legends and annotations remain editable slide objects. The flag does not change the PDF/SVG/PNG output. It requires `python-pptx` and `openpyxl`.
 

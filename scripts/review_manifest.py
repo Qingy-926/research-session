@@ -1,63 +1,20 @@
-"""Create a local --inputs manifest from explicitly selected review material."""
+"""Compatibility shim for research_session.review.manifest."""
+from __future__ import annotations
 
-import argparse
-import hashlib
-import json
-import os
 import sys
 from pathlib import Path
 
-from review_evidence import publish_pack
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
+from research_session.review import manifest as _impl  # noqa: E402
 
-def build_manifest(review_id, inputs, subject=None):
-    files, seen = [], set()
-    for name in inputs:
-        path = os.path.realpath(name)
-        identity = os.path.normcase(path)
-        if identity in seen:
-            raise ValueError("duplicate input path: " + path)
-        if not os.path.isfile(path):
-            raise ValueError("input must be a regular file: " + path)
-        seen.add(identity)
-        digest = hashlib.sha256()
-        with open(path, "rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        files.append({"path": path, "sha256": digest.hexdigest()})
-    result = {"review_id": review_id, "files": sorted(files, key=lambda row: row["path"])}
-    if subject is not None:
-        subject = os.path.realpath(subject)
-        if os.path.normcase(subject) not in seen:
-            raise ValueError("review subject must be one of the selected inputs")
-        result["review_subject"] = subject
-    return result
+globals().update({name: value for name, value in vars(_impl).items() if not name.startswith("__")})
 
-
-def manifest_bytes(value):
-    return (json.dumps(value, indent=2) + "\n").encode("utf-8")
-
-
-def publish_manifest(path, value):
-    publish_pack(path, manifest_bytes(value))
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--review-id", required=True, help="stable review object identifier")
-    parser.add_argument("--input", action="append", required=True, help="exact input file; repeat for each file")
-    parser.add_argument("--subject", help="primary input path identifying the review object across packages")
-    parser.add_argument("--output", type=Path, required=True, help="new manifest path")
-    args = parser.parse_args(argv)
-    if not args.review_id.strip():
-        parser.error("--review-id must not be empty")
-    try:
-        publish_manifest(args.output.absolute(), build_manifest(args.review_id, args.input, args.subject))
-    except (OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+# Serve the implementation module itself from this name so module-level state and
+# monkeypatching stay shared with the package module.
+if __name__ != "__main__":
+    sys.modules[__name__] = _impl
+else:
+    raise SystemExit(_impl.main())

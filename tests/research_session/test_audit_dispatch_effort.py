@@ -1,5 +1,4 @@
 import contextlib, hashlib, http.server, json, pathlib, subprocess, sys, tempfile, threading, unittest
-from importlib.util import spec_from_file_location, module_from_spec
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts' / 'audit_dispatch.py'
@@ -86,7 +85,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(text, '复核包测试内容')
 
     def test_shared_http_call_does_not_change_other_callers(self):
-        spec = spec_from_file_location('dispatch', SCRIPT); module = module_from_spec(spec); spec.loader.exec_module(module)
+        from research_session import audit_dispatch as module
         status, _ = module.http_post_responses(self.server.server_port, 3, 'other-model', 'test', 100, False)
         self.assertEqual(status, 200)
         self.assertNotIn('reasoning', Proxy.requests[0])

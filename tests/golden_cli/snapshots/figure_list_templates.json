@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "templates:\n  flow           流程与架构图\n                 example: examples/workflow-digits.json\n  roc            ROC / EER 曲线\n                 example: examples/roc.json\n"
+}

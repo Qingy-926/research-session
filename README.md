@@ -1,6 +1,6 @@
 # research-session
 
-research-session 是面向科研全流程的 Codex / Claude 插件。当前 **8.1.1** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
+research-session 是面向科研全流程的 Codex / Claude 插件。当前 **10.0.0** 支持 [选题定案](workflows/idea-to-prereg/WORKFLOW.md)、[执行登记](workflows/run-to-ledger/WORKFLOW.md)和[复现审计](workflows/repro-audit/WORKFLOW.md)。可直接点名流程和阶段，也可从旧技能进入。
 
 ## What this project is
 
@@ -8,17 +8,25 @@ Start with the current research question or last verified result. The [in-sessio
 
 Ground drafts, citations, metrics, reviewer comments and novelty judgments in verified sources. Mark unsupported drafts as unverified and keep unknown values explicit. Experiment actions, data access and publication follow the user's authorization. The in-session guard checks current plans and approvals.
 
+## Projects and domains
+
+Each project opts in with `.research-session.json`; start from
+[assets/project-profile.example.json](assets/project-profile.example.json).
+The core stays generic. Reusable domain capability lives in `domains/<name>/`
+and loads only when the profile selects it. A project may keep its own packs in
+its `domains_dir`, which takes precedence over the shipped ones; create one with
+`python tools/new_domain.py` and audit it with `python -m research_session domain check`.
+See [domain packs](docs/domains.md).
+
 ## Status
 
-- Version **8.1.1** normalizes review paths for Windows 8.3 short names in local preflight and diagnostics.
+- Version **10.0.0** is the current release candidate. It replaces per-send recovery ceremony with one unresolved-intent rule and one-use replacements; see the [CHANGELOG](CHANGELOG.md). Legacy script paths stay available.
 - Version **8.1.0** checks each blocker before resubmission, rejects reused evidence and binds the review object throughout dispatch. See the [migration and rollback guide](docs/migration-8.md).
 - Version **7.13.0** adds `research-copilot` for stage-by-stage research and `research-scout` for ranking research candidates and drafting their plans. Task approvals bind the user's decision and material scope, with append-only revocation and supersession. See the [authorization contracts](contracts/README.md) for plans and historical receipt compatibility.
 - Version **7.11.0** adds a single review-point command, incremental preparation, stable contract identity and request-bound confirmation before every technical-failure resend.
 - Version **7.8.0** adds explicit medical plot inputs, native PowerPoint diagrams, and a shorter route to evidence-bound drafts. The source version and any host or distribution acceptance are recorded separately.
 - Version **7.7.0** connects question, sources, design, execution, interpretation, writing and closeout.
 - Version **7.6.0** continues reviews on the same chain when there is verified progress. Check the current approval before each submission and bind its predecessor when adding a new approval.
-- Version **7.4.1** binds the updated pause-and-ask guidance and records compatibility for 7.4.0 receipt inspection and remediation. It grants no inherited pass or authority to send.
-- Version **7.4.0** adds a unified local recovery entry: `--review-recovery` diagnoses a blocked ledger record first and only then applies an explicitly chosen type and action; legacy recovery commands remain available under the same argument checks. Receipt clearances now require a retained original whose SHA256 matches the ledger, and a clearance no longer hides the receipt from the duplicate-first-review guard. Skills stay at 19; see the [upgrade notes](CHANGELOG.md#740---local-source-date-2026-12-02) for existing ledgers.
 - Local deployment of **6.8.0** was accepted on **2026-11-26**, with all five installed entries matching the release manifest. This is installed-file and offline compatibility evidence.
 - Public publication dates are the actual dates recorded by GitHub Releases. Local source or deployment dates do not establish public publication or online runtime verification.
 - Verified environments: Windows + Python 3.13.5 and Ubuntu 24.04 (WSL2) + Python 3.12.3, both with pytest 8.3.4, offline tests only. Clean-host installation and real online calls through the host/provider remain **unverified** (see [Limitations](#limitations-and-unverified-items)).
@@ -33,6 +41,17 @@ Full installation, upgrade, uninstall, and troubleshooting steps live in [docs/i
 2. Let Codex read `.codex-plugin/plugin.json`.
 3. Confirm the entry skill and sub-skills are visible in a session.
 
+### Marketplace (after publication)
+
+The repository includes `.claude-plugin/marketplace.json`. After publication:
+
+```text
+/plugin marketplace add Qingy-926/research-session
+/plugin install research-session
+```
+
+The current tree is the 10.0.0 release source. GitHub Releases record publication separately.
+
 ### Claude
 
 Use the plugin manager or install the skills through Claude's user skill directory, as described in [docs/install.md](docs/install.md#claude-安装).
@@ -40,6 +59,19 @@ Use the plugin manager or install the skills through Claude's user skill directo
 ### Codex++ Research Session
 
 配套拓展位于输入框上方的 **Research Session**。用 Codex 原生 Plan 制定计划，展开 Research Session 查看该会话的计划与待办进度。正式复核按已有授权范围沿同一 ID 累计。可复用的任务授权通过 `--task-approval` 绑定。
+
+### Unified entry
+
+From the plugin root (or with that root on `PYTHONPATH`), the package entry is `python -m research_session`. It dispatches to the same
+commands as the legacy scripts:
+
+```bash
+python -m research_session review dispatch --show-contract --point 1
+python -m research_session review preflight --pack <pack> --point 2 --inputs <inputs.json>
+python -m research_session figure list templates
+```
+
+`scripts/*.py` remain compatibility shims for existing host integrations.
 
 ## Run it offline (no provider)
 
@@ -77,7 +109,7 @@ Legend: **Built-in offline（内置离线）** = implemented in this tree and co
 | Experiment design and preregistration | Claim-driven design, pre-execution criteria, review point 1; formal gate needs an explicit provider | Built-in offline（内置离线）design; live review external | [claim-driven-experiment-design](skills/claim-driven-experiment-design/SKILL.md), [preregistration](references/preregistration.md) |
 | Reproduction preflight and code audit | Read-only preflight, code causality audit, no PASS on unknown inputs | Built-in offline（内置离线） | [reproduction-preflight](skills/reproduction-preflight/SKILL.md), [research-code-audit](skills/research-code-audit/SKILL.md) |
 | Experiment matrix, metrics, log governance | Frozen matrix checks, metric recomputation, log and archive lists | Built-in offline（内置离线）; data collection and training stay external | [experiment-matrix-audit](skills/experiment-matrix-audit/SKILL.md), [metric-verdict-audit](skills/metric-verdict-audit/SKILL.md), [research-log-governance](skills/research-log-governance/SKILL.md) |
-| Independent review and controlled recovery | Three review points, evidence binding, send lock, revocable recovery, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](references/review/independent-review.md), [`audit_dispatch.py`](scripts/audit_dispatch.py) |
+| Independent review and controlled recovery | Three review points, request-bound evidence, unresolved-intent blocking, single-use replacement, no automatic resend | Built-in offline（内置离线）contracts and tests; live dispatch needs an explicit provider | [independent-review](references/review/independent-review.md), [`audit_dispatch.py`](scripts/audit_dispatch.py) |
 | Review evidence context | Optional expert adjudication and successor lineage, bound by path and SHA-256 | Built-in offline（内置离线）contracts and tests | [independent review](references/review/independent-review.md), [review-evidence-context.v1.json](contracts/review-evidence-context.v1.json) |
 | In-session research progression | Prioritize the next authorized action and continue from actual results | Host or external dependency（宿主或外部依赖）for retrieval and the actual project runner | [research-progression](references/research-progression.md) |
 | Figures and full manuscript | Render source-bound medical results, build editable PowerPoint diagrams, and revise a native manuscript checked after rendering | Host or external dependency（宿主或外部依赖）for document rendering, optional Matplotlib and python-pptx | [figure contracts](references/figure-inputs.md), [manuscript writing](references/manuscript-writing.md) |

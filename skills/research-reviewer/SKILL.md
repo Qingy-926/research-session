@@ -1,6 +1,10 @@
 ---
 name: research-reviewer
-description: Use when reviewing a research proposal, experiment, manuscript, or claimed contribution for likely reviewer objections and evidence gaps.
+description: Use for mock peer review of a proposal or manuscript, ranking objections, evidence gaps, and remedies.
 ---
 
-Read [the canonical instructions](../../roles/reviewer/ROLE.md) relative to this installed skill file.
+# research-reviewer
+
+## Quick start
+
+Follow the [research-reviewer instructions](../../roles/reviewer/ROLE.md) for the procedure, evidence requirements and scope.

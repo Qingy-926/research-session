@@ -1,6 +1,10 @@
 ---
 name: research-grill
-description: Use for research project initiation, protocol changes, acceptance-criteria decisions, and pre-freeze review. Not for re-running a frozen protocol, independent verification of results, course reports, or pure polishing.
+description: Use to resolve open protocol decisions and acceptance criteria before freezing or revising a study design.
 ---
 
-Read [the canonical instructions](../../references/methods/research-grill.md) relative to this installed skill file.
+# research-grill
+
+## Quick start
+
+Follow the [research-grill instructions](../../references/methods/research-grill.md) for the procedure, evidence requirements and scope.
